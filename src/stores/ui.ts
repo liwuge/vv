@@ -19,6 +19,7 @@ import {
 } from '@/lib/library'
 import {
   downloadableVideoUrl,
+  isXStatusUrl,
   normalizeLinkInput,
   parseMagnet,
   playableMediaUrl,
@@ -372,7 +373,7 @@ export const useUiStore = defineStore('ui', () => {
     return existingName || `${item.title}.mp4`
   }
 
-  function getDownloadRequest(item: MediaItem): { url: string; kind: 'http' | 'magnet'; suggestedName: string } {
+  function getDownloadRequest(item: MediaItem): { url: string; kind: 'http' | 'magnet' | 'ytdlp'; suggestedName: string } {
     const magnet = parseMagnet(item.sourceUrl) || (item.downloadUrl ? parseMagnet(item.downloadUrl) : null)
     if (magnet) {
       const base = magnet.displayName || item.fileName?.replace(/\.magnet$/i, '') || item.title
@@ -380,6 +381,18 @@ export const useUiStore = defineStore('ui', () => {
         url: magnet.uri,
         kind: 'magnet',
         suggestedName: `${base}.magnet`,
+      }
+    }
+    // X 帖子的视频直链往往带签名、会过期；桌面端统一把帖子链接交给 yt-dlp，
+    // 下载时重新解析并选择音视频合并的最佳格式。
+    if (isXStatusUrl(item.sourceUrl)) {
+      const stem = (item.fileName?.trim() || item.title.trim() || 'x-video')
+        .replace(/\.(mp4|webm|mov|m4v|ogv|mkv)$/i, '')
+        .trim() || 'x-video'
+      return {
+        url: normalizeLinkInput(item.sourceUrl),
+        kind: 'ytdlp',
+        suggestedName: `${stem}.mp4`,
       }
     }
     const httpUrl = downloadableVideoUrl(item)
@@ -412,6 +425,8 @@ export const useUiStore = defineStore('ui', () => {
       if (started.status !== 'queued' && started.status !== 'downloading') return
       if (request.kind === 'magnet') {
         toast.success('磁力任务已开始保存')
+      } else if (request.kind === 'ytdlp') {
+        toast.success('已开始下载 X 视频，可在下载队列查看进度')
       } else {
         toast.success('已开始下载，可在下载队列查看进度')
       }

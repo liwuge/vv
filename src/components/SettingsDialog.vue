@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
+  AtSign,
   CircleAlert,
+  CircleCheck,
+  Cookie,
   Download,
   Eye,
   EyeOff,
@@ -12,13 +15,14 @@ import {
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCw,
   Settings,
   ShieldCheck,
   Sparkles,
   Sun,
 } from '@lucide/vue'
-import type { ProxyMode, SettingsTab, SourceId, ThemeMode } from '@/lib/types'
+import type { ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -41,6 +45,7 @@ import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const ui = useUiStore()
@@ -55,6 +60,7 @@ const tab = ref<SettingsTab>('appearance')
 const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'downloads', label: '下载与解析', icon: Download },
+  { id: 'x', label: 'X / Twitter', icon: AtSign },
   { id: 'network', label: '网络与代理', icon: Globe },
   { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
@@ -83,6 +89,8 @@ interface SettingsDraft {
   autoResolveOnImport: boolean
   autoLockMinutes: string
   autoCheckUpdates: boolean
+  xYtdlpPath: string
+  xFfmpegPath: string
 }
 
 const draft = reactive<SettingsDraft>({
@@ -94,6 +102,8 @@ const draft = reactive<SettingsDraft>({
   autoResolveOnImport: DEFAULT_SETTINGS.autoResolveOnImport,
   autoLockMinutes: String(DEFAULT_SETTINGS.autoLockMinutes),
   autoCheckUpdates: DEFAULT_SETTINGS.autoCheckUpdates,
+  xYtdlpPath: DEFAULT_SETTINGS.xYtdlpPath,
+  xFfmpegPath: DEFAULT_SETTINGS.xFfmpegPath,
 })
 
 const formError = ref('')
@@ -128,6 +138,63 @@ const showPasswords = ref(false)
 const securityError = ref('')
 const changingPassword = ref(false)
 
+const xStatus = ref<XStatus | null>(null)
+const xStatusLoading = ref(false)
+const xStatusError = ref('')
+const cookieDraft = ref('')
+const savingXCookies = ref(false)
+const clearingXCookies = ref(false)
+const installingXTool = ref<XToolId | null>(null)
+const xToolProgress = ref<XToolProgressEvent | null>(null)
+let unsubscribeXToolProgress: (() => void) | null = null
+let xToolListenerDisposed = false
+// 浏览器预览 / 在线示例没有 Tauri 后端，X Cookie 与 yt-dlp 状态不可用。
+const xSupported = computed(() => ui.backendKind === 'tauri' && !DEMO_MODE)
+
+const xToolStageLabel = computed(() => {
+  const tool = installingXTool.value
+  if (!tool) return ''
+  const name = tool === 'ffmpeg' ? 'ffmpeg' : 'yt-dlp'
+  const progress = xToolProgress.value
+  if (!progress) return `正在下载 ${name}…`
+  if (progress.stage === 'error') return progress.message || `${name} 下载失败`
+  switch (progress.stage) {
+    case 'starting':
+      return `正在准备下载 ${name}…`
+    case 'downloading':
+      return `正在下载 ${name}…`
+    case 'verifying':
+      return `正在校验 ${name}…`
+    case 'done':
+      return `${name} 下载完成`
+    default:
+      return `正在下载 ${name}…`
+  }
+})
+
+const xToolSizeLabel = computed(() => {
+  const progress = xToolProgress.value
+  if (!progress) return ''
+  if (progress.downloaded === null && progress.total === null) return ''
+  if (progress.total === null) return formatBytes(progress.downloaded ?? 0)
+  return `${formatBytes(progress.downloaded ?? 0)} / ${formatBytes(progress.total)}`
+})
+
+const xToolProgressPercent = computed(() => {
+  const progress = xToolProgress.value
+  if (!progress || progress.stage !== 'downloading') return null
+  if (progress.downloaded === null || progress.total === null || progress.total <= 0) return null
+  return Math.min(100, Math.max(0, Math.round((progress.downloaded / progress.total) * 100)))
+})
+
+const xToolProgressStyle = computed(() => {
+  const progress = xToolProgress.value
+  if (!progress) return { width: '0%' }
+  if (progress.stage === 'verifying' || progress.stage === 'done') return { width: '100%' }
+  if (xToolProgressPercent.value !== null) return { width: `${xToolProgressPercent.value}%` }
+  return { width: '100%' }
+})
+
 function fillDraft(): void {
   const current = settings.settings
   draft.proxyMode = current.proxyMode || 'system'
@@ -137,6 +204,8 @@ function fillDraft(): void {
   draft.autoResolveOnImport = current.autoResolveOnImport !== false
   draft.autoLockMinutes = String(current.autoLockMinutes || DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = current.autoCheckUpdates !== false
+  draft.xYtdlpPath = current.xYtdlpPath || ''
+  draft.xFfmpegPath = current.xFfmpegPath || ''
   for (const id of SOURCE_IDS) draft.proxyRules[id] = current.proxyRules?.[id] || ''
   passwordDraft.current = ''
   passwordDraft.next = ''
@@ -146,6 +215,8 @@ function fillDraft(): void {
   securityError.value = ''
   saving.value = false
   changingPassword.value = false
+  cookieDraft.value = ''
+  xStatusError.value = ''
 }
 
 watch(
@@ -154,6 +225,7 @@ watch(
     if (!open) return
     tab.value = ui.settingsTab
     fillDraft()
+    void refreshXStatus()
   },
   { immediate: true },
 )
@@ -166,6 +238,8 @@ function restoreDefaults(): void {
   draft.autoResolveOnImport = DEFAULT_SETTINGS.autoResolveOnImport
   draft.autoLockMinutes = String(DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = DEFAULT_SETTINGS.autoCheckUpdates
+  draft.xYtdlpPath = DEFAULT_SETTINGS.xYtdlpPath
+  draft.xFfmpegPath = DEFAULT_SETTINGS.xFfmpegPath
   for (const id of SOURCE_IDS) draft.proxyRules[id] = DEFAULT_SETTINGS.proxyRules?.[id] || ''
   setTheme('system')
   formError.value = ''
@@ -214,6 +288,8 @@ async function save(): Promise<void> {
       autoResolveOnImport: draft.autoResolveOnImport,
       autoLockMinutes: parseAutoLockMinutesDraft(draft.autoLockMinutes)!,
       autoCheckUpdates: draft.autoCheckUpdates,
+      xYtdlpPath: draft.xYtdlpPath.trim(),
+      xFfmpegPath: draft.xFfmpegPath.trim(),
     })
     toast.success('设置已保存')
     ui.closeSettings()
@@ -272,6 +348,99 @@ function close(): void {
   securityError.value = ''
   ui.closeSettings()
 }
+
+async function refreshXStatus(): Promise<void> {
+  if (!xSupported.value || xStatusLoading.value) return
+  xStatusLoading.value = true
+  xStatusError.value = ''
+  try {
+    xStatus.value = await backend.getXStatus()
+  } catch (cause) {
+    xStatusError.value = cause instanceof Error ? cause.message : '读取 X 状态失败'
+  } finally {
+    xStatusLoading.value = false
+  }
+}
+
+async function saveXCookies(): Promise<void> {
+  if (savingXCookies.value || clearingXCookies.value) return
+  const input = cookieDraft.value.trim()
+  if (!input) {
+    xStatusError.value = '请先粘贴 X 的 Cookie（Cookie 请求头或 Cookie-Editor 导出的 JSON）'
+    return
+  }
+  savingXCookies.value = true
+  xStatusError.value = ''
+  try {
+    xStatus.value = await backend.saveXCookies(input)
+    cookieDraft.value = ''
+    toast.success('X Cookie 已保存到本机')
+  } catch (cause) {
+    xStatusError.value = cause instanceof Error ? cause.message : '保存 X Cookie 失败'
+  } finally {
+    savingXCookies.value = false
+  }
+}
+
+async function clearXCookies(): Promise<void> {
+  if (savingXCookies.value || clearingXCookies.value) return
+  clearingXCookies.value = true
+  xStatusError.value = ''
+  try {
+    xStatus.value = await backend.clearXCookies()
+    toast.success('X Cookie 已清除')
+  } catch (cause) {
+    xStatusError.value = cause instanceof Error ? cause.message : '清除 X Cookie 失败'
+  } finally {
+    clearingXCookies.value = false
+  }
+}
+
+async function installXTool(tool: XToolId): Promise<void> {
+  if (installingXTool.value) return
+  installingXTool.value = tool
+  xToolProgress.value = null
+  xStatusError.value = ''
+  try {
+    const next = await backend.downloadXTool(tool)
+    xStatus.value = next
+    if (tool === 'yt-dlp') draft.xYtdlpPath = next.ytdlpPath
+    else draft.xFfmpegPath = next.ffmpegPath
+    try {
+      await settings.update(tool === 'yt-dlp' ? { xYtdlpPath: next.ytdlpPath } : { xFfmpegPath: next.ffmpegPath })
+      toast.success(tool === 'yt-dlp' ? 'yt-dlp 已下载并保存路径' : 'ffmpeg 已下载并保存路径')
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      xStatusError.value = `工具已下载，但保存设置失败：${detail}`
+    }
+  } catch (cause) {
+    xStatusError.value = cause instanceof Error ? cause.message : '下载 X 工具失败'
+  } finally {
+    installingXTool.value = null
+    xToolProgress.value = null
+  }
+}
+
+onMounted(() => {
+  if (!xSupported.value) return
+  void backend
+    .subscribeXToolProgress((event) => {
+      if (event.tool === installingXTool.value) xToolProgress.value = event
+    })
+    .then((unsubscribe) => {
+      if (xToolListenerDisposed) unsubscribe()
+      else unsubscribeXToolProgress = unsubscribe
+    })
+    .catch(() => {
+      // 进度事件只用于展示；订阅失败不影响下载调用和最终状态。
+    })
+})
+
+onBeforeUnmount(() => {
+  xToolListenerDisposed = true
+  unsubscribeXToolProgress?.()
+  unsubscribeXToolProgress = null
+})
 </script>
 
 <template>
@@ -379,6 +548,202 @@ function close(): void {
             </div>
           </section>
 
+          <section v-else-if="tab === 'x'" class="space-y-5" data-vv-settings-x>
+            <div>
+              <h3 class="text-[14px] font-semibold text-foreground">X / Twitter 下载</h3>
+              <p class="mt-1 text-[12px] leading-5 text-muted-foreground">
+                解析 X 帖子的文字、封面与视频，并用 yt-dlp 下载需要登录或更高画质的视频。公开帖子无需 Cookie；敏感内容或受限帖子需要你自己的 X 账号 Cookie。
+              </p>
+            </div>
+
+            <div class="rounded-[7px] border border-border bg-muted/20 p-4" data-vv-x-status>
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <p class="text-[12.5px] font-medium text-foreground">X 能力状态</p>
+                  <p v-if="!xSupported" class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">浏览器预览不支持 X Cookie 与 yt-dlp；请在桌面端中使用。</p>
+                  <p v-else-if="xStatusLoading && !xStatus" class="mt-1 text-[11.5px] text-muted-foreground">正在检测 yt-dlp、ffmpeg 与 Cookie…</p>
+                  <ul v-else-if="xStatus" class="mt-2 space-y-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                    <li class="flex items-start gap-1.5">
+                      <CircleCheck v-if="xStatus.cookieSaved" class="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <CircleAlert v-else class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span v-if="xStatus.cookieSaved">
+                        Cookie 已保存（{{ xStatus.cookieCount }} 条{{ xStatus.hasAuthToken && xStatus.hasCt0 ? '，含 auth_token 与 ct0' : '，但缺少 auth_token 或 ct0，可能无法访问受限内容' }}）
+                      </span>
+                      <span v-else>尚未保存 Cookie（公开帖子仍可解析）</span>
+                    </li>
+                    <li class="flex items-start gap-1.5">
+                      <CircleCheck v-if="xStatus.ytdlpAvailable" class="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <CircleAlert v-else class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span v-if="xStatus.ytdlpAvailable" class="min-w-0 break-all">
+                        yt-dlp 可用{{ xStatus.ytdlpVersion ? ` · ${xStatus.ytdlpVersion}` : '' }} · <span class="font-mono">{{ xStatus.ytdlpPath }}</span>
+                      </span>
+                      <span v-else>未找到 yt-dlp，请安装或填写下方可执行文件路径</span>
+                    </li>
+                    <li class="flex items-start gap-1.5">
+                      <CircleCheck v-if="xStatus.ffmpegAvailable" class="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <CircleAlert v-else class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span v-if="xStatus.ffmpegAvailable" class="min-w-0 break-all">
+                        ffmpeg 可用，可合并最佳画质与音频{{ xStatus.ffmpegVersion ? ` · ${xStatus.ffmpegVersion}` : '' }} · <span class="font-mono">{{ xStatus.ffmpegPath }}</span>
+                      </span>
+                      <span v-else>未找到 ffmpeg，将退回到单文件格式下载</span>
+                    </li>
+                  </ul>
+                  <p v-else class="mt-1 text-[11.5px] text-muted-foreground">{{ xStatusError || '尚未检测' }}</p>
+                  <p v-if="xStatusError && xStatus" class="mt-1.5 break-words text-[11.5px] text-destructive" role="alert">{{ xStatusError }}</p>
+                </div>
+                <UiButton v-if="xSupported" variant="outline" size="sm" class="shrink-0" :disabled="xStatusLoading" data-vv-x-refresh @click="refreshXStatus()">
+                  <LoaderCircle v-if="xStatusLoading" class="size-3.5 animate-spin" />
+                  <RefreshCw v-else class="size-3.5" />
+                  重新检测
+                </UiButton>
+              </div>
+            </div>
+
+            <template v-if="xSupported">
+              <div class="border-t border-border pt-4" data-vv-x-tool-download>
+                <h3 class="text-[13px] font-semibold text-foreground">下载 yt-dlp 和 ffmpeg</h3>
+                <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">
+                  从 GitHub Release 下载到本机应用数据目录，并校验 SHA-256；下载会遵循 X 的分来源代理规则，完成后自动保存路径。
+                </p>
+                <div class="mt-3 grid gap-2">
+                  <div class="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted/20 px-3 py-2.5">
+                    <div class="min-w-0">
+                      <p class="text-[12.5px] font-medium text-foreground">yt-dlp</p>
+                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于解析与下载 X 视频</p>
+                    </div>
+                    <UiButton
+                      variant="outline"
+                      class="h-8 shrink-0"
+                      :disabled="installingXTool !== null"
+                      data-vv-x-download-ytdlp
+                      @click="installXTool('yt-dlp')"
+                    >
+                      <LoaderCircle v-if="installingXTool === 'yt-dlp'" class="size-3.5 animate-spin" />
+                      <Download v-else class="size-3.5" />
+                      {{ installingXTool === 'yt-dlp' ? '下载中…' : xStatus?.ytdlpAvailable ? '重新下载' : '下载 yt-dlp' }}
+                    </UiButton>
+                  </div>
+                  <div class="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted/20 px-3 py-2.5">
+                    <div class="min-w-0">
+                      <p class="text-[12.5px] font-medium text-foreground">ffmpeg</p>
+                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于合并最佳画质与音频</p>
+                    </div>
+                    <UiButton
+                      variant="outline"
+                      class="h-8 shrink-0"
+                      :disabled="installingXTool !== null"
+                      data-vv-x-download-ffmpeg
+                      @click="installXTool('ffmpeg')"
+                    >
+                      <LoaderCircle v-if="installingXTool === 'ffmpeg'" class="size-3.5 animate-spin" />
+                      <Download v-else class="size-3.5" />
+                      {{ installingXTool === 'ffmpeg' ? '下载中…' : xStatus?.ffmpegAvailable ? '重新下载' : '下载 ffmpeg' }}
+                    </UiButton>
+                  </div>
+                </div>
+                <div
+                  v-if="installingXTool"
+                  class="mt-3 rounded-[6px] border border-border bg-background px-3 py-2.5"
+                  data-vv-x-tool-progress
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div class="flex items-center justify-between gap-3">
+                    <p class="flex min-w-0 items-center gap-2 text-[12px] font-medium text-foreground">
+                      <LoaderCircle class="size-3.5 shrink-0 animate-spin text-primary" />
+                      <span>{{ xToolStageLabel }}</span>
+                    </p>
+                    <span v-if="xToolProgressPercent !== null" class="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                      {{ xToolProgressPercent }}%
+                    </span>
+                  </div>
+                  <div
+                    class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-border"
+                    role="progressbar"
+                    aria-label="X 工具下载进度"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    :aria-valuenow="xToolProgressPercent ?? (xToolProgress?.stage === 'verifying' || xToolProgress?.stage === 'done' ? 100 : undefined)"
+                  >
+                    <div
+                      class="h-full rounded-full bg-primary transition-[width] duration-200"
+                      :class="xToolProgressPercent === null ? 'animate-pulse' : ''"
+                      :style="xToolProgressStyle"
+                    />
+                  </div>
+                  <p v-if="xToolSizeLabel" class="mt-2 text-[11.5px] text-muted-foreground tabular-nums">{{ xToolSizeLabel }}</p>
+                  <p v-if="xToolProgress?.stage === 'error' && xToolProgress.message" class="mt-2 break-words text-[11.5px] leading-[18px] text-destructive">
+                    {{ xToolProgress.message }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="border-t border-border pt-4">
+                <label for="vv-settings-x-ytdlp" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                  <Download class="size-3.5 text-muted-foreground" />
+                  yt-dlp 可执行文件路径（可选）
+                </label>
+                <UiInput
+                  id="vv-settings-x-ytdlp"
+                  v-model="draft.xYtdlpPath"
+                  class="font-mono text-[12px]"
+                  spellcheck="false"
+                  placeholder="留空自动查找，例如 /opt/homebrew/bin/yt-dlp"
+                />
+                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                  解析失败或下载 X 视频时会调用 yt-dlp；留空会依次在 PATH 和常见安装位置查找。修改后需点击“保存设置”。更好的画质与音视频合并需要安装 ffmpeg。
+                </p>
+              </div>
+
+              <div class="border-t border-border pt-4">
+                <label for="vv-settings-x-ffmpeg" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                  <Download class="size-3.5 text-muted-foreground" />
+                  ffmpeg 可执行文件路径（可选）
+                </label>
+                <UiInput
+                  id="vv-settings-x-ffmpeg"
+                  v-model="draft.xFfmpegPath"
+                  class="font-mono text-[12px]"
+                  spellcheck="false"
+                  placeholder="留空自动查找，例如 /opt/homebrew/bin/ffmpeg"
+                />
+                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                  用于合并最佳画质与音频；留空会依次在 PATH 和常见安装位置查找。修改后需点击“保存设置”。
+                </p>
+              </div>
+
+              <div class="border-t border-border pt-4">
+                <label for="vv-settings-x-cookies" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                  <Cookie class="size-3.5 text-muted-foreground" />
+                  X Cookie（可选，用于登录后才能看的帖子）
+                </label>
+                <UiTextarea
+                  id="vv-settings-x-cookies"
+                  v-model="cookieDraft"
+                  :rows="4"
+                  class="font-mono text-[11.5px]"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="粘贴 Cookie 请求头（auth_token=…; ct0=…）或 Cookie-Editor 导出的 JSON"
+                  :disabled="savingXCookies || clearingXCookies"
+                />
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
+                    <LoaderCircle v-if="savingXCookies" class="size-3.5 animate-spin" />
+                    {{ savingXCookies ? '正在保存…' : '保存 Cookie' }}
+                  </UiButton>
+                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
+                    <LoaderCircle v-if="clearingXCookies" class="size-3.5 animate-spin" />
+                    清除 Cookie
+                  </UiButton>
+                  <span class="text-[11.5px] text-muted-foreground">Cookie 只保存在本机，不会写入资料库或上传。</span>
+                </div>
+                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                  在已登录 x.com 的浏览器中用 Cookie-Editor 扩展导出 JSON 数组后粘贴，或复制请求头中的 Cookie 整行。至少需要 auth_token 与 ct0 才能访问需要登录的内容；公开帖子无需 Cookie。保存 Cookie 不会改动其他设置。
+                </p>
+              </div>
+            </template>
+          </section>
           <section v-else-if="tab === 'network'" class="space-y-4">
             <div>
               <h3 class="text-[14px] font-semibold text-foreground">网络代理</h3>

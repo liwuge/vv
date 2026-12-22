@@ -5,6 +5,8 @@ mod network;
 mod resolver;
 mod storage;
 mod update;
+mod x;
+mod x_tools;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,10 +28,16 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(data_dir(app)?.join(SETTINGS_FILE))
 }
 
-async fn read_settings(app: &AppHandle) -> Result<AppSettings, String> {
+pub(crate) async fn read_settings(app: &AppHandle) -> Result<AppSettings, String> {
     Ok(read_json::<AppSettings>(&settings_path(app)?)
         .await?
         .unwrap_or_default())
+}
+
+pub(crate) async fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let mut settings = settings.clone();
+    settings.auto_lock_minutes = access::normalize_auto_lock_minutes(settings.auto_lock_minutes);
+    write_json(&settings_path(app)?, &settings).await
 }
 
 #[tauri::command]
@@ -49,9 +57,7 @@ async fn load_settings(app: AppHandle) -> Result<Option<AppSettings>, String> {
 
 #[tauri::command]
 async fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
-    let mut settings = settings;
-    settings.auto_lock_minutes = access::normalize_auto_lock_minutes(settings.auto_lock_minutes);
-    write_json(&settings_path(&app)?, &settings).await
+    write_settings(&app, &settings).await
 }
 
 fn access_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -258,7 +264,39 @@ fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
 #[tauri::command]
 async fn resolve_url(app: AppHandle, input: String) -> Result<ResolveResult, String> {
     let settings = read_settings(&app).await?;
-    resolver::resolve(&input, &settings).await
+    let cookie_jar = x::cookie_jar_path(&app).ok();
+    resolver::resolve(&input, &settings, cookie_jar.as_deref()).await
+}
+
+#[tauri::command]
+async fn x_status(app: AppHandle) -> Result<x::XStatus, String> {
+    let settings = read_settings(&app).await?;
+    x::status(&app, &settings).await
+}
+
+#[tauri::command]
+async fn x_save_cookies(app: AppHandle, input: String) -> Result<x::XStatus, String> {
+    let settings = read_settings(&app).await?;
+    let jar = x::cookie_jar_path(&app)?;
+    x::save_cookies(&jar, &input)?;
+    x::status(&app, &settings).await
+}
+
+#[tauri::command]
+async fn x_clear_cookies(app: AppHandle) -> Result<x::XStatus, String> {
+    let settings = read_settings(&app).await?;
+    let jar = x::cookie_jar_path(&app)?;
+    x::clear_cookies(&jar)?;
+    x::status(&app, &settings).await
+}
+
+#[tauri::command]
+async fn x_download_tool(
+    app: AppHandle,
+    state: tauri::State<'_, x_tools::XToolsState>,
+    tool: String,
+) -> Result<x::XStatus, String> {
+    x_tools::download_tool(&app, state.inner(), &tool).await
 }
 
 #[tauri::command]
@@ -444,6 +482,7 @@ pub fn run() {
             update::cleanup_update_cache(&handle);
             app.manage(DownloadState::load(&handle));
             app.manage(update::UpdateState::default());
+            app.manage(x_tools::XToolsState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -457,6 +496,10 @@ pub fn run() {
             access_change_password,
             pick_directory,
             resolve_url,
+            x_status,
+            x_save_cookies,
+            x_clear_cookies,
+            x_download_tool,
             list_downloads,
             start_download,
             cancel_download,

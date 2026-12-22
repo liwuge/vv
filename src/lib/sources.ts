@@ -133,6 +133,30 @@ export function isHttpUrl(raw: string): boolean {
   }
 }
 
+/**
+ * 判断链接是否为单条 X / Twitter 帖子（含 fxtwitter 等镜像域名）。
+ * 与 Rust 端 x::is_x_status_url 保持一致：要求存在 1–25 位数字的 status id，
+ * 仅有用户名主页或非数字路径都不算。
+ */
+export function isXStatusUrl(raw: string): boolean {
+  let url: URL
+  try {
+    url = new URL(normalizeLinkInput(raw))
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  const host = url.hostname.toLowerCase().replace(/^www\./, '')
+  const allowed = ['x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com'].some(
+    (base) => host === base || host.endsWith(`.${base}`),
+  )
+  if (!allowed) return false
+  const segments = url.pathname.split('/').filter(Boolean)
+  const index = segments.findIndex((segment) => /^status(?:es)?$/i.test(segment))
+  const id = index >= 0 ? segments[index + 1] : undefined
+  return Boolean(id && /^\d{1,25}$/.test(id))
+}
+
 export function isDirectVideoUrl(raw: string): boolean {
   try {
     const url = new URL(raw.trim())

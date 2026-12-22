@@ -60,9 +60,40 @@ export interface AppSettings {
   autoCheckUpdates: boolean
   /** 连续多少分钟没有操作后锁定资料库，默认 30。 */
   autoLockMinutes: number
+  /** yt-dlp 可执行文件路径；留空时自动在 PATH 与常见位置查找。 */
+  xYtdlpPath: string
+  /** ffmpeg 可执行文件路径；留空时自动在 PATH 与常见位置查找。 */
+  xFfmpegPath: string
 }
 
-export type SettingsTab = 'appearance' | 'downloads' | 'network' | 'updates' | 'security'
+export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'network' | 'updates' | 'security'
+
+/** 桌面端 X / Twitter 能力状态（Cookie jar 与 yt-dlp / ffmpeg 探测结果）。 */
+export interface XStatus {
+  cookieSaved: boolean
+  cookieCount: number
+  hasAuthToken: boolean
+  hasCt0: boolean
+  ytdlpAvailable: boolean
+  ytdlpPath: string
+  ytdlpVersion: string | null
+  ffmpegAvailable: boolean
+  ffmpegPath: string
+  ffmpegVersion: string | null
+}
+
+export type XToolId = 'yt-dlp' | 'ffmpeg'
+
+export type XToolStage = 'starting' | 'downloading' | 'verifying' | 'done' | 'error'
+
+/** 桌面端下载 yt-dlp / ffmpeg 时的进度事件（事件 x://tool-download）。 */
+export interface XToolProgressEvent {
+  tool: XToolId
+  stage: XToolStage
+  downloaded: number | null
+  total: number | null
+  message?: string | null
+}
 
 export interface UpdateInfo {
   currentVersion: string
@@ -95,7 +126,7 @@ export interface ResolveResult {
   warnings?: string[]
 }
 
-export type DownloadKind = 'http' | 'magnet'
+export type DownloadKind = 'http' | 'magnet' | 'ytdlp'
 
 export type DownloadStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled'
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DownloadJob } from './types'
+import type { AppSettings, DownloadJob } from './types'
 
 import { getBackend } from './backend'
 
@@ -9,6 +9,19 @@ const request = {
   suggestedName: 'video.mp4',
   source: 'web' as const,
   kind: 'http' as const,
+}
+
+const settings: AppSettings = {
+  proxyMode: 'system',
+  proxyUrl: 'http://127.0.0.1:7890',
+  proxyRules: {},
+  downloadDir: '',
+  resolverUrl: '',
+  autoResolveOnImport: true,
+  autoCheckUpdates: true,
+  autoLockMinutes: 30,
+  xYtdlpPath: '',
+  xFfmpegPath: '',
 }
 
 beforeEach(() => {
@@ -87,21 +100,22 @@ describe('browser preview storage integrity', () => {
 
   it('surfaces malformed settings rather than silently reverting to defaults', async () => {
     const backend = getBackend()
-    await backend.saveSettings({
-      proxyMode: 'system',
-      proxyUrl: 'http://127.0.0.1:7890',
-      proxyRules: {},
-      downloadDir: '',
-      resolverUrl: '',
-      autoResolveOnImport: true,
-      autoLockMinutes: 30,
-      autoCheckUpdates: true,
-    })
+    await backend.saveSettings({ ...settings })
     const key = window.localStorage.key(0)!
     window.localStorage.setItem(key, 'null')
 
     await expect(backend.loadSettings()).rejects.toThrow('设置数据格式无效')
     expect(window.localStorage.getItem(key)).toBe('null')
+  })
+
+  it('round-trips xFfmpegPath and defaults missing values for older settings', async () => {
+    const backend = getBackend()
+    await backend.saveSettings({ ...settings, xFfmpegPath: '/opt/homebrew/bin/ffmpeg' })
+    expect((await backend.loadSettings())?.xFfmpegPath).toBe('/opt/homebrew/bin/ffmpeg')
+
+    const { xFfmpegPath: _omitted, ...legacy } = settings
+    await backend.saveSettings(legacy as AppSettings)
+    expect((await backend.loadSettings())?.xFfmpegPath).toBe('')
   })
 
   it('keeps a damaged access record locked instead of allowing password replacement', async () => {
@@ -117,5 +131,21 @@ describe('browser preview storage integrity', () => {
     await expect(backend.changeAccessPassword('original password', 'replacement password'))
       .rejects.toThrow('格式无效')
     expect(window.localStorage.getItem(key)).toBe(damaged)
+  })
+})
+
+describe('browser preview X tools', () => {
+  it('reports empty ffmpeg path fields in the preview status', async () => {
+    const backend = getBackend()
+    await expect(backend.getXStatus()).resolves.toMatchObject({ ffmpegPath: '', ffmpegVersion: null })
+  })
+
+  it('rejects X tool downloads and subscribes as a no-op in the browser preview', async () => {
+    const backend = getBackend()
+    await expect(backend.downloadXTool('yt-dlp')).rejects.toThrow('浏览器预览不支持下载 X 工具，请使用桌面端')
+    await expect(backend.downloadXTool('ffmpeg')).rejects.toThrow('浏览器预览不支持下载 X 工具，请使用桌面端')
+    const unsubscribe = await backend.subscribeXToolProgress(() => {})
+    expect(typeof unsubscribe).toBe('function')
+    expect(() => unsubscribe()).not.toThrow()
   })
 })

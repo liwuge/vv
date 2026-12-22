@@ -10,6 +10,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoResolveOnImport: true,
   autoCheckUpdates: true,
   autoLockMinutes: 30,
+  xYtdlpPath: '',
+  xFfmpegPath: '',
 }
 
 export function mergeSettings(patch: Partial<AppSettings>): AppSettings {

@@ -42,6 +42,12 @@ describe('settings validation', () => {
     expect(DEFAULT_SETTINGS.proxyRules).toEqual({})
   })
 
+  it('defaults both X tool paths and keeps a custom ffmpeg path', () => {
+    expect(DEFAULT_SETTINGS.xYtdlpPath).toBe('')
+    expect(DEFAULT_SETTINGS.xFfmpegPath).toBe('')
+    expect(mergeSettings({ xFfmpegPath: '/opt/homebrew/bin/ffmpeg' }).xFfmpegPath).toBe('/opt/homebrew/bin/ffmpeg')
+  })
+
   it('keeps an explicit update opt-out while defaulting missing or malformed values to enabled', () => {
     expect(DEFAULT_SETTINGS.autoCheckUpdates).toBe(true)
     expect(mergeSettings({}).autoCheckUpdates).toBe(true)

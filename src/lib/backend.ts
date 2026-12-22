@@ -6,6 +6,9 @@ import type {
   ResolveResult,
   UpdateInfo,
   UpdateProgressEvent,
+  XStatus,
+  XToolId,
+  XToolProgressEvent,
 } from './types'
 import { SOURCE_IDS } from './types'
 import packageJson from '../../package.json'
@@ -25,6 +28,11 @@ export interface VvBackend {
   loadSettings(): Promise<AppSettings | null>
   saveSettings(settings: AppSettings): Promise<void>
   resolveUrl(input: string): Promise<ResolveResult>
+  getXStatus(): Promise<XStatus>
+  saveXCookies(input: string): Promise<XStatus>
+  clearXCookies(): Promise<XStatus>
+  downloadXTool(tool: XToolId): Promise<XStatus>
+  subscribeXToolProgress(listener: (event: XToolProgressEvent) => void): Promise<() => void>
   accessConfigured(): Promise<boolean>
   setupAccess(password: string): Promise<void>
   unlockAccess(password: string): Promise<void>
@@ -116,6 +124,8 @@ function normalizeSettings(raw: unknown): AppSettings {
     autoResolveOnImport: source.autoResolveOnImport !== false,
     autoCheckUpdates: source.autoCheckUpdates !== false,
     autoLockMinutes: normalizeAutoLockMinutes(source.autoLockMinutes),
+    xYtdlpPath: typeof source.xYtdlpPath === 'string' ? source.xYtdlpPath : '',
+    xFfmpegPath: typeof source.xFfmpegPath === 'string' ? source.xFfmpegPath : '',
   }
 }
 
@@ -229,6 +239,37 @@ function createWebBackend(): VvBackend {
     async resolveUrl(input) {
       await delay(220)
       return resolveLinkLocally(normalizeLinkInput(input))
+    },
+
+    async getXStatus() {
+      return {
+        cookieSaved: false,
+        cookieCount: 0,
+        hasAuthToken: false,
+        hasCt0: false,
+        ytdlpAvailable: false,
+        ytdlpPath: '',
+        ytdlpVersion: null,
+        ffmpegAvailable: false,
+        ffmpegPath: '',
+        ffmpegVersion: null,
+      }
+    },
+
+    async saveXCookies(_input) {
+      throw new Error('浏览器预览不支持保存 X Cookie，请使用桌面端')
+    },
+
+    async clearXCookies() {
+      throw new Error('浏览器预览不支持清除 X Cookie，请使用桌面端')
+    },
+
+    async downloadXTool(_tool) {
+      throw new Error('浏览器预览不支持下载 X 工具，请使用桌面端')
+    },
+
+    async subscribeXToolProgress() {
+      return () => {}
     },
 
     async accessConfigured() {
@@ -401,6 +442,27 @@ function createTauriBackend(): VvBackend {
 
     async resolveUrl(input) {
       return invoke<ResolveResult>('resolve_url', { input: normalizeLinkInput(input) })
+    },
+
+    async getXStatus() {
+      return invoke<XStatus>('x_status')
+    },
+
+    async saveXCookies(input) {
+      return invoke<XStatus>('x_save_cookies', { input })
+    },
+
+    async clearXCookies() {
+      return invoke<XStatus>('x_clear_cookies')
+    },
+
+    async downloadXTool(tool) {
+      return invoke<XStatus>('x_download_tool', { tool })
+    },
+
+    async subscribeXToolProgress(listener) {
+      const { listen } = await import('@tauri-apps/api/event')
+      return listen<XToolProgressEvent>('x://tool-download', (event) => listener(event.payload))
     },
 
     async accessConfigured() {

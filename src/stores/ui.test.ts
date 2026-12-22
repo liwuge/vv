@@ -134,7 +134,13 @@ describe('refreshing existing media metadata', () => {
 describe('preparing download requests', () => {
   const validMagnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Archive'
   const media = (overrides: Partial<MediaItem> = {}) =>
-    createMediaItem({ ...item, source: 'x' as const, updatedAt: item.addedAt, ...overrides })
+    createMediaItem({
+      ...item,
+      source: 'x' as const,
+      sourceUrl: 'https://example.com/watch',
+      updatedAt: item.addedAt,
+      ...overrides,
+    })
 
   it('rejects missing, malformed magnet and non-HTTP media routes', () => {
     const ui = useUiStore()
@@ -188,5 +194,36 @@ describe('preparing download requests', () => {
       kind: 'http',
       suggestedName: 'remembered.mkv',
     })
+  })
+
+  it('routes X status posts through yt-dlp even when a media URL is present', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({
+      sourceUrl: 'https://x.com/NASA/status/2132163081526493577?s=20',
+      downloadUrl: 'https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/abc.mp4?tag=12',
+      title: 'Launch: 4K',
+      fileName: 'previous.mp4',
+    }))).toEqual({
+      url: 'https://x.com/NASA/status/2132163081526493577?s=20',
+      kind: 'ytdlp',
+      suggestedName: 'previous.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      sourceUrl: 'https://twitter.com/artist/status/987654321',
+      title: '海边日落',
+      fileName: undefined,
+    }))).toEqual({
+      url: 'https://twitter.com/artist/status/987654321',
+      kind: 'ytdlp',
+      suggestedName: '海边日落.mp4',
+    })
+    expect(ui.getDownloadRequest(media({ sourceUrl: 'https://x.com/artist/status/123' }))).toEqual({
+      url: 'https://x.com/artist/status/123',
+      kind: 'ytdlp',
+      suggestedName: `${item.title}.mp4`,
+    })
+    expect(() => ui.getDownloadRequest(media({ sourceUrl: 'https://x.com/artist/status/not-a-number' }))).toThrow(
+      '该来源没有直接的下载地址',
+    )
   })
 })

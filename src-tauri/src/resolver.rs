@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use regex::Regex;
@@ -271,7 +272,11 @@ fn source_label(source: &str) -> &'static str {
 /// handled locally. An optional external resolver is tried first for web
 /// pages; on failure, vv falls back to a conservative HTML metadata fetch
 /// (OpenGraph / title / video tags), and always preserves the original link.
-pub async fn resolve(input: &str, settings: &AppSettings) -> Result<ResolveResult, String> {
+pub async fn resolve(
+    input: &str,
+    settings: &AppSettings,
+    cookie_jar: Option<&Path>,
+) -> Result<ResolveResult, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("请先粘贴一个链接".into());
@@ -336,7 +341,7 @@ pub async fn resolve(input: &str, settings: &AppSettings) -> Result<ResolveResul
     }
 
     if source == "x" {
-        match fetch_x_public(&url, input, settings).await {
+        match fetch_x_public(&url, input, settings, cookie_jar).await {
             Ok(resolved) => return Ok(resolved),
             Err(error) => {
                 warnings.push(format!("公共 X 元数据读取失败（{error}）"));
@@ -397,7 +402,7 @@ fn x_status_id(url: &Url) -> Option<String> {
         .position(|segment| segment.eq_ignore_ascii_case("status"))
     {
         if let Some(id) = segments.get(index + 1) {
-            if (5..=25).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit()) {
+            if (1..=25).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit()) {
                 return Some((*id).to_string());
             }
         }
@@ -449,7 +454,7 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     shortened
 }
 
-fn x_title(text: &str, fallback: &str) -> String {
+pub(crate) fn x_title(text: &str, fallback: &str) -> String {
     let cleaned = clean_text(text);
     if cleaned.is_empty() {
         fallback.to_string()
@@ -458,7 +463,7 @@ fn x_title(text: &str, fallback: &str) -> String {
     }
 }
 
-fn extract_hashtags(text: &str) -> Vec<String> {
+pub(crate) fn extract_hashtags(text: &str) -> Vec<String> {
     let regex = Regex::new(r"[#＃]([\p{L}\p{N}_]+)").expect("hashtag regex is valid");
     dedupe_tags(
         regex
@@ -573,6 +578,154 @@ fn parse_fx_tweet(
     Ok(result)
 }
 
+/// Height encoded in a video URL such as .../vid/avc1/1920x1080/abc.mp4.
+fn fx_url_height(url: &str) -> u64 {
+    let regex = Regex::new(r"/(\d{2,5})x(\d{2,5})(?:/|$)").expect("dimension regex is valid");
+    regex
+        .captures(url)
+        .and_then(|captures| captures.get(2))
+        .and_then(|height| height.as_str().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// fxtwitter v2 payload: { "status": { text, author, media: { photos, videos } } }.
+fn parse_fx_status(
+    value: &serde_json::Value,
+    input: &str,
+    fallback_title: &str,
+) -> Result<ResolveResult, String> {
+    let status = value
+        .get("status")
+        .filter(|status| status.is_object())
+        .ok_or_else(|| {
+            value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("响应缺少帖子字段")
+                .to_string()
+        })?;
+    let text = status
+        .get("text")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let author = status
+        .get("author")
+        .and_then(|author| {
+            author
+                .get("name")
+                .and_then(|value| value.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| author.get("screen_name").and_then(|value| value.as_str()))
+        })
+        .map(clean_text)
+        .filter(|name| !name.is_empty());
+    let media = status.get("media");
+    let photos = media
+        .and_then(|media| media.get("photos"))
+        .and_then(|photos| photos.as_array());
+    let videos = media
+        .and_then(|media| media.get("videos"))
+        .and_then(|videos| videos.as_array());
+    let cover = photos
+        .and_then(|photos| photos.first())
+        .and_then(|photo| photo.get("url"))
+        .and_then(|value| value.as_str())
+        .or_else(|| {
+            videos
+                .and_then(|videos| videos.first())
+                .and_then(|video| video.get("thumbnail_url"))
+                .and_then(|value| value.as_str())
+        });
+
+    // Pick the best non-HLS mp4 across the video formats. The v2 payload often
+    // omits height on individual formats, so fall back to the dimensions in the
+    // URL, then to the video's own height.
+    let mut best: Option<(u64, f64, String)> = None;
+    let mut hls_fallback: Option<String> = None;
+    let mut consider = |url: &str, height: u64, bitrate: f64| {
+        let is_hls =
+            url.contains(".m3u8") || url.split('?').next().unwrap_or(url).ends_with(".m3u8");
+        if is_hls {
+            if hls_fallback.is_none() {
+                hls_fallback = Some(url.to_string());
+            }
+            return;
+        }
+        let candidate = (height, bitrate, url.to_string());
+        if best
+            .as_ref()
+            .map(|(best_height, best_bitrate, _)| {
+                (candidate.0, candidate.1) > (*best_height, *best_bitrate)
+            })
+            .unwrap_or(true)
+        {
+            best = Some(candidate);
+        }
+    };
+    if let Some(videos) = videos {
+        for video in videos {
+            let video_height = video
+                .get("height")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            if let Some(url) = video.get("url").and_then(|value| value.as_str()) {
+                let height = if video_height > 0 {
+                    video_height
+                } else {
+                    fx_url_height(url)
+                };
+                consider(url, height, 0.0);
+            }
+            if let Some(formats) = video.get("formats").and_then(|value| value.as_array()) {
+                for format in formats {
+                    let Some(url) = format.get("url").and_then(|value| value.as_str()) else {
+                        continue;
+                    };
+                    let height = format
+                        .get("height")
+                        .and_then(|value| value.as_u64())
+                        .filter(|height| *height > 0)
+                        .unwrap_or_else(|| fx_url_height(url));
+                    let height = if height > 0 { height } else { video_height };
+                    let bitrate = format
+                        .get("bitrate")
+                        .and_then(|value| value.as_f64())
+                        .or_else(|| format.get("tbr").and_then(|value| value.as_f64()))
+                        .unwrap_or(0.0);
+                    consider(url, height, bitrate);
+                }
+            }
+        }
+    }
+    let video_url = best.map(|(_, _, url)| url).or_else(|| hls_fallback);
+    let duration = videos
+        .and_then(|videos| videos.first())
+        .and_then(|video| video.get("duration"))
+        .and_then(|value| value.as_f64());
+    let mut result = ResolveResult {
+        source: "x".into(),
+        source_url: input.to_string(),
+        title: x_title(text, fallback_title),
+        author,
+        description: (!clean_text(text).is_empty())
+            .then(|| truncate_chars(&clean_text(text), 2000)),
+        cover_url: cover.map(str::to_string),
+        tags: extract_hashtags(text),
+        year: year_from_date(status.get("created_at").and_then(|value| value.as_str())),
+        ..Default::default()
+    };
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(video) = video_url {
+        set_media_urls(&mut result, &video);
+    }
+    if result.duration_sec.is_none() && duration.is_some_and(|value| value > 0.0) {
+        result.duration_sec = duration;
+    }
+    Ok(result)
+}
+
 fn parse_vx_tweet(
     value: &serde_json::Value,
     input: &str,
@@ -669,6 +822,7 @@ async fn fetch_x_public(
     url: &Url,
     input: &str,
     settings: &AppSettings,
+    cookie_jar: Option<&Path>,
 ) -> Result<ResolveResult, String> {
     let id = x_status_id(url).ok_or_else(|| "链接中没有可识别的帖子编号".to_string())?;
     let client = build_client(settings, "x", Some(Duration::from_secs(18)))?;
@@ -676,21 +830,28 @@ async fn fetch_x_public(
     let endpoints = [
         (
             "fxtwitter",
+            format!("https://api.fxtwitter.com/2/status/{id}"),
+            "v2",
+        ),
+        (
+            "fxtwitter",
             format!("https://api.fxtwitter.com/status/{id}"),
+            "v1",
         ),
         (
             "vxtwitter",
             format!("https://api.vxtwitter.com/Twitter/status/{id}"),
+            "vx",
         ),
     ];
     let mut failures = Vec::new();
-    for (name, endpoint) in endpoints {
+    for (name, endpoint, kind) in endpoints {
         match fetch_json_limited(&client, &endpoint).await {
             Ok(value) => {
-                let parsed = if name == "fxtwitter" {
-                    parse_fx_tweet(&value, input, &fallback_title)
-                } else {
-                    parse_vx_tweet(&value, input, &fallback_title)
+                let parsed = match kind {
+                    "v2" => parse_fx_status(&value, input, &fallback_title),
+                    "v1" => parse_fx_tweet(&value, input, &fallback_title),
+                    _ => parse_vx_tweet(&value, input, &fallback_title),
                 };
                 match parsed {
                     Ok(result) => return Ok(result),
@@ -699,6 +860,10 @@ async fn fetch_x_public(
             }
             Err(error) => failures.push(format!("{name}：{error}")),
         }
+    }
+    match crate::x::resolve_with_ytdlp(url, input, settings, cookie_jar).await {
+        Ok(result) => return Ok(result),
+        Err(error) => failures.push(format!("yt-dlp：{error}")),
     }
     Err(failures.join("；"))
 }
@@ -820,7 +985,7 @@ async fn fetch_html(client: &Client, input: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn clean_text(raw: &str) -> String {
+pub(crate) fn clean_text(raw: &str) -> String {
     let decoded = html_escape::decode_html_entities(raw);
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1615,6 +1780,79 @@ mod tests {
         assert_eq!(result.duration_sec, Some(42.5));
         assert_eq!(result.year, Some(2025));
         assert_eq!(result.tags, vec!["电影", "4K"]);
+    }
+
+    #[test]
+    fn fx_status_v2_prefers_highest_quality_mp4_and_ignores_hls() {
+        let payload = serde_json::json!({
+            "status": {
+                "text": "Ocean at dusk #海边日落",
+                "created_at": "Mon Feb 03 12:00:00 +0000 2025",
+                "author": { "name": "Aria Vale", "screen_name": "aria" },
+                "media": {
+                    "photos": [{ "url": "https://pbs.twimg.com/media/cover.jpg" }],
+                    "videos": [{
+                        "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/high.mp4?tag=16",
+                        "thumbnail_url": "https://pbs.twimg.com/media/thumb.jpg",
+                        "duration": 71.716,
+                        "width": 720,
+                        "height": 405,
+                        "formats": [
+                            { "url": "https://video.twimg.com/amplify_video/1/pl/abc.m3u8?tag=16&v=913", "container": "m3u8" },
+                            { "url": "https://video.twimg.com/amplify_video/1/vid/avc1/480x270/low.mp4?tag=16", "bitrate": 288000, "container": "mp4" },
+                            { "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/mid.mp4?tag=16", "bitrate": 2176000, "container": "mp4" },
+                            { "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/high.mp4?tag=16", "bitrate": 10368000, "container": "mp4" }
+                        ]
+                    }]
+                }
+            }
+        });
+        let input = "https://x.com/aria/status/2132163081526493577";
+        let result = parse_fx_status(&payload, input, "X 帖子 · @aria").unwrap();
+        assert_eq!(result.source, "x");
+        assert_eq!(result.source_url, input);
+        assert_eq!(result.title, "Ocean at dusk #海边日落");
+        assert_eq!(result.author.as_deref(), Some("Aria Vale"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/cover.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/high.mp4?tag=16")
+        );
+        assert_eq!(result.download_url, result.playback_url);
+        assert_eq!(result.duration_sec, Some(71.716));
+        assert_eq!(result.year, Some(2025));
+        assert_eq!(result.tags, vec!["海边日落"]);
+    }
+
+    #[test]
+    fn fx_status_v2_with_only_hls_keeps_playback_without_http_download() {
+        let payload = serde_json::json!({
+            "status": {
+                "text": "A quiet clip",
+                "author": { "screen_name": "aria" },
+                "media": { "videos": [{
+                    "thumbnail_url": "https://pbs.twimg.com/media/thumb.jpg",
+                    "duration": 9.0,
+                    "formats": [{ "url": "https://video.twimg.com/pl/only.m3u8?v=1", "container": "m3u8" }]
+                }] }
+            }
+        });
+        let result =
+            parse_fx_status(&payload, "https://x.com/aria/status/12345", "X 帖子 #12345").unwrap();
+        assert_eq!(result.author.as_deref(), Some("aria"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/thumb.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://video.twimg.com/pl/only.m3u8?v=1")
+        );
+        assert_eq!(result.download_url, None);
+        assert_eq!(result.duration_sec, Some(9.0));
     }
 
     #[test]

@@ -14,6 +14,7 @@ import {
   isDirectVideoUrl,
   isHlsUrl,
   isHttpUrl,
+  isXStatusUrl,
   normalizeLinkInput,
   parseMagnet,
   playableMediaUrl,
@@ -86,6 +87,28 @@ describe('link normalization and source detection', () => {
     )
     expect(downloadableVideoUrl({ sourceUrl: 'file:///tmp/clip.mp4' })).toBeUndefined()
   })
+})
+
+describe('X status URL eligibility', () => {
+  it.each([
+    'https://x.com/NASA/status/2132163081526493577',
+    'https://x.com/artist/status/123',
+    'https://twitter.com/a/statuses/12345',
+    'https://www.x.com/a/status/12345?s=20',
+    'https://fxtwitter.com/a/status/12345',
+    'https://vxtwitter.com/a/status/12345/photo/1',
+    'https://fixupx.com/a/status/12345',
+    'x.com/a/status/12345',
+  ])('accepts %s', (url) => expect(isXStatusUrl(url)).toBe(true))
+
+  it.each([
+    'https://x.com/artist',
+    'https://example.com/a/status/12345',
+    'https://x.com/a/status/12345abc',
+    'https://x.com/a/status/12345678901234567890123456',
+    'ftp://x.com/a/status/12345',
+    'not a url',
+  ])('rejects %s', (url) => expect(isXStatusUrl(url)).toBe(false))
 })
 
 describe('magnet parsing and local resolution', () => {

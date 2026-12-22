@@ -1,6 +1,6 @@
 [package]
 name = "vv"
-version = "0.1.1"
+version = "0.1.2"
 description = "VV — a local-first, DBX-styled media library and downloader."
 authors = ["vv"]
 edition = "2021"
@@ -18,7 +18,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros", "rt-multi-thread", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "charset", "stream", "socks"] }
 regex = "1"
 url = { version = "2", features = ["serde"] }
@@ -29,6 +29,7 @@ uuid = { version = "1", features = ["v4"] }
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 tauri-plugin-updater = "2.14.1"
+sha2 = "0.11"
 
 [profile.release]
 panic = "abort"

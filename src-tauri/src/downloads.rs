@@ -6,7 +6,7 @@ use chrono::{SecondsFormat, Utc};
 use reqwest::header::CONTENT_TYPE;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::fs::{self, File, OpenOptions};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -89,8 +89,8 @@ impl DownloadState {
         request: DownloadRequest,
     ) -> Result<DownloadJob, String> {
         let kind = request.kind.trim().to_ascii_lowercase();
-        if kind != "http" && kind != "magnet" {
-            return Err("不支持的下载类型，只支持 http(s) 下载和磁力链接保存。".into());
+        if kind != "http" && kind != "magnet" && kind != "ytdlp" {
+            return Err("不支持的下载类型，只支持 http(s) 下载、X 帖子下载和磁力链接保存。".into());
         }
         let mut url = request.url.trim().to_string();
         if kind == "magnet" {
@@ -98,10 +98,17 @@ impl DownloadState {
             url = magnet.uri;
         } else {
             validate_http_download_url(&url)?;
+            if kind == "ytdlp" && !crate::x::is_x_status_url(&url) {
+                return Err("X 帖子下载只支持 x.com / twitter.com 的帖子链接。".into());
+            }
         }
 
         let source = if request.source.trim().is_empty() {
-            "web".to_string()
+            if kind == "ytdlp" {
+                "x".to_string()
+            } else {
+                "web".to_string()
+            }
         } else {
             request.source.trim().to_string()
         };
@@ -156,6 +163,18 @@ impl DownloadState {
             if task_kind == "magnet" {
                 if let Err(error) =
                     run_magnet_task(&task_app, &task_id, &task_url, &task_destination).await
+                {
+                    fail_task(&task_app, &task_id, error).await;
+                }
+            } else if task_kind == "ytdlp" {
+                if let Err(error) = run_ytdlp_task(
+                    &task_app,
+                    &task_id,
+                    &task_settings,
+                    &task_url,
+                    &task_destination,
+                )
+                .await
                 {
                     fail_task(&task_app, &task_id, error).await;
                 }
@@ -507,6 +526,228 @@ async fn fail_task(app: &AppHandle, id: &str, error: String) {
     }
 }
 
+fn ytdlp_temp_dir(destination: &Path, id: &str) -> PathBuf {
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("vv-download");
+    destination.with_file_name(format!(".{name}.{id}.ytdlp"))
+}
+
+fn destination_with_extension(destination: &Path, extension: &str) -> PathBuf {
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    let stem = destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("vv-download");
+    let mut candidate = parent.join(format!("{stem}.{extension}"));
+    let mut counter = 2;
+    while candidate.exists() {
+        candidate = parent.join(format!("{stem} ({counter}).{extension}"));
+        counter += 1;
+    }
+    candidate
+}
+
+/// Download an X post through yt-dlp (which can use the saved cookies and can
+/// merge separate video/audio streams with ffmpeg when one is installed).
+async fn run_ytdlp_task(
+    app: &AppHandle,
+    id: &str,
+    settings: &AppSettings,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let exe = crate::x::find_ytdlp(settings).ok_or_else(|| {
+        "未找到 yt-dlp；请先安装 yt-dlp，或在 设置 → X / Twitter 中填写可执行文件路径。".to_string()
+    })?;
+    let has_ffmpeg = crate::x::find_ffmpeg(settings, Some(&exe)).is_some();
+    let cookie_jar = crate::x::cookie_jar_path(app).ok();
+    let temp_dir = ytdlp_temp_dir(destination, id);
+    if temp_dir.exists() {
+        let _ = fs::remove_dir_all(&temp_dir).await;
+    }
+    fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|error| format!("无法创建 yt-dlp 临时目录：{error}"))?;
+
+    let outcome = run_ytdlp_download(
+        app,
+        id,
+        &exe,
+        settings,
+        cookie_jar.as_deref(),
+        url,
+        destination,
+        &temp_dir,
+        has_ffmpeg,
+    )
+    .await;
+    let _ = fs::remove_dir_all(&temp_dir).await;
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ytdlp_download(
+    app: &AppHandle,
+    id: &str,
+    exe: &Path,
+    settings: &AppSettings,
+    cookie_jar: Option<&Path>,
+    url: &str,
+    destination: &Path,
+    temp_dir: &Path,
+    has_ffmpeg: bool,
+) -> Result<(), String> {
+    update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "downloading".into();
+            job.speed_bps = 0.0;
+            job.error = None;
+        },
+        true,
+    )
+    .await;
+
+    let mut command =
+        crate::x::build_download_command(exe, settings, cookie_jar, url, temp_dir, has_ffmpeg);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("无法启动 yt-dlp：{error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法读取 yt-dlp 的输出".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "无法读取 yt-dlp 的错误输出".to_string())?;
+
+    let progress_app = app.clone();
+    let progress_id = id.to_string();
+    let stdout_reader = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let Some(progress) = crate::x::parse_progress_line(&line) else {
+                        continue;
+                    };
+                    if last_emit.elapsed() < PROGRESS_INTERVAL {
+                        continue;
+                    }
+                    last_emit = Instant::now();
+                    update_active_job(
+                        &progress_app,
+                        &progress_id,
+                        |job| {
+                            job.status = "downloading".into();
+                            job.bytes_downloaded = progress.downloaded;
+                            if let Some(total) = progress.total {
+                                job.total_bytes = Some(total);
+                            }
+                            if let Some(speed) = progress.speed {
+                                job.speed_bps = speed;
+                            }
+                            job.error = None;
+                        },
+                        false,
+                    )
+                    .await;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("[vv] failed to read yt-dlp progress: {error}");
+                    break;
+                }
+            }
+        }
+    });
+
+    let stderr_task = tokio::spawn(async move {
+        let mut text = String::new();
+        let mut reader = BufReader::new(stderr);
+        let _ = reader.read_to_string(&mut text).await;
+        text
+    });
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|error| format!("等待 yt-dlp 结束失败：{error}"))?;
+    let _ = stdout_reader.await;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+    if !status.success() {
+        return Err(crate::x::clean_ytdlp_error(&stderr_text));
+    }
+
+    let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
+    let mut entries = fs::read_dir(temp_dir)
+        .await
+        .map_err(|error| format!("无法读取 yt-dlp 临时目录：{error}"))?;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("无法读取 yt-dlp 输出：{error}"))?
+    {
+        let path = entry.path();
+        let Ok(metadata) = fs::metadata(&path).await else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if name.ends_with(".part") || name.ends_with(".ytdl") {
+            continue;
+        }
+        candidates.push((metadata.len(), path));
+    }
+    let Some((size, downloaded_path)) = candidates.into_iter().max_by_key(|(size, _)| *size) else {
+        return Err("yt-dlp 已结束，但没有生成可用的媒体文件。".to_string());
+    };
+
+    let extension = downloaded_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+    let same_extension = destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(&extension));
+    let final_destination = if same_extension {
+        destination.to_path_buf()
+    } else {
+        let candidate = destination_with_extension(destination, &extension);
+        let _ = fs::remove_file(destination).await;
+        candidate
+    };
+
+    finish_task(app, id, &downloaded_path, &final_destination, |job| {
+        job.status = "completed".into();
+        job.bytes_downloaded = size;
+        job.total_bytes = Some(size);
+        job.speed_bps = 0.0;
+        job.dest_path = Some(final_destination.to_string_lossy().into_owned());
+        job.suggested_name = final_destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&job.suggested_name)
+            .to_string();
+        job.error = None;
+    })
+    .await?;
+
+    Ok(())
+}
+
 fn ensure_complete_size(downloaded: u64, expected: Option<u64>) -> Result<(), String> {
     match expected {
         Some(expected) if expected != downloaded => Err(format!(
@@ -676,6 +917,8 @@ fn cleanup_active_artifacts_for(job: &DownloadJob) {
     let destination = PathBuf::from(dest_path);
     let part = temporary_path(&destination, &job.id);
     let _ = std::fs::remove_file(&part);
+    let temp_dir = ytdlp_temp_dir(&destination, &job.id);
+    let _ = std::fs::remove_dir_all(&temp_dir);
     // Only remove the destination if it is still our empty reservation.
     if let Ok(metadata) = std::fs::metadata(&destination) {
         if metadata.is_file() && metadata.len() == 0 {
