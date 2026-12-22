@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const [owner, repoName] = (process.env.GITHUB_REPOSITORY || "huoshicang/vv").split("/")
+const [owner, repoName] = (process.env.GITHUB_REPOSITORY || "liwuge/vv").split("/")
 if (!owner || !repoName) throw new Error("GITHUB_REPOSITORY must look like owner/repo")
 const isUserSite = repoName.toLowerCase() === `${owner.toLowerCase()}.github.io`
 const base = isUserSite ? "/" : `/${repoName}/`

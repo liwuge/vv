@@ -4,7 +4,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 
 项目有两套运行形态：**Tauri 2 原生桌面应用**使用 Rust 后端完成真实联网解析、代理、下载与本地文件管理；**浏览器预览**用于快速查看界面与交互，数据放在 localStorage，解析和下载是本地演示，不会写入真实文件。
 
-**在线入口**：[官网](https://huoshicang.github.io/vv/) · [在线示例](https://huoshicang.github.io/vv/demo/) · [GitHub Releases](https://github.com/huoshicang/vv/releases)
+**在线入口**：[官网](https://liwuge.github.io/vv/) · [在线示例](https://liwuge.github.io/vv/demo/) · [GitHub Releases](https://github.com/liwuge/vv/releases)
 
 ![VV 资料库界面（浏览器预览）](docs/preview.png)
 
@@ -81,7 +81,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 ## 官网与在线示例
 
-[官网](https://huoshicang.github.io/vv/)的源码位于 [`site/`](site/index.html)，是无框架依赖的静态页面；[在线示例](https://huoshicang.github.io/vv/demo/)由同一份 Vue 源码在 `VITE_VV_DEMO=1` 下构建，部署到 GitHub Pages 的 `/vv/demo/`。示例模式预置 8 条虚构媒体、跳过访问密码，并在顶部显示「在线示例」横幅；「重置示例」仅清除示例资料库，不改动主题和偏好设置。
+[官网](https://liwuge.github.io/vv/)的源码位于 [`site/`](site/index.html)，是无框架依赖的静态页面；[在线示例](https://liwuge.github.io/vv/demo/)由同一份 Vue 源码在 `VITE_VV_DEMO=1` 下构建，部署到 GitHub Pages 的 `/vv/demo/`。示例模式预置 8 条虚构媒体、跳过访问密码，并在顶部显示「在线示例」横幅；「重置示例」仅清除示例资料库，不改动主题和偏好设置。
 
 在线示例中的下载仍为模拟进度，资料保存在 localStorage，设置中不显示「访问与安全」。官网和在线示例是公开页面，请不要在示例中填入真实隐私数据。
 
@@ -94,7 +94,7 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 
 ### 下载 macOS 桌面版
 
-[v0.1.0 发布页](https://github.com/huoshicang/vv/releases/tag/v0.1.0) 提供 Apple Silicon（arm64）的 [`vv-0.1.0-macos-arm64.zip`](https://github.com/huoshicang/vv/releases/download/v0.1.0/vv-0.1.0-macos-arm64.zip)（约 3 MB）。这是 ad-hoc 签名的开发构建，未经过 Apple 公证；首次打开若被 Gatekeeper 拦截，请在 Finder 中右键应用 →「打开」，或确认来源后在系统设置中允许。当前随附的预构建包仅限 macOS arm64，Intel Mac 与其他平台可以从源码构建。
+[v0.1.0 发布页](https://github.com/liwuge/vv/releases/tag/v0.1.0) 提供 Apple Silicon（arm64）的 [`vv-0.1.0-macos-arm64.zip`](https://github.com/liwuge/vv/releases/download/v0.1.0/vv-0.1.0-macos-arm64.zip)（约 3 MB）。这是 ad-hoc 签名的开发构建，未经过 Apple 公证；首次打开若被 Gatekeeper 拦截，请在 Finder 中右键应用 →「打开」，或确认来源后在系统设置中允许。当前随附的预构建包仅限 macOS arm64，Intel Mac 与其他平台可以从源码构建。
 
 校验：`shasum -a 256 vv-0.1.0-macos-arm64.zip` 应为 `1726b99303267dba2bef0f7c8055666da96be17b1d1f61047a2f80853a61868d`。
 

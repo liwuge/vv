@@ -7,7 +7,7 @@ import { dirname, extname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist-pages")
-const [owner = "huoshicang", repoName = "vv"] = (process.env.GITHUB_REPOSITORY || "huoshicang/vv").split("/")
+const [owner = "liwuge", repoName = "vv"] = (process.env.GITHUB_REPOSITORY || "liwuge/vv").split("/")
 const isUserSite = repoName.toLowerCase() === `${owner.toLowerCase()}.github.io`
 const base = isUserSite ? "/" : `/${repoName}/`
 const port = Number(process.env.PORT || 4180)
