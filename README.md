@@ -114,7 +114,7 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 | 平台 | Runner | Rust 目标 | `main` 推送产物 | `v*` 标签额外产物 |
 | --- | --- | --- | --- | --- |
 | macOS（Apple Silicon） | `macos-latest` | `aarch64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
-| macOS（Intel） | `macos-latest` | `x86_64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
+| macOS（Intel） | `macos-15-intel` | `x86_64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
 | Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `.msi`、NSIS `.exe` | `.sig` |
 
 - **推送到 `main` 自动构建**：每次 push 都会运行测试并构建三个平台的普通安装包，完成后在该次运行的 **Artifacts** 下载，不会创建 Release 或修改线上更新信息。快照使用 `src-tauri/tauri.unsigned.conf.json` 关闭更新包签名，因此不配置签名密钥也能构建。
