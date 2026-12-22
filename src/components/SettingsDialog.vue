@@ -15,9 +15,10 @@ import {
   RotateCw,
   Settings,
   ShieldCheck,
+  Sparkles,
   Sun,
 } from '@lucide/vue'
-import type { ProxyMode, SourceId, ThemeMode } from '@/lib/types'
+import type { ProxyMode, SettingsTab, SourceId, ThemeMode } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -29,23 +30,24 @@ import {
 import { parseAutoLockMinutesDraft } from '@/lib/auth'
 import { DEMO_MODE } from '@/lib/demo'
 import { getBackend } from '@/lib/backend'
+import { formatBytes } from '@/lib/utils'
 import { useTheme } from '@/composables/useTheme'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
+import { useUpdatesStore } from '@/stores/updates'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
-type SettingsTab = 'appearance' | 'downloads' | 'network' | 'security'
-
 const ui = useUiStore()
 const settings = useSettingsStore()
 const auth = useAuthStore()
 const toast = useToastStore()
+const updates = useUpdatesStore()
 const backend = getBackend()
 const { theme, setTheme } = useTheme()
 
@@ -54,6 +56,7 @@ const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'downloads', label: '下载与解析', icon: Download },
   { id: 'network', label: '网络与代理', icon: Globe },
+  { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
 ]
 // 在线示例不设访问密码，隐藏密码与锁定相关的入口。
@@ -79,6 +82,7 @@ interface SettingsDraft {
   resolverUrl: string
   autoResolveOnImport: boolean
   autoLockMinutes: string
+  autoCheckUpdates: boolean
 }
 
 const draft = reactive<SettingsDraft>({
@@ -89,12 +93,35 @@ const draft = reactive<SettingsDraft>({
   resolverUrl: '',
   autoResolveOnImport: DEFAULT_SETTINGS.autoResolveOnImport,
   autoLockMinutes: String(DEFAULT_SETTINGS.autoLockMinutes),
+  autoCheckUpdates: DEFAULT_SETTINGS.autoCheckUpdates,
 })
 
 const formError = ref('')
 const saving = ref(false)
 const pickingDirectory = ref(false)
 const currentModeHint = computed(() => proxyModes.find((mode) => mode.value === draft.proxyMode)?.hint || '')
+const updateStatusTitle = computed(() => {
+  const version = updates.info ? ` v${updates.info.version}` : ''
+  switch (updates.phase) {
+    case 'downloading':
+      return `正在下载更新${version}…`
+    case 'verifying':
+      return '正在校验安装包签名…'
+    case 'installing':
+      return '正在打开安装程序…'
+    case 'restarting':
+      return '安装完成，正在重启 VV…'
+    default:
+      return ''
+  }
+})
+const updateSizeLabel = computed(() => {
+  const downloaded = formatBytes(updates.downloaded)
+  return updates.total === null ? downloaded : `${downloaded} / ${formatBytes(updates.total)}`
+})
+const updateProgressStyle = computed(() => ({
+  width: `${updates.phase === 'downloading' ? (updates.progressPercent ?? 0) : 100}%`,
+}))
 
 const passwordDraft = reactive({ current: '', next: '', confirm: '' })
 const showPasswords = ref(false)
@@ -109,6 +136,7 @@ function fillDraft(): void {
   draft.resolverUrl = current.resolverUrl || ''
   draft.autoResolveOnImport = current.autoResolveOnImport !== false
   draft.autoLockMinutes = String(current.autoLockMinutes || DEFAULT_SETTINGS.autoLockMinutes)
+  draft.autoCheckUpdates = current.autoCheckUpdates !== false
   for (const id of SOURCE_IDS) draft.proxyRules[id] = current.proxyRules?.[id] || ''
   passwordDraft.current = ''
   passwordDraft.next = ''
@@ -124,7 +152,7 @@ watch(
   () => ui.settingsOpen,
   (open) => {
     if (!open) return
-    tab.value = 'appearance'
+    tab.value = ui.settingsTab
     fillDraft()
   },
   { immediate: true },
@@ -137,6 +165,7 @@ function restoreDefaults(): void {
   draft.resolverUrl = DEFAULT_SETTINGS.resolverUrl
   draft.autoResolveOnImport = DEFAULT_SETTINGS.autoResolveOnImport
   draft.autoLockMinutes = String(DEFAULT_SETTINGS.autoLockMinutes)
+  draft.autoCheckUpdates = DEFAULT_SETTINGS.autoCheckUpdates
   for (const id of SOURCE_IDS) draft.proxyRules[id] = DEFAULT_SETTINGS.proxyRules?.[id] || ''
   setTheme('system')
   formError.value = ''
@@ -184,6 +213,7 @@ async function save(): Promise<void> {
       resolverUrl: draft.resolverUrl.trim(),
       autoResolveOnImport: draft.autoResolveOnImport,
       autoLockMinutes: parseAutoLockMinutesDraft(draft.autoLockMinutes)!,
+      autoCheckUpdates: draft.autoCheckUpdates,
     })
     toast.success('设置已保存')
     ui.closeSettings()
@@ -248,7 +278,7 @@ function close(): void {
   <BaseDialog
     :open="ui.settingsOpen"
     title="设置"
-    description="调整外观、下载、网络代理与访问保护。设置保存在这台设备。"
+    description="调整外观、下载、网络代理、访问保护与在线更新。设置保存在这台设备。"
     size="lg"
     :icon="Settings"
     :padded="false"
@@ -395,6 +425,138 @@ function close(): void {
                   />
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section v-else-if="tab === 'updates'" class="space-y-4">
+            <div class="rounded-[7px] border border-border bg-muted/20 p-4">
+              <div class="flex items-start gap-3">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-primary/10 text-primary">
+                  <Sparkles class="size-[18px]" />
+                </span>
+                <div class="min-w-0">
+                  <h3 class="text-[13.5px] font-semibold text-foreground">
+                    VV
+                    <span class="ml-1 font-mono text-[12px] font-medium text-muted-foreground" data-vv-app-version>
+                      {{ updates.appVersion ? `v${updates.appVersion}` : '版本读取中…' }}
+                    </span>
+                  </h3>
+                  <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">
+                    从 GitHub Releases 检查新版本。安装包会先校验签名，再由系统安装程序打开；安装后 VV 会自动重启，并删除本次下载的安装包。
+                  </p>
+                </div>
+              </div>
+              <div class="mt-4 flex flex-wrap items-center gap-2">
+                <UiButton
+                  variant="outline"
+                  class="h-8"
+                  data-vv-update-check
+                  :disabled="!updates.supported || updates.busy"
+                  @click="updates.check()"
+                >
+                  <LoaderCircle v-if="updates.phase === 'checking'" class="size-3.5 animate-spin" />
+                  <RotateCw v-else class="size-3.5" />
+                  {{ updates.phase === 'checking' ? '正在检查…' : '检查更新' }}
+                </UiButton>
+                <span v-if="!updates.supported" class="text-[11.5px] text-muted-foreground">仅安装后的桌面端支持</span>
+                <span v-else-if="updates.phase === 'up-to-date'" class="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400">
+                  <ShieldCheck class="size-3.5" />
+                  当前已是最新版本
+                </span>
+              </div>
+            </div>
+
+            <div
+              v-if="!updates.supported"
+              class="rounded-[6px] border border-border bg-muted/20 px-3 py-3 text-[12px] leading-5 text-muted-foreground"
+            >
+              浏览器预览不提供在线更新。请使用打包并安装后的 VV 桌面端；WebStorm 开发模式同样不替换正在运行的开发程序。
+            </div>
+
+            <div
+              v-else-if="updates.phase === 'available' && updates.info"
+              class="rounded-[7px] border border-primary/30 bg-primary/5 p-4"
+              data-vv-update-card
+            >
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p class="text-[11.5px] font-medium text-primary">发现新版本</p>
+                  <p class="mt-1 font-mono text-[20px] font-bold leading-none tracking-[-0.02em] text-foreground" data-vv-update-version>
+                    v{{ updates.info.version }}
+                  </p>
+                  <p v-if="updates.info.currentVersion" class="mt-2 text-[11.5px] text-muted-foreground">
+                    当前版本 v{{ updates.info.currentVersion }}
+                    <template v-if="updates.info.date"> · 发布于 {{ updates.info.date }}</template>
+                  </p>
+                </div>
+                <UiButton class="h-8" data-vv-update-install @click="updates.install()">
+                  <Download class="size-3.5" />
+                  下载并安装
+                </UiButton>
+              </div>
+              <p v-if="updates.info.notes" class="mt-3 whitespace-pre-line rounded-[5px] bg-background/60 px-3 py-2 text-[12px] leading-[19px] text-foreground/85">
+                {{ updates.info.notes }}
+              </p>
+              <p class="mt-3 text-[11.5px] leading-[18px] text-muted-foreground">
+                下载和校验在后台进行，完成后会自动打开系统安装程序。安装期间请勿退出 VV。
+              </p>
+            </div>
+
+            <div
+              v-else-if="updates.isInstalling"
+              class="rounded-[7px] border border-border bg-muted/20 p-4"
+              data-vv-update-progress
+              role="status"
+              aria-live="polite"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <p class="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
+                  <LoaderCircle class="size-3.5 shrink-0 animate-spin text-primary" />
+                  <span>{{ updateStatusTitle }}</span>
+                </p>
+                <span v-if="updates.phase === 'downloading' && updates.progressPercent !== null" class="font-mono text-[11.5px] text-muted-foreground tabular-nums" data-vv-update-percent>
+                  {{ updates.progressPercent }}%
+                </span>
+              </div>
+              <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-label="更新下载进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="updates.phase === 'downloading' ? updates.progressPercent ?? undefined : 100">
+                <div class="h-full rounded-full bg-primary transition-[width] duration-200" :style="updateProgressStyle" />
+              </div>
+              <p v-if="updates.phase === 'downloading' || updates.phase === 'verifying'" class="mt-2 text-[11.5px] text-muted-foreground tabular-nums">
+                {{ updateSizeLabel }}
+                <template v-if="updates.phase === 'downloading' && updates.total === null"> · 正在获取文件大小</template>
+              </p>
+              <p class="mt-2 text-[11.5px] leading-[18px] text-muted-foreground">
+                {{ updates.phase === 'restarting' ? '请稍候，应用会自动重新打开。' : '安装完成后会自动清理下载的安装包；安装失败时也会清理未使用的缓存。' }}
+              </p>
+            </div>
+
+            <div
+              v-else-if="updates.phase === 'error'"
+              class="flex items-start gap-2.5 rounded-[7px] border border-destructive/25 bg-destructive/6 p-3.5"
+              role="alert"
+              data-vv-update-error
+            >
+              <CircleAlert class="mt-0.5 size-4 shrink-0 text-destructive" />
+              <div class="min-w-0">
+                <p class="text-[12.5px] font-medium text-foreground">{{ updates.info ? '更新未能完成' : '检查更新失败' }}</p>
+                <p class="mt-1 break-words text-[12px] leading-[19px] text-destructive">{{ updates.error }}</p>
+                <UiButton v-if="updates.info" variant="outline" class="mt-3 h-8" data-vv-update-retry @click="updates.install()">
+                  <RotateCw class="size-3.5" />
+                  重试安装
+                </UiButton>
+              </div>
+            </div>
+
+            <p v-else-if="updates.phase === 'idle' || updates.phase === 'checking'" class="text-[12px] leading-5 text-muted-foreground">
+              点击“检查更新”获取最新版本信息。下载安装包前不会修改当前应用或资料库。
+            </p>
+
+            <div class="flex items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <label for="vv-settings-auto-update-check" class="block text-[12.5px] font-medium text-foreground">启动时自动检查更新</label>
+                <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">默认开启，仅查询版本信息并提示；不会在后台自动下载或安装。</p>
+              </div>
+              <UiSwitch id="vv-settings-auto-update-check" v-model="draft.autoCheckUpdates" label="启动时自动检查更新" />
             </div>
           </section>
         </form>

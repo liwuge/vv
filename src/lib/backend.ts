@@ -4,8 +4,11 @@ import type {
   DownloadRequest,
   MediaItem,
   ResolveResult,
+  UpdateInfo,
+  UpdateProgressEvent,
 } from './types'
 import { SOURCE_IDS } from './types'
+import packageJson from '../../package.json'
 import { normalizeLinkInput, parseMagnet, resolveLinkLocally } from './sources'
 import {
   createWebAccessRecord,
@@ -34,6 +37,10 @@ export interface VvBackend {
   subscribeDownloads(listener: (job: DownloadJob) => void): Promise<() => void>
   openExternal(url: string): Promise<void>
   revealPath(path: string): Promise<void>
+  getAppVersion(): Promise<string>
+  checkForUpdate(): Promise<UpdateInfo | null>
+  installUpdate(version: string): Promise<void>
+  subscribeUpdateProgress(listener: (event: UpdateProgressEvent) => void): Promise<() => void>
 }
 
 const LIBRARY_KEY = 'vv.library.v1'
@@ -107,6 +114,7 @@ function normalizeSettings(raw: unknown): AppSettings {
     downloadDir: typeof source.downloadDir === 'string' ? source.downloadDir : '',
     resolverUrl: typeof source.resolverUrl === 'string' ? source.resolverUrl : '',
     autoResolveOnImport: source.autoResolveOnImport !== false,
+    autoCheckUpdates: source.autoCheckUpdates !== false,
     autoLockMinutes: normalizeAutoLockMinutes(source.autoLockMinutes),
   }
 }
@@ -339,6 +347,22 @@ function createWebBackend(): VvBackend {
     async revealPath(_path) {
       throw new Error('浏览器演示模式无法打开本地文件夹')
     },
+
+    async getAppVersion() {
+      return packageJson.version
+    },
+
+    async checkForUpdate() {
+      throw new Error('浏览器预览不支持在线更新，请在已安装的桌面端中使用')
+    },
+
+    async installUpdate(_version) {
+      throw new Error('浏览器预览不支持在线更新，请在已安装的桌面端中使用')
+    },
+
+    async subscribeUpdateProgress() {
+      return () => {}
+    },
   }
 }
 
@@ -426,6 +450,24 @@ function createTauriBackend(): VvBackend {
 
     async revealPath(path) {
       await invoke('reveal_path', { path })
+    },
+
+    async getAppVersion() {
+      const { getVersion } = await import('@tauri-apps/api/app')
+      return getVersion()
+    },
+
+    async checkForUpdate() {
+      return invoke<UpdateInfo | null>('check_for_update')
+    },
+
+    async installUpdate(version) {
+      await invoke('install_update', { version })
+    },
+
+    async subscribeUpdateProgress(listener) {
+      const { listen } = await import('@tauri-apps/api/event')
+      return listen<UpdateProgressEvent>('updater://update', (event) => listener(event.payload))
     },
   }
 }

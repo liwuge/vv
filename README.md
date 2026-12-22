@@ -21,6 +21,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 - **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`，浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。
 - **下载队列**：原生端真实 HTTP(S) 单文件下载，显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。队列状态持久化在 `downloads.json`。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
+- **在线更新**：已安装的原生桌面端可在「设置 → 在线更新」检查、下载并校验新版本，随后自动打开系统安装器；安装完成会自动重启到新版本。下载的安装包与安装器临时副本会自动清理。浏览器预览和 WebStorm 开发模式不会替换正在运行的程序。
 
 ## 技术栈
 
@@ -31,7 +32,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 | 桌面壳 | Tauri 2 |
 | 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
-| 测试 | Vitest + happy-dom（78 个前端用例）、Rust `cargo test --lib`（37 个后端用例） |
+| 测试 | Vitest + happy-dom（86 个前端用例）、Rust `cargo test --lib`（43 个后端用例） |
 
 ## 用 WebStorm 启动
 
@@ -65,9 +66,16 @@ corepack pnpm dev:tauri
 # 浏览器预览的生产构建
 corepack pnpm build
 
-# 可选：真正打包桌面安装包时才需要，输出在 src-tauri/target/release/bundle/
+# macOS（当前架构）：本地生成可直接安装的 .app 和 .dmg
+# 本地包不生成更新签名产物；在线更新的签名构建由下方 GitHub Actions 完成
+corepack pnpm build:dmg
+
+# 其他平台：按 tauri.conf.json 的 bundle.targets 打包桌面安装包
+# 开启 createUpdaterArtifacts 时需要提供与公钥匹配的更新签名私钥
 corepack pnpm tauri build
 ```
+
+`corepack pnpm build:dmg` 在 Apple Silicon 上输出 `vv_<版本>_aarch64.dmg`，在 Intel 上输出 `vv_<版本>_x64.dmg`，位于 `src-tauri/target/release/bundle/dmg/`；对应的 `.app` 位于 `src-tauri/target/release/bundle/macos/`。DMG 内含拖入「应用程序」的快捷方式，本地使用 ad-hoc 签名（未配置 Apple Developer ID，未做 Apple 公证）。
 
 ```bash
 corepack pnpm typecheck
@@ -103,16 +111,36 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 [`.github/workflows/package.yml`](.github/workflows/package.yml) 会在 GitHub 托管的 macOS 和 Windows 机器上构建桌面安装包：
 
-| 平台 | Runner | Rust 目标 | 产物 |
-| --- | --- | --- | --- |
-| macOS（Apple Silicon） | `macos-latest` | `aarch64-apple-darwin` | `.app`、`.dmg` |
-| macOS（Intel） | `macos-latest` | `x86_64-apple-darwin` | `.app`、`.dmg` |
-| Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `.msi`、NSIS `.exe` |
+| 平台 | Runner | Rust 目标 | `main` 推送产物 | `v*` 标签额外产物 |
+| --- | --- | --- | --- | --- |
+| macOS（Apple Silicon） | `macos-latest` | `aarch64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
+| macOS（Intel） | `macos-latest` | `x86_64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
+| Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `.msi`、NSIS `.exe` | `.sig` |
 
-- 在 GitHub 仓库的 **Actions → Package desktop apps → Run workflow** 手动触发；构建完成后，在该次运行页面的 **Artifacts** 下载。手动触发只构建，不创建 Release。
-- 推送 `v*` 标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）也会构建，并创建一个 **draft** GitHub Release 上传安装包；检查后请在 Releases 页面手动发布。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中的版本号，安装包版本取自 `tauri.conf.json`。
+- **推送到 `main` 自动构建**：每次 push 都会运行测试并构建三个平台的普通安装包，完成后在该次运行的 **Artifacts** 下载，不会创建 Release 或修改线上更新信息。快照使用 `src-tauri/tauri.unsigned.conf.json` 关闭更新包签名，因此不配置签名密钥也能构建。
+- 在 GitHub 仓库的 **Actions → Package desktop apps → Run workflow** 手动触发；与 `main` 快照相同，只构建并上传 Artifacts，不创建 Release。
+- 推送 `v*` 标签（例如 `git tag v0.1.1 && git push origin v0.1.1`）会构建并签名更新包，创建一个 **draft** GitHub Release 上传安装包、签名和 `latest.json`；检查后请在 Releases 页面手动发布。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中的版本号，安装包版本取自 `tauri.conf.json`。
 - 工作流会先运行 `pnpm check`（类型检查、前端测试、前端构建）和 Rust 库测试，再调用 Tauri 打包。
-- 当前产物未配置代码签名和公证，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
+- 发布标签需要在仓库 **Settings → Secrets and variables → Actions** 中配置 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，否则无法生成更新签名。这是 Tauri 更新包的签名密钥，与 Apple 公证 / Windows 代码签名证书是两件事。
+- 当前产物未配置 Apple 公证和 Windows 代码签名证书，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
+
+### 在线更新
+
+更新入口只对**打包安装后的原生桌面端**开放：打开右上角齿轮 →「在线更新」，或使用启动时自动检查后出现在顶栏的「有更新」按钮。每次启动默认静默检查一次，可在更新页关闭「启动时自动检查更新」；手动点击「检查更新」可随时重新检查。
+
+1. 应用从 [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json) 配置的 `https://github.com/liwuge/vv/releases/latest/download/latest.json` 读取已发布版本，并与当前版本比较。网络请求遵循全局代理设置（跟随系统 / 自定义 / 不使用）；自定义代理不可用时会在更新页显示错误，不会回退到直连。
+2. 点击「下载并安装」后，Rust 后端重新核对版本，从 HTTPS 地址下载更新包，显示下载进度，并用内置公钥校验 Tauri 更新签名。版本已变化、签名无效、下载失败或安装器启动失败都会显示错误，可以重试。
+3. 校验通过后自动打开系统安装器：Windows 使用被动模式（可见进度，不需要手动点下一步）的 NSIS `setup.exe`，安装后自动重新打开 VV；macOS 替换应用包后自动重启到新版本；Linux 使用 Tauri 更新插件支持的安装格式。
+4. 安装包会先保存到系统缓存目录的 `vv-update-*` 文件。Windows 在把控制权交给安装器前删除已下载的包；macOS / Linux 在安装返回或失败后删除。若删除失败或进程被中断，下次启动会清理残留的缓存包。Windows 安装器插件复制到系统临时目录的 `vv-*-installer.exe` / `.msi` 副本也会在更新后的应用启动时清理（只删除明确匹配的文件与已空的目录）。
+
+浏览器预览、在线示例和 WebStorm 开发模式不提供在线更新：它们没有已安装的签名应用包可供替换，设置页会显示原因并禁用操作。
+
+**发布可被更新的版本：**
+
+1. 当前仓库的 `tauri.conf.json` 已配置更新公钥；请将与之匹配的私钥内容保存到 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，私钥密码保存到 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。如果尚未生成密钥，可运行 `corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key`，再把生成的公钥写入 `plugins.updater.pubkey` 并重新打包。私钥和密码不要提交到仓库。
+2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一起提高（例如 `0.1.1`），提交后推送标签 `v0.1.1`。
+3. 等工作流完成后，在 GitHub Releases 检查安装包、`.sig` 和 `latest.json`，然后**发布这个 Release**。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
+4. 已经安装且包含更新功能的较旧版本，会在下一次检查时看到新版本。更早的 `v0.1.0` 预构建包不包含在线更新功能，需要先手动安装一次包含该功能的构建。签名私钥必须始终匹配安装包内的公钥，否则更新会被拒绝。
 
 ## 两种运行模式
 
@@ -124,18 +152,20 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 | 链接解析 | Rust 请求真实来源页 / X 公开元数据 / 可选外部服务 | 本地规则，不跨域联网 |
 | HTTP 下载 | 真实写入磁盘、进度、取消、删除 | 约 18 MB 进度的界面模拟，不写磁盘 |
 | 磁力保存 | 写 `.magnet` 文件并定位到磁盘 | 浏览器下载一个 `.magnet` 文本文件 |
+| 在线更新 | 已安装桌面端可检查、签名校验并安装更新 | 不支持，仅显示说明 |
 | 本地文件播放 / 定位 | 通过 Tauri asset 协议与系统文件管理器 | 取决于浏览器策略 |
 
 **浏览器预览是界面演示与开发用途，不是真实下载器。** 自动锁按应用内最近一次键盘、指针、滚轮、触摸或焦点活动计时；切到后台时不累计前台操作，但回到前台若已超过空闲阈值会先要求解锁。
 
 ## 设置
 
-设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分四个目录，每次保存一次设置：
+设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分五个目录，每次保存一次设置：
 
 - **外观**：浅色、深色、跟随系统。
 - **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。
 - **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
+- **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
 
 ## 数据、访问密码与下载文件
 
@@ -211,7 +241,7 @@ Accept: application/json
 - **跟随系统**：沿用操作系统当前的代理配置，不覆盖系统代理。
 - **自定义代理**：支持 `http://`、`https://`、`socks5://`、`socks5h://`、`socks4://`、`socks4a://`；分来源规则优先级高于全局规则。
 - **不使用代理**：全局直连，分来源规则仍可单独指定。
-- 代理只覆盖 Rust 后端的来源页解析、X 公开元数据、外部解析服务请求和 HTTP 下载，不转发网页播放器或 WebView 自行请求的媒体流；视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定。
+- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、外部解析服务请求、HTTP 下载与在线更新检查/下载，不转发网页播放器或 WebView 自行请求的媒体流；视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定。
 
 ## 目录结构
 
@@ -233,7 +263,7 @@ vv/
 │   │   ├── LibraryHeader.vue  # 筛选摘要、排序维度与方向
 │   │   ├── MediaCard.vue      # 卡片操作（含收藏与删除）
 │   │   ├── DeleteConfirmDialog.vue
-│   │   ├── SettingsDialog.vue # 四目录设置
+│   │   ├── SettingsDialog.vue # 五目录设置（含在线更新）
 │   │   └── 详情、导入、编辑、播放、下载队列等对话框
 │   ├── lib/
 │   │   ├── auth.ts            # 密码规则、空闲判定、Web PBKDF2
@@ -245,7 +275,7 @@ vv/
 │   │   ├── settings.ts        # 默认值与校验
 │   │   ├── sources.test.ts、auth.test.ts
 │   │   └── types.ts
-│   ├── stores/                # Pinia：资料库、设置、队列、认证、UI、toast
+│   ├── stores/                # Pinia：资料库、设置、队列、认证、UI、更新状态、toast
 │   ├── styles/                # Tailwind 入口与主题变量
 │   ├── App.vue                # 认证门控、空闲计时、工作台
 │   └── main.ts
@@ -257,6 +287,7 @@ vv/
 │   │   ├── network.rs         # 代理模式、分来源规则、HTTP 客户端
 │   │   ├── resolver.rs        # 静态网页/JSON-LD/X 公开元数据/磁力
 │   │   ├── downloads.rs       # 队列状态机与 HTTP 下载
+│   │   ├── update.rs          # 更新检查、签名校验、打开安装器、安装包清理
 │   │   └── storage.rs         # 原子 JSON 读写
 │   ├── capabilities/default.json
 │   ├── icons/

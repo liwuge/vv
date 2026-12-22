@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ArrowDownToLine,
   LockKeyhole,
@@ -9,12 +9,14 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   SquarePen,
   X,
 } from '@lucide/vue'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useAuthStore } from '@/stores/auth'
+import { useUpdatesStore } from '@/stores/updates'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { assetUrl } from '@/lib/utils'
@@ -23,6 +25,13 @@ import { DEMO_MODE } from '@/lib/demo'
 const ui = useUiStore()
 const downloads = useDownloadsStore()
 const auth = useAuthStore()
+const updates = useUpdatesStore()
+const showUpdateEntry = computed(() => updates.hasUpdateAvailable || updates.isInstalling)
+const updateEntryTitle = computed(() =>
+  updates.isInstalling
+    ? 'VV 正在更新，打开更新进度'
+    : `发现新版本 v${updates.info?.version}，打开在线更新`,
+)
 const searchRef = ref<InstanceType<typeof UiInput> | null>(null)
 const logoUrl = assetUrl('vv-mark.svg')
 
@@ -166,6 +175,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           >
             {{ downloads.activeCount }}
           </span>
+        </button>
+
+        <button
+          v-if="showUpdateEntry"
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-primary transition-colors outline-none hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring/40"
+          :title="updateEntryTitle"
+          :aria-label="updateEntryTitle"
+          data-vv-update-available
+          @click="ui.openSettings('updates')"
+        >
+          <Sparkles class="size-4 stroke-[1.8]" />
+          <span class="hidden sm:inline">{{ updates.isInstalling ? '更新中' : '有更新' }}</span>
         </button>
 
         <UiButton size="icon" variant="ghost" class="size-8" aria-label="打开设置" title="设置" @click="ui.openSettings()">

@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: '',
   resolverUrl: '',
   autoResolveOnImport: true,
+  autoCheckUpdates: true,
   autoLockMinutes: 30,
 }
 
@@ -17,6 +18,7 @@ export function mergeSettings(patch: Partial<AppSettings>): AppSettings {
     ...DEFAULT_SETTINGS,
     ...patch,
     proxyRules,
+    autoCheckUpdates: patch.autoCheckUpdates !== false,
     autoLockMinutes: normalizeAutoLockMinutes(patch.autoLockMinutes),
   }
 }

@@ -14,6 +14,8 @@ import { useLibraryStore } from '@/stores/library'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
+import { useUpdatesStore } from '@/stores/updates'
+import { useToastStore } from '@/stores/toast'
 import LockScreen from '@/components/LockScreen.vue'
 import AppToolbar from '@/components/AppToolbar.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
@@ -37,6 +39,8 @@ const library = useLibraryStore()
 const downloads = useDownloadsStore()
 const settings = useSettingsStore()
 const auth = useAuthStore()
+const updates = useUpdatesStore()
+const toast = useToastStore()
 
 const skeletonCards = Array.from({ length: 8 }, (_, index) => index)
 const activityEvents = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart', 'focusin'] as const
@@ -60,6 +64,18 @@ async function startWorkspace(): Promise<void> {
   workspaceStarted = true
   await Promise.allSettled([library.init(), settings.init()])
   await downloads.init()
+  await updates.init()
+  if (settings.settings.autoCheckUpdates) void runAutoUpdateCheck()
+}
+
+async function runAutoUpdateCheck(): Promise<void> {
+  if (!updates.supported || !settings.settings.autoCheckUpdates) return
+  await updates.init()
+  if (!auth.isUnlocked || !settings.settings.autoCheckUpdates || updates.phase !== 'idle') return
+  const found = await updates.check({ silent: true })
+  if (found && auth.isUnlocked) {
+    toast.info(`发现新版本 v${found.version}，可在“设置 → 在线更新”中安装`)
+  }
 }
 
 function recordActivity(): void {
@@ -115,6 +131,13 @@ watch(
   },
 )
 
+watch(
+  () => settings.settings.autoCheckUpdates,
+  (enabled) => {
+    if (enabled && auth.isUnlocked && updates.phase === 'idle') void runAutoUpdateCheck()
+  },
+)
+
 onMounted(() => {
   void auth.init()
 })
@@ -122,6 +145,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopIdleWatch()
   void downloads.dispose()
+  void updates.dispose()
 })
 </script>
 

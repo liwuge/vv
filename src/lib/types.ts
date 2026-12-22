@@ -56,8 +56,27 @@ export interface AppSettings {
   /** 可选的外部解析服务，见 README 的接口约定。 */
   resolverUrl: string
   autoResolveOnImport: boolean
+  /** 解锁后自动检查一次新版本，只提示，不自动安装。 */
+  autoCheckUpdates: boolean
   /** 连续多少分钟没有操作后锁定资料库，默认 30。 */
   autoLockMinutes: number
+}
+
+export type SettingsTab = 'appearance' | 'downloads' | 'network' | 'updates' | 'security'
+
+export interface UpdateInfo {
+  currentVersion: string
+  version: string
+  date?: string
+  notes?: string
+}
+
+export type UpdateStage = 'downloading' | 'verifying' | 'installing' | 'restarting'
+
+export interface UpdateProgressEvent {
+  stage: UpdateStage
+  downloaded?: number
+  total?: number | null
 }
 
 export interface ResolveResult {

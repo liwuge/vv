@@ -4,6 +4,7 @@ mod models;
 mod network;
 mod resolver;
 mod storage;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -437,9 +438,12 @@ fn reveal_in_system(path: &Path) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
+            update::cleanup_update_cache(&handle);
             app.manage(DownloadState::load(&handle));
+            app.manage(update::UpdateState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -459,6 +463,8 @@ pub fn run() {
             remove_download,
             open_external,
             reveal_path,
+            update::check_for_update,
+            update::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running vv");

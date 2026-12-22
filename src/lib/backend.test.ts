@@ -95,6 +95,7 @@ describe('browser preview storage integrity', () => {
       resolverUrl: '',
       autoResolveOnImport: true,
       autoLockMinutes: 30,
+      autoCheckUpdates: true,
     })
     const key = window.localStorage.key(0)!
     window.localStorage.setItem(key, 'null')

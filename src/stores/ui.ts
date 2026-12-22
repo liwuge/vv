@@ -5,6 +5,7 @@ import type {
   MediaItem,
   QuickView,
   ResolveResult,
+  SettingsTab,
   SortKey,
   SourceId,
 } from '@/lib/types'
@@ -49,6 +50,7 @@ export const useUiStore = defineStore('ui', () => {
   const importPrefill = ref('')
   const queueOpen = ref(false)
   const settingsOpen = ref(false)
+  const settingsTab = ref<SettingsTab>('appearance')
   const deleteTargetId = ref<string | null>(null)
 
   const resolving = ref(false)
@@ -180,7 +182,8 @@ export const useUiStore = defineStore('ui', () => {
     queueOpen.value = false
   }
 
-  function openSettings(): void {
+  function openSettings(target: SettingsTab = 'appearance'): void {
+    settingsTab.value = target
     settingsOpen.value = true
   }
 
@@ -487,6 +490,7 @@ export const useUiStore = defineStore('ui', () => {
     importPrefill,
     queueOpen,
     settingsOpen,
+    settingsTab,
     deleteTargetId,
     resolving,
     resolvingId,

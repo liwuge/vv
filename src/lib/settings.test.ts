@@ -41,4 +41,11 @@ describe('settings validation', () => {
     expect(merged.downloadDir).toBe('')
     expect(DEFAULT_SETTINGS.proxyRules).toEqual({})
   })
+
+  it('keeps an explicit update opt-out while defaulting missing or malformed values to enabled', () => {
+    expect(DEFAULT_SETTINGS.autoCheckUpdates).toBe(true)
+    expect(mergeSettings({}).autoCheckUpdates).toBe(true)
+    expect(mergeSettings({ autoCheckUpdates: 'no' as unknown as boolean }).autoCheckUpdates).toBe(true)
+    expect(mergeSettings({ autoCheckUpdates: false }).autoCheckUpdates).toBe(false)
+  })
 })

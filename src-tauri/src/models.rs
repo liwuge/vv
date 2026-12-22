@@ -33,6 +33,7 @@ pub struct AppSettings {
     pub download_dir: String,
     pub resolver_url: String,
     pub auto_resolve_on_import: bool,
+    pub auto_check_updates: bool,
     pub auto_lock_minutes: u32,
 }
 
@@ -45,6 +46,7 @@ impl Default for AppSettings {
             download_dir: String::new(),
             resolver_url: String::new(),
             auto_resolve_on_import: true,
+            auto_check_updates: true,
             auto_lock_minutes: 30,
         }
     }
