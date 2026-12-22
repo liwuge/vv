@@ -88,9 +88,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```bash
 corepack pnpm build:pages    # 生成 dist-pages/（官网 + /demo/）
 corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
+corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 ```
 
-构建脚本通过 `VITE_VV_DEMO=1` 与 `VV_BASE=/vv/demo/` 设置演示模式和资源前缀；`.github/workflows/pages.yml` 会在推送到 `main` 时运行前端类型检查、测试、构建并部署到 GitHub Pages。仓库 Settings → Pages → Source 应设为 **GitHub Actions**。
+构建脚本通过 `VITE_VV_DEMO=1` 与 `VV_BASE=/vv/demo/` 设置演示模式和资源前缀。发布的静态产物位于 `gh-pages` 分支；仓库 Settings → Pages → Source 应为 **Deploy from a branch**，选择 `gh-pages` / `(root)`。`deploy:pages` 会把 `dist-pages/` 作为一个新的孤儿提交强推到 `gh-pages`（需要该仓库的推送权限）。部署前可先运行 `corepack pnpm check`。
 
 ### 下载 macOS 桌面版
 
@@ -216,11 +217,11 @@ Accept: application/json
 
 ```text
 vv/
-├── .github/workflows/pages.yml # GitHub Pages 构建与部署
 ├── site/                      # 官网静态页（index.html、styles.css、main.js、assets）
 ├── scripts/
 │   ├── dev-macos.sh           # WebStorm / 终端用桌面开发启动脚本
 │   ├── build-pages.mjs        # 官网 + 在线示例 → dist-pages/
+│   ├── publish-pages.mjs      # dist-pages/ → gh-pages 分支
 │   └── serve-pages.mjs        # 本地预览 GitHub Pages 产物
 ├── src/
 │   ├── components/
