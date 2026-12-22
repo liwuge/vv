@@ -113,7 +113,7 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 | 平台 | Runner | Rust 目标 | `main` 推送产物 | `v*` 标签额外产物 |
 | --- | --- | --- | --- | --- |
-| macOS（Apple Silicon） | `macos-latest` | `aarch64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
+| macOS（Apple Silicon） | `macos-15-intel`（交叉编译） | `aarch64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
 | macOS（Intel） | `macos-15-intel` | `x86_64-apple-darwin` | `.app`、`.dmg` | 更新用 `.app.tar.gz`、`.sig` |
 | Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `.msi`、NSIS `.exe` | `.sig` |
 
