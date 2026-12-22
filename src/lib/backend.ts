@@ -1,0 +1,454 @@
+import type {
+  AppSettings,
+  DownloadJob,
+  DownloadRequest,
+  MediaItem,
+  ResolveResult,
+} from './types'
+import { SOURCE_IDS } from './types'
+import { normalizeLinkInput, parseMagnet, resolveLinkLocally } from './sources'
+import {
+  createWebAccessRecord,
+  isWebAccessRecord,
+  normalizeAutoLockMinutes,
+  verifyWebAccessRecord,
+  type WebAccessRecord,
+} from './auth'
+
+export interface VvBackend {
+  kind: 'tauri' | 'web'
+  loadLibrary(): Promise<MediaItem[] | null>
+  saveLibrary(items: MediaItem[]): Promise<void>
+  loadSettings(): Promise<AppSettings | null>
+  saveSettings(settings: AppSettings): Promise<void>
+  resolveUrl(input: string): Promise<ResolveResult>
+  accessConfigured(): Promise<boolean>
+  setupAccess(password: string): Promise<void>
+  unlockAccess(password: string): Promise<void>
+  changeAccessPassword(currentPassword: string, newPassword: string): Promise<void>
+  pickDirectory(defaultPath?: string): Promise<string | null>
+  listDownloads(): Promise<DownloadJob[]>
+  startDownload(request: DownloadRequest): Promise<DownloadJob>
+  cancelDownload(id: string): Promise<void>
+  removeDownload(id: string, deleteFile: boolean): Promise<void>
+  subscribeDownloads(listener: (job: DownloadJob) => void): Promise<() => void>
+  openExternal(url: string): Promise<void>
+  revealPath(path: string): Promise<void>
+}
+
+const LIBRARY_KEY = 'vv.library.v1'
+const SETTINGS_KEY = 'vv.settings.v1'
+const ACCESS_KEY = 'vv.access.v1'
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+function readStorage<T>(key: string): T | undefined {
+  let raw: string | null
+  try {
+    raw = window.localStorage.getItem(key)
+  } catch {
+    throw new Error('浏览器本地存储不可用，请检查浏览器的隐私与存储设置')
+  }
+  if (raw === null) return undefined
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    throw new Error('浏览器本地数据不是有效的 JSON，请先备份再修复或清理对应记录')
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    throw new Error('无法写入浏览器本地存储，请检查剩余空间与隐私设置')
+  }
+}
+
+function normalizeLibrary(raw: unknown): MediaItem[] {
+  if (!Array.isArray(raw)) {
+    throw new Error('资料库数据不是记录列表，原文件未被覆盖，请备份后修复本地数据')
+  }
+  const valid = raw.filter(
+    (entry): entry is MediaItem =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      typeof (entry as MediaItem).id === 'string' &&
+      typeof (entry as MediaItem).title === 'string',
+  )
+  if (valid.length !== raw.length) {
+    throw new Error('资料库中有缺少 id 或标题的损坏记录，原文件未被覆盖，请备份后修复')
+  }
+  // Older records may omit tags/performers; createMediaItem normalizes those.
+  return valid
+}
+
+function normalizeSettings(raw: unknown): AppSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('设置数据格式无效，原文件未被覆盖，请备份后修复本地数据')
+  }
+  const source = raw as Partial<AppSettings>
+  const proxyRules: AppSettings['proxyRules'] = {}
+  if (source.proxyRules && typeof source.proxyRules === 'object') {
+    for (const id of SOURCE_IDS) {
+      const value = source.proxyRules[id]
+      if (typeof value === 'string' && value.trim()) proxyRules[id] = value.trim()
+    }
+  }
+  return {
+    proxyMode:
+      source.proxyMode === 'custom' || source.proxyMode === 'off' || source.proxyMode === 'system'
+        ? source.proxyMode
+        : 'system',
+    proxyUrl: typeof source.proxyUrl === 'string' ? source.proxyUrl : 'http://127.0.0.1:7890',
+    proxyRules,
+    downloadDir: typeof source.downloadDir === 'string' ? source.downloadDir : '',
+    resolverUrl: typeof source.resolverUrl === 'string' ? source.resolverUrl : '',
+    autoResolveOnImport: source.autoResolveOnImport !== false,
+    autoLockMinutes: normalizeAutoLockMinutes(source.autoLockMinutes),
+  }
+}
+
+function readAccessRecord(): WebAccessRecord | null {
+  const raw = readStorage<unknown>(ACCESS_KEY)
+  if (raw === undefined) return null
+  if (!isWebAccessRecord(raw)) {
+    throw new Error('访问密码记录格式无效，请检查或恢复浏览器本地存储中的访问密码记录')
+  }
+  return raw
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function createDemoDownload(request: DownloadRequest, jobId: string): DownloadJob {
+  const now = new Date().toISOString()
+  return {
+    id: jobId,
+    itemId: request.itemId,
+    url: request.url,
+    suggestedName: request.suggestedName,
+    source: request.source,
+    kind: request.kind,
+    status: 'queued',
+    bytesDownloaded: 0,
+    totalBytes: request.kind === 'magnet' ? new Blob([magnetText(request.url)]).size : 18 * 1024 * 1024,
+    speedBps: 0,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function magnetText(uri: string): string {
+  const magnet = parseMagnet(uri)
+  return `${magnet?.uri || uri}\n`
+}
+
+function safeFileName(name: string): string {
+  const replaced = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim()
+  return (replaced || 'vv-download').slice(0, 120)
+}
+
+/** Browser-only backend: localStorage persistence and visible download progress simulation. */
+function createWebBackend(): VvBackend {
+  const listeners = new Set<(job: DownloadJob) => void>()
+  const jobs = new Map<string, DownloadJob>()
+  const timers = new Map<string, ReturnType<typeof setInterval>>()
+
+  const emit = (job: DownloadJob) => {
+    jobs.set(job.id, job)
+    for (const listener of listeners) listener({ ...job })
+  }
+
+  const finishMagnet = (job: DownloadJob) => {
+    try {
+      const text = magnetText(job.url)
+      const blob = new Blob([text], { type: 'application/x-bittorrent;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = safeFileName(job.suggestedName.endsWith('.magnet') ? job.suggestedName : `${job.suggestedName}.magnet`)
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 2000)
+      emit({
+        ...job,
+        status: 'completed',
+        bytesDownloaded: blob.size,
+        totalBytes: blob.size,
+        speedBps: 0,
+        updatedAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      emit({
+        ...job,
+        status: 'failed',
+        error: error instanceof Error ? error.message : '浏览器阻止了磁力文件保存',
+        updatedAt: new Date().toISOString(),
+      })
+    }
+  }
+
+  return {
+    kind: 'web',
+
+    async loadLibrary() {
+      const raw = readStorage<unknown>(LIBRARY_KEY)
+      return raw === undefined ? null : normalizeLibrary(raw)
+    },
+
+    async saveLibrary(items) {
+      try {
+        window.localStorage.setItem(LIBRARY_KEY, JSON.stringify(items))
+      } catch {
+        throw new Error('浏览器本地存储空间不足，请先在设置中导出并清理项目')
+      }
+    },
+
+    async loadSettings() {
+      const raw = readStorage<unknown>(SETTINGS_KEY)
+      return raw === undefined ? null : normalizeSettings(raw)
+    },
+
+    async saveSettings(settings) {
+      writeStorage(SETTINGS_KEY, JSON.stringify(settings))
+    },
+
+    async resolveUrl(input) {
+      await delay(220)
+      return resolveLinkLocally(normalizeLinkInput(input))
+    },
+
+    async accessConfigured() {
+      return readAccessRecord() !== null
+    },
+
+    async setupAccess(password) {
+      if (readAccessRecord() !== null) throw new Error('访问密码已经设置，请输入当前密码后修改。')
+      const record = await createWebAccessRecord(password)
+      writeStorage(ACCESS_KEY, JSON.stringify(record))
+    },
+
+    async unlockAccess(password) {
+      const record = readAccessRecord()
+      if (!record || !(await verifyWebAccessRecord(record, password))) {
+        throw new Error('密码不正确，请再试一次')
+      }
+    },
+
+    async changeAccessPassword(currentPassword, newPassword) {
+      const record = readAccessRecord()
+      if (!record || !(await verifyWebAccessRecord(record, currentPassword))) {
+        throw new Error('当前密码不正确')
+      }
+      const next: WebAccessRecord = await createWebAccessRecord(newPassword)
+      writeStorage(ACCESS_KEY, JSON.stringify(next))
+    },
+
+    async pickDirectory() {
+      throw new Error('浏览器预览无法打开文件夹选择器，请直接填写绝对路径')
+    },
+
+    async listDownloads() {
+      return [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    },
+
+    async startDownload(request) {
+      const job = createDemoDownload(request, newIdSafe())
+      emit(job)
+      await delay(180)
+
+      // The preview can be cancelled or removed while it is still queued.
+      // Never let the delayed start overwrite that terminal decision.
+      const current = jobs.get(job.id)
+      if (!current || current.status !== 'queued') return current ?? job
+
+      if (request.kind === 'magnet') {
+        finishMagnet(current)
+        return jobs.get(job.id) ?? current
+      }
+
+      const downloading: DownloadJob = {
+        ...current,
+        status: 'downloading',
+        speedBps: 1.6 * 1024 * 1024,
+        updatedAt: new Date().toISOString(),
+      }
+      emit(downloading)
+
+      const timer = setInterval(() => {
+        const current = jobs.get(job.id)
+        if (!current || current.status !== 'downloading') {
+          const activeTimer = timers.get(job.id)
+          if (activeTimer) clearInterval(activeTimer)
+          timers.delete(job.id)
+          return
+        }
+        const total = current.totalBytes || 18 * 1024 * 1024
+        const nextBytes = Math.min(total, current.bytesDownloaded + 0.7 * 1024 * 1024)
+        const done = nextBytes >= total
+        emit({
+          ...current,
+          status: done ? 'completed' : 'downloading',
+          bytesDownloaded: nextBytes,
+          totalBytes: total,
+          speedBps: done ? 0 : 1.4 * 1024 * 1024,
+          updatedAt: new Date().toISOString(),
+        })
+        if (done) {
+          const activeTimer = timers.get(job.id)
+          if (activeTimer) clearInterval(activeTimer)
+          timers.delete(job.id)
+        }
+      }, 600)
+      timers.set(job.id, timer)
+      return jobs.get(job.id) ?? downloading
+    },
+
+    async cancelDownload(id) {
+      const job = jobs.get(id)
+      const timer = timers.get(id)
+      if (timer) clearInterval(timer)
+      timers.delete(id)
+      if (job && (job.status === 'queued' || job.status === 'downloading')) {
+        emit({ ...job, status: 'cancelled', speedBps: 0, updatedAt: new Date().toISOString() })
+      }
+    },
+
+    async removeDownload(id, _deleteFile) {
+      const timer = timers.get(id)
+      if (timer) clearInterval(timer)
+      timers.delete(id)
+      jobs.delete(id)
+    },
+
+    async subscribeDownloads(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+
+    async openExternal(url) {
+      const opened = window.open(url, '_blank', 'noopener,noreferrer')
+      if (!opened) throw new Error('浏览器阻止了新窗口，请检查弹窗设置')
+    },
+
+    async revealPath(_path) {
+      throw new Error('浏览器演示模式无法打开本地文件夹')
+    },
+  }
+}
+
+function newIdSafe(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
+  return `vv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** Tauri backend talks to the Rust commands and listens to download progress events. */
+function createTauriBackend(): VvBackend {
+  const invoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+    const api = await import('@tauri-apps/api/core')
+    return api.invoke<T>(cmd, args)
+  }
+
+  return {
+    kind: 'tauri',
+
+    async loadLibrary() {
+      const raw = await invoke<unknown>('load_library')
+      return raw === null ? null : normalizeLibrary(raw)
+    },
+
+    async saveLibrary(items) {
+      await invoke('save_library', { items })
+    },
+
+    async loadSettings() {
+      const raw = await invoke<unknown>('load_settings')
+      return raw === null ? null : normalizeSettings(raw)
+    },
+
+    async saveSettings(settings) {
+      await invoke('save_settings', { settings })
+    },
+
+    async resolveUrl(input) {
+      return invoke<ResolveResult>('resolve_url', { input: normalizeLinkInput(input) })
+    },
+
+    async accessConfigured() {
+      return invoke<boolean>('access_has_password')
+    },
+
+    async setupAccess(password) {
+      await invoke('access_setup', { password })
+    },
+
+    async unlockAccess(password) {
+      await invoke('access_unlock', { password })
+    },
+
+    async changeAccessPassword(currentPassword, newPassword) {
+      await invoke('access_change_password', { currentPassword, newPassword })
+    },
+
+    async pickDirectory(defaultPath) {
+      return invoke<string | null>('pick_directory', { defaultPath: defaultPath || null })
+    },
+
+    async listDownloads() {
+      return invoke<DownloadJob[]>('list_downloads')
+    },
+
+    async startDownload(request) {
+      return invoke<DownloadJob>('start_download', { request })
+    },
+
+    async cancelDownload(id) {
+      await invoke('cancel_download', { id })
+    },
+
+    async removeDownload(id, deleteFile) {
+      await invoke('remove_download', { id, deleteFile })
+    },
+
+    async subscribeDownloads(listener) {
+      const { listen } = await import('@tauri-apps/api/event')
+      return listen<DownloadJob>('download://update', (event) => listener(event.payload))
+    },
+
+    async openExternal(url) {
+      await invoke('open_external', { url })
+    },
+
+    async revealPath(path) {
+      await invoke('reveal_path', { path })
+    },
+  }
+}
+
+let cached: VvBackend | null = null
+
+/**
+ * 在线示例「重置示例」使用：只清除浏览器里的资料库记录（保留主题等偏好）。
+ * 刷新后资料库会重新灌入示例数据。桌面端不会走到这里。
+ */
+export function resetWebLibraryForDemo(): void {
+  if (isTauriRuntime()) return
+  try {
+    window.localStorage.removeItem(LIBRARY_KEY)
+  } catch {
+    // 存储不可用时无需额外处理，页面刷新后 store 会进入正常的错误提示。
+  }
+}
+
+export function getBackend(): VvBackend {
+  if (!cached) cached = isTauriRuntime() ? createTauriBackend() : createWebBackend()
+  return cached
+}
+
+/** Re-exported for components and stores that want a local placeholder without network. */
+export { resolveLinkLocally }

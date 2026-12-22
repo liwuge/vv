@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the main vv window: core APIs including event listen/emit and path access.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

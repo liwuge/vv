@@ -1,0 +1,232 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/geist-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/geist-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    font-optical-sizing: auto;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--foreground) 18%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .vv-workspace-scrollbar::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .vv-workspace-scrollbar::-webkit-scrollbar-track,
+  .vv-workspace-scrollbar::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  .vv-workspace-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(24, 24, 27, 0.26);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+    border-radius: 999px;
+  }
+
+  .dark .vv-workspace-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(250, 250, 250, 0.25);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+  }
+
+  .vv-workspace-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(24, 24, 27, 0.42);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+  }
+
+  .dark .vv-workspace-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(250, 250, 250, 0.4);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+  }
+
+  .vv-kbd {
+    display: inline-flex;
+    min-width: 20px;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--background);
+    padding: 0 5px;
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1;
+  }
+
+  .vv-field {
+    @apply h-8 w-full rounded-[4px] border border-input bg-background px-2.5 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-ring focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .vv-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgb(0 0 0 / 0.42);
+    backdrop-filter: blur(2px);
+  }
+
+  .dark .vv-dialog-overlay {
+    background: rgb(0 0 0 / 0.62);
+  }
+
+  .vv-dialog-overlay[data-state="open"] {
+    animation: vv-overlay-in 140ms ease-out;
+  }
+
+  .vv-dialog-content {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    z-index: 61;
+    display: flex;
+    max-height: min(88vh, 900px);
+    transform: translate(-50%, -50%);
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow:
+      0 24px 64px rgb(0 0 0 / 0.18),
+      0 3px 10px rgb(0 0 0 / 0.08);
+  }
+
+  .dark .vv-dialog-content {
+    box-shadow:
+      0 24px 70px rgb(0 0 0 / 0.55),
+      0 0 0 1px rgb(255 255 255 / 0.04);
+  }
+
+  .vv-dialog-content[data-state="open"] {
+    animation: vv-dialog-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .vv-popover-surface {
+    z-index: 80;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 10px 34px rgb(0 0 0 / 0.14);
+  }
+
+  .dark .vv-popover-surface {
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+  }
+}
+
+@keyframes vv-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vv-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48.5%) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes vv-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vv-fade-up {
+  animation: vv-fade-up 180ms ease-out both;
+}
+
+@keyframes vv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vv-spin {
+  animation: vv-spin 900ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vv-dialog-overlay[data-state="open"],
+  .vv-dialog-content[data-state="open"],
+  .vv-fade-up {
+    animation: none !important;
+  }
+
+  .vv-spin {
+    animation-duration: 2.4s;
+  }
+}

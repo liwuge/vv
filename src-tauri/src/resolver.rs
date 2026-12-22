@@ -1,0 +1,1747 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use regex::Regex;
+use reqwest::Client;
+use url::form_urlencoded;
+use url::Url;
+
+use crate::models::{AppSettings, ResolveResult};
+use crate::network::build_client;
+
+const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
+const KNOWN_SOURCES: [&str; 6] = ["x", "telegram", "missav", "magnet", "local", "web"];
+
+#[derive(Debug, Clone)]
+pub struct MagnetInfo {
+    pub uri: String,
+    pub hash: String,
+    pub display_name: Option<String>,
+}
+
+pub fn parse_magnet(input: &str) -> Result<MagnetInfo, String> {
+    let trimmed = input.trim();
+    let rest = trimmed
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
+        .map(|_| &trimmed[7..])
+        .ok_or_else(|| "不是有效的磁力链接".to_string())?;
+    let query = rest.strip_prefix('?').unwrap_or(rest);
+    let mut hash: Option<String> = None;
+    let mut display_name: Option<String> = None;
+
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        let value = value.trim().to_string();
+        if key == "xt" {
+            let lower = value.to_ascii_lowercase();
+            if let Some(btih) = lower.strip_prefix("urn:btih:") {
+                let candidate = value[value.len() - btih.len()..].trim();
+                let valid_hex =
+                    candidate.len() == 40 && candidate.chars().all(|c| c.is_ascii_hexdigit());
+                let valid_base32 = candidate.len() == 32
+                    && candidate
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c));
+                if valid_hex || valid_base32 {
+                    hash = Some(candidate.to_string());
+                }
+            }
+        } else if key == "dn" && !value.is_empty() && display_name.is_none() {
+            display_name = Some(value);
+        }
+    }
+
+    let hash = hash.ok_or_else(|| "磁力链接格式不完整：缺少 btih 哈希或参数".to_string())?;
+    Ok(MagnetInfo {
+        uri: trimmed.to_string(),
+        hash,
+        display_name,
+    })
+}
+
+fn detect_source(url: &Url) -> &'static str {
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches("www.")
+        .to_ascii_lowercase();
+    if host == "x.com"
+        || host.ends_with(".x.com")
+        || host == "twitter.com"
+        || host.ends_with(".twitter.com")
+    {
+        "x"
+    } else if host == "t.me" || host == "telegram.me" || host == "telegram.dog" {
+        "telegram"
+    } else if host.contains("missav.") {
+        "missav"
+    } else {
+        "web"
+    }
+}
+
+fn extension_of(url: &Url) -> Option<String> {
+    let segment = url.path_segments()?.next_back()?;
+    let (_, extension) = segment.rsplit_once('.')?;
+    let extension = extension.to_ascii_lowercase();
+    if extension.is_empty() || extension.len() > 6 {
+        None
+    } else {
+        Some(extension)
+    }
+}
+
+fn is_video_extension(extension: &str) -> bool {
+    matches!(
+        extension,
+        "mp4" | "webm" | "mov" | "m4v" | "m3u8" | "ogv" | "mkv"
+    )
+}
+
+fn is_media_url(value: &str) -> bool {
+    Url::parse(value)
+        .ok()
+        .and_then(|url| extension_of(&url))
+        .map(|extension| is_video_extension(&extension))
+        .unwrap_or(false)
+}
+
+fn last_segment(url: &Url) -> String {
+    let Some(mut segments) = url.path_segments() else {
+        return String::new();
+    };
+    segments
+        .rfind(|segment| !segment.is_empty())
+        .map(|segment| {
+            percent_encoding::percent_decode_str(segment)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn humanize_filename(value: &str) -> String {
+    let without_ext = match value.rsplit_once('.') {
+        Some((stem, extension))
+            if !stem.is_empty()
+                && extension.len() <= 5
+                && extension.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            stem
+        }
+        _ => value,
+    };
+    let mut words = Vec::new();
+    for word in without_ext.split(['-', '_']) {
+        let word = word.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            let mut humanized = String::new();
+            if first.is_ascii_lowercase() {
+                humanized.push(first.to_ascii_uppercase());
+            } else {
+                humanized.push(first);
+            }
+            humanized.push_str(chars.as_str());
+            words.push(humanized);
+        }
+    }
+    words.join(" ")
+}
+
+fn local_title(url: &Url, source: &str) -> (String, Option<String>) {
+    let segments: Vec<&str> = url.path_segments().map(|s| s.collect()).unwrap_or_default();
+    match source {
+        "x" => {
+            if let Some(index) = segments.iter().position(|segment| *segment == "status") {
+                let id = segments.get(index + 1).copied().unwrap_or_default();
+                let account = index
+                    .checked_sub(1)
+                    .and_then(|position| segments.get(position).copied())
+                    .filter(|name| {
+                        !name.is_empty()
+                            && !matches!(*name, "i" | "web" | "home" | "intent" | "com")
+                            && !name.chars().all(|c| c.is_ascii_digit())
+                    });
+                let title = if id.is_empty() {
+                    "X 帖子".to_string()
+                } else {
+                    format!("X 帖子 #{id}")
+                };
+                return (title, account.map(|name| format!("@{name}")));
+            }
+            ("X 链接".to_string(), None)
+        }
+        "telegram" => {
+            if segments.first().copied() == Some("s") && segments.len() >= 3 {
+                let channel = segments[1];
+                let id = segments[2];
+                if id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty() {
+                    return (
+                        format!("{channel} · 消息 {id}"),
+                        Some(format!("@{channel}")),
+                    );
+                }
+            }
+            if segments.len() >= 2
+                && segments[1].chars().all(|c| c.is_ascii_digit())
+                && !segments[1].is_empty()
+            {
+                let channel = segments[0];
+                return (
+                    format!("{channel} · 消息 {}", segments[1]),
+                    Some(format!("@{channel}")),
+                );
+            }
+            ("Telegram 链接".to_string(), None)
+        }
+        "missav" => {
+            let slug = last_segment(url);
+            let humanized = humanize_filename(&slug);
+            let title = if humanized.is_empty() {
+                "MissAV 视频".to_string()
+            } else {
+                humanized
+            };
+            (title, None)
+        }
+        _ => {
+            let host = url
+                .host_str()
+                .unwrap_or("网页")
+                .trim_start_matches("www.")
+                .to_string();
+            let slug = humanize_filename(&last_segment(url));
+            if slug.is_empty()
+                || (slug.chars().count() <= 3 && !slug.chars().any(|c| c.is_ascii_alphabetic()))
+            {
+                (format!("{host} 页面"), None)
+            } else {
+                (slug, None)
+            }
+        }
+    }
+}
+
+fn placeholder_for(input: &str, url: &Url, source: &str) -> ResolveResult {
+    let (title, author) = local_title(url, source);
+    ResolveResult {
+        source: source.to_string(),
+        source_url: input.to_string(),
+        title,
+        author,
+        ..Default::default()
+    }
+}
+
+fn direct_media_result(input: &str, url: &Url, source: &str, extension: &str) -> ResolveResult {
+    let filename = last_segment(url);
+    let title = humanize_filename(&filename);
+    let title = if title.is_empty() {
+        format!("{} 视频", source_label(source))
+    } else {
+        title
+    };
+    let hls = extension == "m3u8";
+    ResolveResult {
+        source: source.to_string(),
+        source_url: input.to_string(),
+        title,
+        playback_url: Some(url.to_string()),
+        download_url: if hls { None } else { Some(url.to_string()) },
+        ..Default::default()
+    }
+}
+
+fn source_label(source: &str) -> &'static str {
+    match source {
+        "x" => "X",
+        "telegram" => "Telegram",
+        "missav" => "MissAV",
+        "magnet" => "磁力",
+        "local" => "本地",
+        _ => "网页",
+    }
+}
+
+/// Resolve a link into metadata. Magnet links and direct media URLs are
+/// handled locally. An optional external resolver is tried first for web
+/// pages; on failure, vv falls back to a conservative HTML metadata fetch
+/// (OpenGraph / title / video tags), and always preserves the original link.
+pub async fn resolve(input: &str, settings: &AppSettings) -> Result<ResolveResult, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("请先粘贴一个链接".into());
+    }
+
+    if input
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
+    {
+        let MagnetInfo {
+            uri,
+            hash,
+            display_name,
+        } = parse_magnet(input)?;
+        let short_hash = hash
+            .chars()
+            .take(10)
+            .collect::<String>()
+            .to_ascii_uppercase();
+        return Ok(ResolveResult {
+            source: "magnet".into(),
+            source_url: uri,
+            title: display_name.unwrap_or_else(|| format!("磁力 · {short_hash}")),
+            description: Some(format!("磁力哈希：{hash}")),
+            ..Default::default()
+        });
+    }
+
+    let url = Url::parse(input).map_err(|_| {
+        "无法识别链接：请粘贴完整的 http(s) 页面、视频直链或 magnet 磁力链接".to_string()
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 http(s) 链接或 magnet 磁力链接".into());
+    }
+    if url.host_str().unwrap_or_default().is_empty() {
+        return Err("链接缺少主机名，请检查是否完整".into());
+    }
+
+    let source = detect_source(&url);
+    if let Some(extension) = extension_of(&url) {
+        if is_video_extension(&extension) {
+            return Ok(direct_media_result(input, &url, source, &extension));
+        }
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut fallback = placeholder_for(input, &url, source);
+
+    let resolver_url = settings.resolver_url.trim();
+    if !resolver_url.is_empty() {
+        match call_external(input, source, settings).await {
+            Ok(mut resolved) => {
+                apply_external_defaults(&mut resolved, &url, input, source, &fallback.title);
+                return Ok(resolved);
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "外部解析服务不可用（{error}），已尝试本地读取来源页。"
+                ));
+            }
+        }
+    }
+
+    if source == "x" {
+        match fetch_x_public(&url, input, settings).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                warnings.push(format!("公共 X 元数据读取失败（{error}）"));
+            }
+        }
+        fallback.warnings = if warnings.is_empty() {
+            vec!["X 原页面通常需要登录；公共元数据服务暂时不可用，已保留链接并生成本地占位信息。可检查 X 代理设置、填写外部解析服务，或在详情页手动补充标题、封面与标签。".into()]
+        } else {
+            warnings.push(
+                "已保留原链接并生成本地占位信息；可检查网络与 X 代理设置，或在详情页手动补充信息。"
+                    .into(),
+            );
+            warnings
+        };
+        return Ok(fallback);
+    }
+
+    let client = match build_client(settings, source, Some(Duration::from_secs(25))) {
+        Ok(client) => client,
+        Err(error) => {
+            fallback.warnings = warnings;
+            if fallback.warnings.is_empty() {
+                fallback.warnings.push(error);
+            } else {
+                fallback
+                    .warnings
+                    .push(format!("本地读取来源页失败：{error}"));
+            }
+            return Ok(fallback);
+        }
+    };
+
+    match fetch_html(&client, input).await {
+        Ok(html) => {
+            enrich_from_html(&html, &url, source, &mut fallback);
+            // Warnings from a failed external resolver are useful, but a
+            // successful local scrape means the fallback itself succeeded.
+            fallback.warnings = warnings;
+            Ok(fallback)
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "无法读取来源页（{error}），已保留链接并生成本地占位信息。"
+            ));
+            fallback.warnings = warnings;
+            Ok(fallback)
+        }
+    }
+}
+
+fn x_status_id(url: &Url) -> Option<String> {
+    let segments: Vec<&str> = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if let Some(index) = segments
+        .iter()
+        .position(|segment| segment.eq_ignore_ascii_case("status"))
+    {
+        if let Some(id) = segments.get(index + 1) {
+            if (5..=25).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit()) {
+                return Some((*id).to_string());
+            }
+        }
+    }
+    segments
+        .first()
+        .filter(|id| (5..=25).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit()))
+        .map(|id| (*id).to_string())
+}
+
+async fn fetch_json_limited(client: &Client, endpoint: &str) -> Result<serde_json::Value, String> {
+    const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
+    let mut response = client
+        .get(endpoint)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|error| format!("网络请求失败：{error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("返回 HTTP {}", status.as_u16()));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("读取响应失败：{error}"))?
+    {
+        let remaining = MAX_JSON_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            return Err("响应内容超过大小限制".into());
+        }
+        let take = chunk.len().min(remaining);
+        body.extend_from_slice(&chunk[..take]);
+        if chunk.len() > remaining || body.len() >= MAX_JSON_BYTES {
+            return Err("响应内容超过大小限制".into());
+        }
+    }
+    serde_json::from_slice(&body).map_err(|error| format!("返回内容不是有效 JSON：{error}"))
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_string();
+    }
+    let mut shortened: String = text.chars().take(limit).collect();
+    shortened.push('…');
+    shortened
+}
+
+fn x_title(text: &str, fallback: &str) -> String {
+    let cleaned = clean_text(text);
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        truncate_chars(&cleaned, 72)
+    }
+}
+
+fn extract_hashtags(text: &str) -> Vec<String> {
+    let regex = Regex::new(r"[#＃]([\p{L}\p{N}_]+)").expect("hashtag regex is valid");
+    dedupe_tags(
+        regex
+            .captures_iter(text)
+            .filter_map(|captures| captures.get(1).map(|capture| capture.as_str().to_string())),
+    )
+}
+
+fn year_from_date(raw: Option<&str>) -> Option<i64> {
+    let value = raw?;
+    let regex = Regex::new(r"\b(19|20)\d{2}\b").ok()?;
+    regex
+        .find(value)
+        .and_then(|found| found.as_str().parse::<i64>().ok())
+}
+
+fn parse_fx_tweet(
+    value: &serde_json::Value,
+    input: &str,
+    fallback_title: &str,
+) -> Result<ResolveResult, String> {
+    let tweet = value
+        .get("tweet")
+        .filter(|tweet| tweet.is_object())
+        .ok_or_else(|| {
+            value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("响应缺少帖子字段")
+                .to_string()
+        })?;
+    let text = tweet
+        .get("text")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let author = tweet
+        .get("author")
+        .and_then(|author| {
+            author
+                .get("name")
+                .and_then(|value| value.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| author.get("screen_name").and_then(|value| value.as_str()))
+        })
+        .map(clean_text)
+        .filter(|name| !name.is_empty());
+    let media = tweet.get("media");
+    let cover = media
+        .and_then(|media| media.get("photos"))
+        .and_then(|photos| photos.as_array())
+        .and_then(|photos| photos.first())
+        .and_then(|photo| photo.get("url"))
+        .and_then(|value| value.as_str())
+        .or_else(|| {
+            media
+                .and_then(|media| media.get("videos"))
+                .and_then(|videos| videos.as_array())
+                .and_then(|videos| videos.first())
+                .and_then(|video| video.get("thumbnail_url"))
+                .and_then(|value| value.as_str())
+        });
+    let video = media
+        .and_then(|media| media.get("videos"))
+        .and_then(|videos| videos.as_array())
+        .and_then(|videos| {
+            videos.iter().find_map(|video| {
+                video
+                    .get("url")
+                    .and_then(|value| value.as_str())
+                    .or_else(|| {
+                        video
+                            .get("variants")
+                            .and_then(|variants| variants.as_array())
+                            .and_then(|variants| {
+                                variants
+                                    .iter()
+                                    .filter_map(|variant| {
+                                        variant.get("url").and_then(|value| value.as_str())
+                                    })
+                                    .find(|url| is_media_url(url))
+                            })
+                    })
+            })
+        });
+    let duration = media
+        .and_then(|media| media.get("videos"))
+        .and_then(|videos| videos.as_array())
+        .and_then(|videos| videos.first())
+        .and_then(|video| video.get("duration"))
+        .and_then(|value| value.as_f64());
+    let mut result = ResolveResult {
+        source: "x".into(),
+        source_url: input.to_string(),
+        title: x_title(text, fallback_title),
+        author,
+        description: (!clean_text(text).is_empty())
+            .then(|| truncate_chars(&clean_text(text), 2000)),
+        cover_url: cover.map(str::to_string),
+        tags: extract_hashtags(text),
+        year: year_from_date(tweet.get("created_at").and_then(|value| value.as_str())),
+        ..Default::default()
+    };
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(video) = video {
+        set_media_urls(&mut result, video);
+    }
+    if result.duration_sec.is_none() && duration.is_some_and(|value| value > 0.0) {
+        result.duration_sec = duration;
+    }
+    Ok(result)
+}
+
+fn parse_vx_tweet(
+    value: &serde_json::Value,
+    input: &str,
+    fallback_title: &str,
+) -> Result<ResolveResult, String> {
+    let text = value
+        .get("text")
+        .and_then(|value| value.as_str())
+        .or_else(|| {
+            value
+                .get("tweet")
+                .and_then(|tweet| tweet.get("text"))
+                .and_then(|value| value.as_str())
+        })
+        .ok_or_else(|| {
+            value
+                .get("error")
+                .and_then(|error| error.as_str())
+                .unwrap_or("响应缺少帖子字段")
+                .to_string()
+        })?;
+    let author = value
+        .get("user_name")
+        .and_then(|value| value.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            value
+                .get("user_screen_name")
+                .and_then(|value| value.as_str())
+        })
+        .map(|name| clean_text(name.trim_start_matches('@')))
+        .filter(|name| !name.is_empty());
+    let media = value
+        .get("media_extended")
+        .and_then(|value| value.as_array());
+    let cover = media
+        .and_then(|media| {
+            media.iter().find_map(|entry| {
+                let kind = entry
+                    .get("type")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                if kind == "image" {
+                    entry.get("url").and_then(|value| value.as_str())
+                } else {
+                    entry
+                        .get("thumbnail_url")
+                        .and_then(|value| value.as_str())
+                        .or_else(|| entry.get("url").and_then(|value| value.as_str()))
+                }
+            })
+        })
+        .or_else(|| value.get("thumbnail_url").and_then(|value| value.as_str()));
+    let video = media.and_then(|media| {
+        media.iter().find_map(|entry| {
+            let kind = entry
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if kind == "video" || kind == "gif" {
+                entry.get("url").and_then(|value| value.as_str())
+            } else {
+                None
+            }
+        })
+    });
+    let mut result = ResolveResult {
+        source: "x".into(),
+        source_url: input.to_string(),
+        title: x_title(text, fallback_title),
+        author,
+        description: (!clean_text(text).is_empty())
+            .then(|| truncate_chars(&clean_text(text), 2000)),
+        cover_url: cover.map(str::to_string),
+        tags: extract_hashtags(text),
+        year: year_from_date(
+            value
+                .get("date")
+                .and_then(|value| value.as_str())
+                .or_else(|| value.get("created_at").and_then(|value| value.as_str())),
+        ),
+        ..Default::default()
+    };
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(video) = video {
+        set_media_urls(&mut result, video);
+    }
+    Ok(result)
+}
+
+async fn fetch_x_public(
+    url: &Url,
+    input: &str,
+    settings: &AppSettings,
+) -> Result<ResolveResult, String> {
+    let id = x_status_id(url).ok_or_else(|| "链接中没有可识别的帖子编号".to_string())?;
+    let client = build_client(settings, "x", Some(Duration::from_secs(18)))?;
+    let fallback_title = local_title(url, "x").0;
+    let endpoints = [
+        (
+            "fxtwitter",
+            format!("https://api.fxtwitter.com/status/{id}"),
+        ),
+        (
+            "vxtwitter",
+            format!("https://api.vxtwitter.com/Twitter/status/{id}"),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, endpoint) in endpoints {
+        match fetch_json_limited(&client, &endpoint).await {
+            Ok(value) => {
+                let parsed = if name == "fxtwitter" {
+                    parse_fx_tweet(&value, input, &fallback_title)
+                } else {
+                    parse_vx_tweet(&value, input, &fallback_title)
+                };
+                match parsed {
+                    Ok(result) => return Ok(result),
+                    Err(error) => failures.push(format!("{name}：{error}")),
+                }
+            }
+            Err(error) => failures.push(format!("{name}：{error}")),
+        }
+    }
+    Err(failures.join("；"))
+}
+
+async fn call_external(
+    input: &str,
+    source: &str,
+    settings: &AppSettings,
+) -> Result<ResolveResult, String> {
+    let endpoint =
+        Url::parse(settings.resolver_url.trim()).map_err(|_| "地址不是有效 URL".to_string())?;
+    if !matches!(endpoint.scheme(), "http" | "https") {
+        return Err("地址只支持 http 或 https".into());
+    }
+    let client = build_client(settings, source, Some(Duration::from_secs(32)))?;
+    let response = client
+        .post(endpoint)
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({ "url": input, "source": source }))
+        .send()
+        .await
+        .map_err(|error| format!("请求失败：{error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("返回 HTTP {}", status.as_u16()));
+    }
+    response
+        .json::<ResolveResult>()
+        .await
+        .map_err(|error| format!("返回内容不是有效的解析结果：{error}"))
+}
+
+fn apply_external_defaults(
+    result: &mut ResolveResult,
+    url: &Url,
+    input: &str,
+    detected_source: &str,
+    fallback_title: &str,
+) {
+    if !KNOWN_SOURCES.contains(&result.source.trim()) {
+        result.source = detected_source.to_string();
+    }
+    result.source_url = input.to_string();
+    if result.title.trim().is_empty() {
+        result.title = fallback_title.to_string();
+    } else {
+        result.title = clean_text(&result.title);
+    }
+    if let Some(author) = result.author.take() {
+        let cleaned = clean_text(&author);
+        result.author = (!cleaned.is_empty()).then_some(cleaned);
+    }
+    if let Some(description) = result.description.take() {
+        let cleaned = clean_text(&description);
+        result.description = (!cleaned.is_empty()).then_some(cleaned);
+    }
+    result.tags = dedupe_tags(std::mem::take(&mut result.tags));
+    result.performers = std::mem::take(&mut result.performers)
+        .into_iter()
+        .map(|name| clean_text(&name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    result.cover_url = result
+        .cover_url
+        .take()
+        .and_then(|raw| absolute_http_url(url, &raw));
+    result.playback_url = result
+        .playback_url
+        .take()
+        .and_then(|raw| absolute_http_url(url, &raw));
+    result.download_url = result
+        .download_url
+        .take()
+        .and_then(|raw| absolute_http_url(url, &raw));
+}
+
+async fn fetch_html(client: &Client, input: &str) -> Result<String, String> {
+    let mut response = client
+        .get(input)
+        .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .map_err(|error| format!("网络请求失败：{error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("来源站返回 HTTP {}", status.as_u16()));
+    }
+    if let Some(content_type) = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_ascii_lowercase())
+    {
+        let textual = content_type.contains("html")
+            || content_type.contains("text/plain")
+            || content_type.contains("xml");
+        if !textual {
+            return Err(format!("来源返回了非网页内容（{content_type}）"));
+        }
+    }
+
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("读取来源页失败：{error}"))?
+    {
+        let remaining = MAX_HTML_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        body.extend_from_slice(&chunk[..take]);
+        if body.len() >= MAX_HTML_BYTES {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn clean_text(raw: &str) -> String {
+    let decoded = html_escape::decode_html_entities(raw);
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clean_page_title(raw: &str) -> String {
+    let mut title = clean_text(raw);
+    let lower = title.to_ascii_lowercase();
+    for suffix in [
+        " - missav",
+        " | missav",
+        " - missav.ai",
+        " | missav.ai",
+        " - missav.com",
+        " | missav.com",
+    ] {
+        if lower.ends_with(suffix) {
+            let keep = title.len().saturating_sub(suffix.len());
+            title.truncate(keep);
+            title = title.trim().to_string();
+            break;
+        }
+    }
+    title
+}
+
+fn dedupe_tags<I>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut result = Vec::new();
+    for tag in raw {
+        let normalized = tag
+            .trim()
+            .trim_matches(|c: char| c == '#' || c == '＃' || c.is_whitespace())
+            .to_string();
+        if normalized.is_empty()
+            || normalized.chars().count() > 28
+            || normalized.chars().any(|c| c == '\n' || c == '\r')
+        {
+            continue;
+        }
+        if !result
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&normalized))
+        {
+            result.push(normalized);
+        }
+        if result.len() >= 12 {
+            break;
+        }
+    }
+    result
+}
+
+fn absolute_http_url(base: &Url, raw: &str) -> Option<String> {
+    let value = clean_text(raw);
+    if value.is_empty() {
+        return None;
+    }
+    let joined = base.join(&value).ok()?;
+    if matches!(joined.scheme(), "http" | "https") {
+        Some(joined.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_attributes(tag: &str) -> HashMap<String, String> {
+    let re = Regex::new(
+        r##"(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"##,
+    )
+    .expect("attribute regex is valid");
+    let mut attrs = HashMap::new();
+    for captures in re.captures_iter(tag) {
+        let key = captures[1].to_ascii_lowercase();
+        let value = captures
+            .get(2)
+            .or_else(|| captures.get(3))
+            .or_else(|| captures.get(4))
+            .map(|group| group.as_str())
+            .unwrap_or_default();
+        attrs.entry(key).or_insert_with(|| value.to_string());
+    }
+    attrs
+}
+
+fn extract_meta(html: &str) -> HashMap<String, String> {
+    let re = Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid");
+    let mut meta = HashMap::new();
+    for tag in re.find_iter(html) {
+        let attrs = parse_attributes(tag.as_str());
+        let Some(key) = attrs
+            .get("property")
+            .or_else(|| attrs.get("name"))
+            .or_else(|| attrs.get("itemprop"))
+            .map(|value| value.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        let Some(content) = attrs.get("content") else {
+            continue;
+        };
+        let value = clean_text(content);
+        if !value.is_empty() {
+            meta.entry(key).or_insert(value);
+        }
+    }
+    meta
+}
+
+fn pick<'a>(meta: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| meta.get(*key).map(|value| value.as_str()))
+}
+
+fn extract_title_from_html(html: &str, meta: &HashMap<String, String>) -> Option<String> {
+    if let Some(value) = pick(meta, &["og:title", "twitter:title", "headline"]) {
+        let cleaned = clean_page_title(value);
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+    let re = Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("title regex is valid");
+    re.captures(html)
+        .and_then(|captures| captures.get(1))
+        .map(|group| clean_page_title(group.as_str()))
+        .filter(|title| !title.is_empty())
+}
+
+fn extract_video_candidates(html: &str, base: &Url) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let unescaped = html.replace("\\/", "/");
+
+    let tag_re = Regex::new(r"(?is)<(?:video|source)\b[^>]*>").expect("video tag regex is valid");
+    for tag in tag_re.find_iter(&unescaped) {
+        let attrs = parse_attributes(tag.as_str());
+        for key in ["src", "data-src"] {
+            if let Some(raw) = attrs.get(key) {
+                if let Some(url) = absolute_http_url(base, raw) {
+                    if is_media_url(&url) {
+                        candidates.push(url);
+                    }
+                }
+            }
+        }
+    }
+
+    let inline_re = Regex::new(
+        r#"(?i)(?:https?:)?//[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mov|m4v|ogv|mkv)(?:\?[^\s"'<>\\]*)?"#,
+    )
+    .expect("inline media regex is valid");
+    for found in inline_re.find_iter(&unescaped) {
+        let mut raw = found
+            .as_str()
+            .trim_end_matches([')', ';', ',', '}', ']'])
+            .to_string();
+        if raw.starts_with("//") {
+            raw = format!("https:{raw}");
+        }
+        if let Some(url) = absolute_http_url(base, &raw) {
+            if is_media_url(&url) {
+                candidates.push(url);
+            }
+        }
+    }
+
+    let mut seen = Vec::new();
+    candidates.retain(|url| {
+        if seen.contains(url) {
+            false
+        } else {
+            seen.push(url.clone());
+            true
+        }
+    });
+    candidates
+}
+
+fn set_media_urls(result: &mut ResolveResult, media_url: &str) {
+    if result.playback_url.is_none() {
+        result.playback_url = Some(media_url.to_string());
+    }
+    let hls = Url::parse(media_url)
+        .ok()
+        .and_then(|url| extension_of(&url))
+        .map(|extension| extension == "m3u8")
+        .unwrap_or(false);
+    if !hls && result.download_url.is_none() {
+        result.download_url = Some(media_url.to_string());
+    }
+}
+
+fn collect_json_ld_nodes(
+    value: &serde_json::Value,
+    output: &mut Vec<serde_json::Value>,
+    depth: usize,
+) {
+    if depth > 4 || output.len() >= 64 {
+        return;
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_ld_nodes(item, output, depth + 1);
+            }
+        }
+        serde_json::Value::Object(_) => {
+            output.push(value.clone());
+            for key in ["@graph", "mainEntity", "itemListElement"] {
+                if let Some(child) = value.get(key) {
+                    collect_json_ld_nodes(child, output, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_json_ld_nodes(html: &str) -> Vec<serde_json::Value> {
+    let script_re = Regex::new(
+        r#"(?is)<script\b[^>]*\btype\s*=\s*["']application/ld\+json(?:\s*;[^"']*)?["'][^>]*>(.*?)</script\s*>"#,
+    )
+    .expect("json-ld script regex is valid");
+    let mut nodes = Vec::new();
+    for captures in script_re.captures_iter(html).take(16) {
+        let Some(payload) = captures.get(1) else {
+            continue;
+        };
+        let cleaned = payload
+            .as_str()
+            .trim()
+            .trim_start_matches("<!--")
+            .trim_end_matches("-->")
+            .trim();
+        let cleaned = cleaned
+            .trim_start_matches("<![CDATA[")
+            .trim_end_matches("]]>")
+            .trim();
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(cleaned) {
+            collect_json_ld_nodes(&value, &mut nodes, 0);
+        }
+    }
+    nodes
+}
+
+fn json_ld_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let cleaned = clean_text(text);
+            (!cleaned.is_empty()).then_some(cleaned)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(json_ld_text),
+        serde_json::Value::Object(_) => value
+            .get("name")
+            .and_then(json_ld_text)
+            .or_else(|| value.get("headline").and_then(json_ld_text))
+            .or_else(|| value.get("@id").and_then(json_ld_text)),
+        _ => None,
+    }
+}
+
+fn json_ld_first_url(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then_some(trimmed.to_string())
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(json_ld_first_url),
+        serde_json::Value::Object(_) => value
+            .get("url")
+            .and_then(json_ld_first_url)
+            .or_else(|| value.get("contentUrl").and_then(json_ld_first_url))
+            .or_else(|| value.get("@id").and_then(json_ld_first_url)),
+        _ => None,
+    }
+}
+
+fn json_ld_names(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::String(text) => text
+            .split([',', '，', '|'])
+            .map(clean_text)
+            .filter(|name| !name.is_empty() && name.chars().count() <= 80)
+            .collect(),
+        serde_json::Value::Array(items) => items.iter().flat_map(json_ld_names).collect(),
+        serde_json::Value::Object(_) => value
+            .get("name")
+            .and_then(json_ld_text)
+            .filter(|name| name.chars().count() <= 80)
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn rich_result_priority(node: &serde_json::Value) -> Option<u8> {
+    let types: Vec<String> = match node.get("@type") {
+        Some(serde_json::Value::String(kind)) => vec![kind.to_ascii_lowercase()],
+        Some(serde_json::Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(|kind| kind.as_str())
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        _ => Vec::new(),
+    };
+    types
+        .iter()
+        .filter_map(|kind| {
+            let local = kind.rsplit('/').next().unwrap_or(kind);
+            match local {
+                // Prefer a specific video/creative-work object over a generic
+                // article included in the same page's structured data.
+                "videoobject" | "movie" | "tvepisode" | "episode" | "clip" | "videogallery"
+                | "musicvideoobject" => Some(0),
+                "socialmediaposting" => Some(1),
+                "article" | "newsarticle" => Some(2),
+                _ => None,
+            }
+        })
+        .min()
+}
+
+fn parse_iso_duration(value: &str) -> Option<f64> {
+    let regex =
+        Regex::new(r"(?i)^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$").ok()?;
+    let captures = regex.captures(value.trim())?;
+    let days = captures
+        .get(1)
+        .and_then(|value| value.as_str().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let hours = captures
+        .get(2)
+        .and_then(|value| value.as_str().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let minutes = captures
+        .get(3)
+        .and_then(|value| value.as_str().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let seconds = captures
+        .get(4)
+        .and_then(|value| value.as_str().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let total = days * 86_400.0 + hours * 3_600.0 + minutes * 60.0 + seconds;
+    (total > 0.0).then_some(total)
+}
+
+fn enrich_from_json_ld(
+    html: &str,
+    base: &Url,
+    allow_title_fallback: bool,
+    result: &mut ResolveResult,
+) {
+    let nodes = extract_json_ld_nodes(html);
+    let preferred = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            rich_result_priority(node).map(|priority| (priority, index, node))
+        })
+        .min_by_key(|(priority, index, _)| (*priority, *index))
+        .map(|(_, _, node)| node);
+    let Some(node) = preferred.or_else(|| {
+        nodes
+            .iter()
+            .find(|node| node.get("headline").is_some() && node.get("contentUrl").is_some())
+    }) else {
+        return;
+    };
+
+    if allow_title_fallback {
+        if let Some(title) = node
+            .get("headline")
+            .or_else(|| node.get("name"))
+            .and_then(json_ld_text)
+            .map(|title| clean_page_title(&title))
+            .filter(|title| !title.is_empty())
+        {
+            result.title = truncate_chars(&title, 180);
+        }
+    }
+    if result.description.is_none() {
+        result.description = node
+            .get("description")
+            .and_then(json_ld_text)
+            .map(|description| truncate_chars(&description, 900))
+            .filter(|description| !description.is_empty());
+    }
+    if result.author.is_none() {
+        result.author = node
+            .get("author")
+            .or_else(|| node.get("creator"))
+            .map(json_ld_names)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|name| !name.starts_with("http://") && !name.starts_with("https://"));
+    }
+    if result.cover_url.is_none() {
+        result.cover_url = node
+            .get("thumbnailUrl")
+            .or_else(|| node.get("thumbnail"))
+            .or_else(|| node.get("image"))
+            .and_then(json_ld_first_url)
+            .and_then(|raw| absolute_http_url(base, &raw));
+    }
+    if result.tags.is_empty() {
+        if let Some(keywords) = node.get("keywords").map(json_ld_names) {
+            result.tags = dedupe_tags(keywords);
+        }
+    }
+    if result.performers.is_empty() {
+        result.performers = dedupe_tags(
+            node.get("actor")
+                .into_iter()
+                .chain(node.get("director"))
+                .flat_map(json_ld_names),
+        );
+    }
+    if result.year.is_none() {
+        result.year = node
+            .get("datePublished")
+            .or_else(|| node.get("uploadDate"))
+            .and_then(|value| value.as_str())
+            .and_then(|date| year_from_date(Some(date)));
+    }
+    if result.duration_sec.is_none() {
+        result.duration_sec = node
+            .get("duration")
+            .and_then(|value| value.as_str())
+            .and_then(parse_iso_duration);
+    }
+    if result.playback_url.is_none() || result.download_url.is_none() {
+        for key in ["contentUrl", "video"] {
+            let Some(raw) = node.get(key).and_then(json_ld_first_url) else {
+                continue;
+            };
+            let Some(candidate) = absolute_http_url(base, &raw) else {
+                continue;
+            };
+            if is_media_url(&candidate) {
+                set_media_urls(result, &candidate);
+            }
+            if result.playback_url.is_some() && result.download_url.is_some() {
+                break;
+            }
+        }
+    }
+}
+
+fn enrich_from_html(html: &str, base: &Url, source: &str, result: &mut ResolveResult) {
+    let meta = extract_meta(html);
+    let initial_title = result.title.clone();
+    let extracted_title = extract_title_from_html(html, &meta);
+    // A typed JSON-LD video/creative-work entry is usually more specific than
+    // a generic <title> such as the site name or section heading.
+    let allow_structured_title = result.title == initial_title
+        || extracted_title.is_none()
+        || extracted_title.as_deref() == Some(result.title.as_str());
+
+    if let Some(title) = extracted_title {
+        result.title = title;
+    }
+
+    if result.author.is_none() {
+        if let Some(author) = pick(&meta, &["author", "article:author", "creator"]) {
+            if !author.starts_with("http://")
+                && !author.starts_with("https://")
+                && author.chars().count() <= 80
+            {
+                result.author = Some(clean_text(author));
+            }
+        }
+    }
+
+    if let Some(description) = pick(
+        &meta,
+        &["og:description", "twitter:description", "description"],
+    ) {
+        let truncated: String = description.chars().take(900).collect();
+        if !truncated.is_empty() {
+            result.description = Some(truncated);
+        }
+    }
+
+    if result.cover_url.is_none() {
+        if let Some(cover) = pick(
+            &meta,
+            &[
+                "og:image",
+                "og:image:url",
+                "og:image:secure_url",
+                "twitter:image",
+                "twitter:image:src",
+                "thumbnailurl",
+                "image",
+            ],
+        ) {
+            result.cover_url = absolute_http_url(base, cover);
+        }
+    }
+
+    if result.tags.is_empty() {
+        if let Some(keywords) = pick(&meta, &["keywords", "video:tag"]) {
+            let tags: Vec<String> = keywords
+                .split([',', '，', '|'])
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect();
+            result.tags = dedupe_tags(tags);
+        }
+    }
+
+    if result.playback_url.is_none() || result.download_url.is_none() {
+        if let Some(candidate) = pick(
+            &meta,
+            &[
+                "og:video:url",
+                "og:video:secure_url",
+                "og:video",
+                "twitter:player:stream",
+                "contenturl",
+                "video:content_url",
+            ],
+        ) {
+            if let Some(video_url) = absolute_http_url(base, candidate) {
+                if is_media_url(&video_url) {
+                    set_media_urls(result, &video_url);
+                }
+            }
+        }
+    }
+
+    if result.playback_url.is_none() || result.download_url.is_none() {
+        for candidate in extract_video_candidates(html, base) {
+            let hls = extension_of(&Url::parse(&candidate).expect("validated candidate URL"))
+                .map(|extension| extension == "m3u8")
+                .unwrap_or(false);
+            if !hls && result.download_url.is_none() {
+                set_media_urls(result, &candidate);
+                continue;
+            }
+            if result.playback_url.is_none() {
+                set_media_urls(result, &candidate);
+            }
+            if result.playback_url.is_some() && (result.download_url.is_some() || hls) {
+                break;
+            }
+        }
+    }
+
+    enrich_from_json_ld(html, base, allow_structured_title, result);
+
+    // For MissAV-like pages, ensure a generic title isn't left behind when
+    // we already found a real OpenGraph or <title> value above. No metadata
+    // is invented when the page has none.
+    if result.source != source {
+        result.source = source.to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnet_extracts_hash_and_display_name() {
+        let info = parse_magnet(
+            "magnet:?xt=urn:btih:11223344556677889900aabbccddeeff00112233&dn=After%20Hours%20Archive%2002&tr=udp%3A%2F%2Ftracker.example%3A1337",
+        )
+        .unwrap();
+        assert_eq!(info.hash, "11223344556677889900aabbccddeeff00112233");
+        assert_eq!(info.display_name.as_deref(), Some("After Hours Archive 02"));
+        assert!(info.uri.starts_with("magnet:?xt="));
+    }
+
+    #[test]
+    fn magnet_requires_btih() {
+        let error = parse_magnet("magnet:?dn=NoHash").unwrap_err();
+        assert!(error.contains("btih"));
+    }
+
+    #[test]
+    fn magnet_accepts_base32_hash() {
+        let info = parse_magnet("magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567").unwrap();
+        assert_eq!(info.hash.len(), 32);
+    }
+
+    #[test]
+    fn detects_sources() {
+        assert_eq!(
+            detect_source(&Url::parse("https://x.com/art/status/1").unwrap()),
+            "x"
+        );
+        assert_eq!(
+            detect_source(&Url::parse("https://twitter.com/art/status/1").unwrap()),
+            "x"
+        );
+        assert_eq!(
+            detect_source(&Url::parse("https://t.me/channel/17").unwrap()),
+            "telegram"
+        );
+        assert_eq!(
+            detect_source(&Url::parse("https://missav.ai/en/slug").unwrap()),
+            "missav"
+        );
+        assert_eq!(
+            detect_source(&Url::parse("https://example.com/video").unwrap()),
+            "web"
+        );
+    }
+
+    #[test]
+    fn humanizes_file_names() {
+        assert_eq!(
+            humanize_filename("night-flight_demo.mp4"),
+            "Night Flight Demo"
+        );
+        assert_eq!(humanize_filename("After%20Hours"), "After%20Hours");
+    }
+
+    #[test]
+    fn local_titles_for_x_and_telegram() {
+        let x = Url::parse("https://x.com/artarchive_demo/status/000000000000000001").unwrap();
+        let (title, author) = local_title(&x, "x");
+        assert_eq!(title, "X 帖子 #000000000000000001");
+        assert_eq!(author.as_deref(), Some("@artarchive_demo"));
+
+        let tg = Url::parse("https://t.me/vv_artarchive_demo/17").unwrap();
+        let (title, author) = local_title(&tg, "telegram");
+        assert_eq!(title, "vv_artarchive_demo · 消息 17");
+        assert_eq!(author.as_deref(), Some("@vv_artarchive_demo"));
+    }
+
+    #[test]
+    fn direct_mp4_is_playable_and_downloadable() {
+        let input = "https://cdn.example.com/media/Night-Flight.mp4?token=abc";
+        let url = Url::parse(input).unwrap();
+        let extension = extension_of(&url).unwrap();
+        let result = direct_media_result(input, &url, "web", &extension);
+        assert_eq!(result.source, "web");
+        assert_eq!(result.title, "Night Flight");
+        assert_eq!(result.playback_url.as_deref(), Some(input));
+        assert_eq!(result.download_url.as_deref(), Some(input));
+    }
+
+    #[test]
+    fn direct_media_recognizes_mkv_and_ogv_case_insensitively() {
+        for (input, extension) in [
+            ("https://cdn.example.com/media/Archive.MKV?token=1", "mkv"),
+            ("https://cdn.example.com/media/Clip.OGV#part", "ogv"),
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert_eq!(extension_of(&url).as_deref(), Some(extension));
+            assert!(is_media_url(input));
+            let result = direct_media_result(input, &url, "web", extension);
+            assert_eq!(result.playback_url.as_deref(), Some(input));
+            assert_eq!(result.download_url.as_deref(), Some(input));
+        }
+    }
+
+    #[test]
+    fn direct_hls_has_no_http_file_download() {
+        let input = "https://cdn.example.com/hls/index.m3u8";
+        let url = Url::parse(input).unwrap();
+        let result = direct_media_result(input, &url, "web", "m3u8");
+        assert_eq!(result.playback_url.as_deref(), Some(input));
+        assert!(result.download_url.is_none());
+    }
+
+    #[test]
+    fn enriches_open_graph_metadata_and_video() {
+        let html = r#"
+            <html><head>
+              <title>Fallback title</title>
+              <meta content="Night Flight - MissAV" property="og:title">
+              <meta property="og:image" content="https://cdn.example.com/cover.jpg?x=1&amp;y=2">
+              <meta name="description" content="A quiet &amp; cinematic story.">
+              <meta property="og:video" content="https://cdn.example.com/video/master.m3u8">
+              <meta name="keywords" content="4K, 剧情, #4K, 户外">
+            </head><body></body></html>
+        "#;
+        let base = Url::parse("https://missav.ai/en/night-flight-demo").unwrap();
+        let mut result = placeholder_for(base.as_str(), &base, "missav");
+        enrich_from_html(html, &base, "missav", &mut result);
+        assert_eq!(result.title, "Night Flight");
+        assert_eq!(result.source, "missav");
+        assert_eq!(result.source_url, base.as_str());
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example.com/cover.jpg?x=1&y=2")
+        );
+        assert_eq!(
+            result.description.as_deref(),
+            Some("A quiet & cinematic story.")
+        );
+        assert_eq!(result.tags, vec!["4K", "剧情", "户外"]);
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example.com/video/master.m3u8")
+        );
+        assert!(result.download_url.is_none());
+    }
+
+    #[test]
+    fn extracts_relative_video_tag_and_http_stream() {
+        let html = r#"
+            <video controls><source src="/media/trailer.mp4?quality=high"></video>
+            <script>window.cdn = "https:\/\/cdn.example.com\/backup\/clip.webm";</script>
+        "#;
+        let base = Url::parse("https://example.com/watch/episode").unwrap();
+        let mut result = placeholder_for(base.as_str(), &base, "web");
+        enrich_from_html(html, &base, "web", &mut result);
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://example.com/media/trailer.mp4?quality=high")
+        );
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://example.com/media/trailer.mp4?quality=high")
+        );
+    }
+
+    #[test]
+    fn external_defaults_keep_input_link_and_safe_source() {
+        let base = Url::parse("https://x.com/artist/status/42").unwrap();
+        let mut external = ResolveResult {
+            source: "unknown-network".into(),
+            source_url: "https://elsewhere.example/result".into(),
+            title: "  A  title  ".into(),
+            cover_url: Some("/images/cover.jpg".into()),
+            tags: vec!["#4K".into(), "4K".into()],
+            ..Default::default()
+        };
+        apply_external_defaults(&mut external, &base, base.as_str(), "x", "fallback");
+        assert_eq!(external.source, "x");
+        assert_eq!(external.source_url, "https://x.com/artist/status/42");
+        assert_eq!(external.title, "A title");
+        assert_eq!(
+            external.cover_url.as_deref(),
+            Some("https://x.com/images/cover.jpg")
+        );
+        assert_eq!(external.tags, vec!["4K"]);
+    }
+
+    #[test]
+    fn x_status_id_handles_share_links_and_rejects_non_posts() {
+        let share = Url::parse("https://x.com/artist/status/2113250266124317015?s=20").unwrap();
+        assert_eq!(x_status_id(&share).as_deref(), Some("2113250266124317015"));
+        let mobile = Url::parse("https://mobile.twitter.com/artist/status/123456789").unwrap();
+        assert_eq!(x_status_id(&mobile).as_deref(), Some("123456789"));
+        let profile = Url::parse("https://x.com/artist").unwrap();
+        assert!(x_status_id(&profile).is_none());
+        let fake = Url::parse("https://x.com/artist/status/not-a-number").unwrap();
+        assert!(x_status_id(&fake).is_none());
+    }
+
+    #[test]
+    fn fx_tweet_maps_public_metadata_and_media() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "A short film #电影 #4K\nSecond line",
+                "created_at": "Tue Dec 16 12:00:00 +0000 2025",
+                "author": { "name": "Aria Vale", "screen_name": "aria" },
+                "media": {
+                    "photos": [{ "url": "https://pbs.twimg.com/media/cover.jpg" }],
+                    "videos": [{
+                        "url": "https://video.twimg.com/ext_tw_video/clip.mp4",
+                        "thumbnail_url": "https://pbs.twimg.com/ext_tw_video/thumb.jpg",
+                        "duration": 42.5
+                    }]
+                }
+            }
+        });
+        let input = "https://x.com/aria/status/123456789?s=20";
+        let result = parse_fx_tweet(&payload, input, "X 帖子 · @aria").unwrap();
+        assert_eq!(result.source, "x");
+        assert_eq!(result.source_url, input);
+        assert_eq!(result.author.as_deref(), Some("Aria Vale"));
+        assert_eq!(result.title, "A short film #电影 #4K Second line");
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/cover.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://video.twimg.com/ext_tw_video/clip.mp4")
+        );
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://video.twimg.com/ext_tw_video/clip.mp4")
+        );
+        assert_eq!(result.duration_sec, Some(42.5));
+        assert_eq!(result.year, Some(2025));
+        assert_eq!(result.tags, vec!["电影", "4K"]);
+    }
+
+    #[test]
+    fn vx_tweet_maps_video_and_returns_api_error_on_empty_payload() {
+        let payload = serde_json::json!({
+            "text": "Trailer #短片",
+            "user_name": "Northstar Studio",
+            "date": "Wed Jan 10 08:00:00 +0000 2024",
+            "media_extended": [{
+                "type": "video",
+                "url": "https://video.twimg.com/vx/trailer.mp4",
+                "thumbnail_url": "https://pbs.twimg.com/vx/thumb.jpg"
+            }]
+        });
+        let result = parse_vx_tweet(
+            &payload,
+            "https://x.com/northstar/status/987654321",
+            "X 帖子",
+        )
+        .unwrap();
+        assert_eq!(result.title, "Trailer #短片");
+        assert_eq!(result.author.as_deref(), Some("Northstar Studio"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/vx/thumb.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://video.twimg.com/vx/trailer.mp4")
+        );
+        assert_eq!(result.year, Some(2024));
+        let missing = parse_vx_tweet(
+            &serde_json::json!({ "error": "not found" }),
+            "https://x.com/a/status/1",
+            "X 帖子",
+        );
+        assert_eq!(missing.unwrap_err(), "not found");
+    }
+
+    #[test]
+    fn json_ld_video_object_enriches_small_site_metadata() {
+        let html = r#"<html><head><title>Plain page title</title>
+          <script type="application/ld+json">
+          {"@context":"https://schema.org","@graph":[
+            {"@type":"WebSite","name":"Some site"},
+            {"@type":"VideoObject","name":"开放日幕后","description":"独立片场的幕后花絮","author":{"name":"岚工作室"},
+             "actor":[{"name":"Mina Laurent"},{"name":"Elena Voss"}],"director":{"name":"Sora Kim"},
+             "thumbnailUrl":["/thumbs/stage.jpg"],"uploadDate":"2025-05-06T10:00:00+08:00",
+             "duration":"PT1M30S","keywords":["幕后","4K"],
+             "contentUrl":"https://cdn.example.org/video/stage.m3u8"}
+          ]}
+          </script></head><body>player</body></html>"#;
+        let base = Url::parse("https://small.example.org/watch/42").unwrap();
+        let mut result = placeholder_for("https://small.example.org/watch/42", &base, "web");
+        enrich_from_html(html, &base, "web", &mut result);
+        assert_eq!(result.title, "开放日幕后");
+        assert_eq!(result.description.as_deref(), Some("独立片场的幕后花絮"));
+        assert_eq!(result.author.as_deref(), Some("岚工作室"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://small.example.org/thumbs/stage.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example.org/video/stage.m3u8")
+        );
+        assert_eq!(result.download_url, None);
+        assert_eq!(result.duration_sec, Some(90.0));
+        assert_eq!(result.year, Some(2025));
+        assert_eq!(result.tags, vec!["幕后", "4K"]);
+        assert!(result.performers.contains(&"Mina Laurent".to_string()));
+        assert!(result.performers.contains(&"Sora Kim".to_string()));
+    }
+
+    #[test]
+    fn json_ld_prefers_video_object_over_earlier_article() {
+        let html = r#"<html><head><title>Site heading</title>
+          <script type="application/ld+json">
+          {"@context":"https://schema.org","@graph":[
+            {"@type":"WebSite","name":"Some site"},
+            {"@type":"NewsArticle","headline":"One article among many","description":"Article summary",
+             "image":"https://cdn.example.org/article.jpg","datePublished":"2020-01-01"},
+            {"@type":"VideoObject","name":"舞台记录","description":"完整的舞台片段",
+             "thumbnailUrl":"https://cdn.example.org/stage.jpg","uploadDate":"2025-05-06",
+             "duration":"PT45S","contentUrl":"https://cdn.example.org/stage.mp4"}
+          ]}
+          </script></head><body>player</body></html>"#;
+        let base = Url::parse("https://small.example.org/watch/42").unwrap();
+        let mut result = placeholder_for("https://small.example.org/watch/42", &base, "web");
+        enrich_from_html(html, &base, "web", &mut result);
+        assert_eq!(result.title, "舞台记录");
+        assert_eq!(result.description.as_deref(), Some("完整的舞台片段"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example.org/stage.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example.org/stage.mp4")
+        );
+        assert_eq!(result.duration_sec, Some(45.0));
+        assert_eq!(result.year, Some(2025));
+    }
+
+    #[test]
+    fn iso_duration_and_microdata_content_url_are_understood() {
+        assert_eq!(parse_iso_duration("PT1H2M3.5S"), Some(3723.5));
+        assert_eq!(parse_iso_duration("PT0S"), None);
+        let html = r#"<meta itemprop="contentUrl" content="https://cdn.example.org/play/trailer.mp4">
+                      <meta itemprop="thumbnailUrl" content="https://cdn.example.org/cover/trailer.jpg">"#;
+        let base = Url::parse("https://small.example.org/title").unwrap();
+        let mut result = ResolveResult {
+            title: "Film".into(),
+            ..Default::default()
+        };
+        enrich_from_html(html, &base, "web", &mut result);
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example.org/play/trailer.mp4")
+        );
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://cdn.example.org/play/trailer.mp4")
+        );
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example.org/cover/trailer.jpg")
+        );
+    }
+}

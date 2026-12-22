@@ -1,0 +1,1072 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chrono::{SecondsFormat, Utc};
+use reqwest::header::CONTENT_TYPE;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::fs::{self, File, OpenOptions};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::models::{AppSettings, DownloadJob, DownloadRequest};
+use crate::network::build_client;
+use crate::resolver::parse_magnet;
+use crate::storage::{data_dir, read_json_sync, write_json, write_json_sync};
+
+pub const DOWNLOAD_EVENT: &str = "download://update";
+const DOWNLOADS_FILE: &str = "downloads.json";
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(240);
+const PERSIST_INTERVAL: Duration = Duration::from_secs(1);
+const HLS_DOWNLOAD_UNSUPPORTED: &str =
+    "HLS 播放列表（.m3u8）不支持直接下载，请保留在线播放；VV 不会把分片自动合并为单文件。";
+
+pub struct DownloadState {
+    jobs: RwLock<HashMap<String, DownloadJob>>,
+    tasks: Mutex<HashMap<String, JoinHandle<()>>>,
+    last_persist: Mutex<Instant>,
+    persist_guard: Mutex<()>,
+}
+
+impl DownloadState {
+    /// Load the persisted queue. Work that was active when the previous
+    /// process stopped cannot be resumed safely, so it is marked failed with
+    /// an explicit retry hint and its reserved/temporary files are removed.
+    pub fn load(app: &AppHandle) -> Self {
+        let mut jobs: HashMap<String, DownloadJob> = HashMap::new();
+        let mut changed = false;
+        match downloads_path(app).and_then(|path| read_json_sync::<Vec<DownloadJob>>(&path)) {
+            Ok(Some(list)) => {
+                for mut job in list {
+                    if is_active(&job.status) {
+                        cleanup_active_artifacts_for(&job);
+                        job.status = "failed".into();
+                        job.speed_bps = 0.0;
+                        job.error = Some("应用重启，下载已中断，请重试。".into());
+                        job.updated_at = now_iso();
+                        changed = true;
+                    }
+                    jobs.insert(job.id.clone(), job);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("[vv] failed to load download queue: {error}");
+            }
+        }
+        if changed {
+            if let Ok(path) = downloads_path(app) {
+                let mut list: Vec<DownloadJob> = jobs.values().cloned().collect();
+                list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                if let Err(error) = write_json_sync(&path, &list) {
+                    eprintln!("[vv] failed to persist queue after recovery: {error}");
+                }
+            }
+        }
+        Self {
+            jobs: RwLock::new(jobs),
+            tasks: Mutex::new(HashMap::new()),
+            last_persist: Mutex::new(Instant::now() - PERSIST_INTERVAL),
+            persist_guard: Mutex::new(()),
+        }
+    }
+
+    pub async fn list(&self) -> Vec<DownloadJob> {
+        let mut list: Vec<DownloadJob> = self.jobs.read().await.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    }
+
+    /// Validate, reserve a unique path, insert a queued job, emit it, and
+    /// start the worker behind a oneshot gate so the task cannot finish
+    /// before its JoinHandle is registered for cancellation.
+    pub async fn start(
+        &self,
+        app: AppHandle,
+        settings: AppSettings,
+        request: DownloadRequest,
+    ) -> Result<DownloadJob, String> {
+        let kind = request.kind.trim().to_ascii_lowercase();
+        if kind != "http" && kind != "magnet" {
+            return Err("不支持的下载类型，只支持 http(s) 下载和磁力链接保存。".into());
+        }
+        let mut url = request.url.trim().to_string();
+        if kind == "magnet" {
+            let magnet = parse_magnet(&url)?;
+            url = magnet.uri;
+        } else {
+            validate_http_download_url(&url)?;
+        }
+
+        let source = if request.source.trim().is_empty() {
+            "web".to_string()
+        } else {
+            request.source.trim().to_string()
+        };
+        let download_dir = resolve_download_dir(&app, &settings).await?;
+        let base_name = sanitize_file_name(&request.suggested_name, &kind, &url);
+        let destination = reserve_destination(&download_dir, &base_name).await?;
+        let suggested_name = destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&base_name)
+            .to_string();
+        let id = Uuid::new_v4().to_string();
+        let now = now_iso();
+        let job = DownloadJob {
+            id: id.clone(),
+            item_id: request
+                .item_id
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            url: url.clone(),
+            suggested_name,
+            source,
+            kind: kind.clone(),
+            status: "queued".into(),
+            bytes_downloaded: 0,
+            total_bytes: None,
+            speed_bps: 0.0,
+            dest_path: Some(destination.to_string_lossy().into_owned()),
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        {
+            let mut jobs = self.jobs.write().await;
+            jobs.insert(id.clone(), job.clone());
+            // Emit under the write lock so later cancel/progress updates
+            // cannot overtake this initial queued snapshot.
+            let _ = app.emit(DOWNLOAD_EVENT, &job);
+        }
+        persist_jobs(&app).await;
+
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let task_app = app.clone();
+        let task_id = id.clone();
+        let task_settings = settings;
+        let task_url = url;
+        let task_destination = destination;
+        let task_kind = kind;
+        let handle = tokio::spawn(async move {
+            let _ = gate_rx.await;
+            if task_kind == "magnet" {
+                if let Err(error) =
+                    run_magnet_task(&task_app, &task_id, &task_url, &task_destination).await
+                {
+                    fail_task(&task_app, &task_id, error).await;
+                }
+            } else if let Err(error) = run_http_task(
+                &task_app,
+                &task_id,
+                task_settings,
+                &task_url,
+                &task_destination,
+            )
+            .await
+            {
+                fail_task(&task_app, &task_id, error).await;
+            }
+            task_app
+                .state::<DownloadState>()
+                .tasks
+                .lock()
+                .await
+                .remove(&task_id);
+        });
+        self.tasks.lock().await.insert(id.clone(), handle);
+        let _ = gate_tx.send(());
+
+        Ok(job)
+    }
+}
+
+pub async fn list_downloads(
+    state: tauri::State<'_, DownloadState>,
+) -> Result<Vec<DownloadJob>, String> {
+    Ok(state.list().await)
+}
+
+pub async fn start_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    settings: AppSettings,
+    request: DownloadRequest,
+) -> Result<DownloadJob, String> {
+    state.start(app, settings, request).await
+}
+
+pub async fn cancel_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    id: String,
+) -> Result<(), String> {
+    let cancelled = {
+        let mut jobs = state.jobs.write().await;
+        let Some(job) = jobs.get_mut(&id) else {
+            return Err("下载任务不存在或已被移除。".into());
+        };
+        if !is_active(&job.status) {
+            return Ok(());
+        }
+        job.status = "cancelled".into();
+        job.speed_bps = 0.0;
+        job.updated_at = now_iso();
+        let snapshot = job.clone();
+        // Emit while holding the lock so the worker cannot publish a later
+        // progress frame after this cancelled state.
+        let _ = app.emit(DOWNLOAD_EVENT, &snapshot);
+        Some(snapshot)
+    };
+
+    if let Some(job) = cancelled {
+        abort_task(&app, &id).await;
+        cleanup_active_artifacts_for(&job);
+        persist_jobs(&app).await;
+    }
+    Ok(())
+}
+
+pub async fn remove_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    id: String,
+    delete_file: bool,
+) -> Result<(), String> {
+    // Completed jobs are terminal: delete an explicitly requested local file
+    // before forgetting the record. A permission error must leave both the
+    // record and the frontend row intact so the user can retry or inspect it.
+    // Missing files are fine (for example after clearing a failed task, which
+    // already removed its empty reservation).
+    // Classify and, for an active task, detach it while holding the same write
+    // lock used by completion/cancellation. A read-then-write sequence could
+    // see "active" here and then "completed" later, returning without removing
+    // the row (which would make it reappear after restart).
+    let (snapshot, was_active) = {
+        let mut jobs = state.jobs.write().await;
+        let Some(job) = jobs.get_mut(&id) else {
+            return Ok(());
+        };
+        let was_active = is_active(&job.status);
+        let snapshot = job.clone();
+        if was_active {
+            // Mark it terminal silently before aborting: the frontend removes
+            // this row locally, and a late "cancelled" event must not revive it.
+            job.status = "cancelled".into();
+            job.speed_bps = 0.0;
+            jobs.remove(&id);
+        }
+        (snapshot, was_active)
+    };
+    if !was_active {
+        if delete_file {
+            if let Some(dest_path) = snapshot
+                .dest_path
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                let dest = PathBuf::from(dest_path);
+                match fs::remove_file(&dest).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("无法删除本地文件 {}：{error}", dest.display()))
+                    }
+                }
+            }
+        }
+        state.jobs.write().await.remove(&id);
+        persist_jobs(&app).await;
+        return Ok(());
+    }
+
+    // An interrupted download only owns its .part file and empty reservation;
+    // never delete a completed media file through this branch.
+    abort_task(&app, &id).await;
+    cleanup_active_artifacts_for(&snapshot);
+
+    persist_jobs(&app).await;
+    Ok(())
+}
+
+async fn abort_task(app: &AppHandle, id: &str) {
+    let handle = app.state::<DownloadState>().tasks.lock().await.remove(id);
+    if let Some(handle) = handle {
+        handle.abort();
+        let _ = handle.await;
+    }
+}
+
+async fn run_http_task(
+    app: &AppHandle,
+    id: &str,
+    settings: AppSettings,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let job = current_job(app, id)
+        .await
+        .ok_or_else(|| "下载任务已被移除".to_string())?;
+    let source = job.source.clone();
+    let part = temporary_path(destination, id);
+
+    let client = build_client(&settings, &source, None)?;
+    let response = client
+        .get(url)
+        .header("Accept", "*/*")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .map_err(|error| format!("网络请求失败：{error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("来源站返回 HTTP {}", status.as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    if let Some(content_type) = content_type {
+        let lower = content_type.to_ascii_lowercase();
+        if lower.contains("mpegurl") {
+            return Err(HLS_DOWNLOAD_UNSUPPORTED.into());
+        }
+        if lower.contains("text/html") || lower.contains("application/xhtml") {
+            return Err("下载地址返回了网页而不是媒体文件（链接可能已过期或需要登录），请在详情中重新解析。".into());
+        }
+    }
+
+    let total = response.content_length();
+    update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "downloading".into();
+            job.error = None;
+            if total.is_some() {
+                job.total_bytes = total;
+            }
+        },
+        true,
+    )
+    .await;
+
+    let mut file = File::create(&part)
+        .await
+        .map_err(|error| format!("无法创建临时文件 {}：{error}", part.display()))?;
+    let mut response = response;
+    let mut downloaded: u64 = 0;
+    let mut window_start = Instant::now();
+    let mut window_bytes: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut initial_bytes = Vec::with_capacity(16);
+    let mut checked_playlist = false;
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("下载中断：{error}"))?
+    {
+        if chunk.is_empty() {
+            continue;
+        }
+        if !checked_playlist {
+            let take = (16 - initial_bytes.len()).min(chunk.len());
+            initial_bytes.extend_from_slice(&chunk[..take]);
+            if initial_bytes.len() >= 7 {
+                checked_playlist = true;
+                if looks_like_hls_playlist(&initial_bytes) {
+                    drop(file);
+                    let _ = fs::remove_file(&part).await;
+                    return Err(HLS_DOWNLOAD_UNSUPPORTED.into());
+                }
+            }
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|error| format!("写入下载文件失败：{error}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        window_bytes = window_bytes.saturating_add(chunk.len() as u64);
+
+        let elapsed = last_emit.elapsed();
+        if elapsed >= PROGRESS_INTERVAL {
+            let seconds = window_start.elapsed().as_secs_f64().max(0.001);
+            let speed = window_bytes as f64 / seconds;
+            let bytes_now = downloaded;
+            update_active_job(
+                app,
+                id,
+                |job| {
+                    job.status = "downloading".into();
+                    job.bytes_downloaded = bytes_now;
+                    if let Some(total) = total {
+                        job.total_bytes = Some(total);
+                    }
+                    job.speed_bps = speed;
+                },
+                false,
+            )
+            .await;
+            last_emit = Instant::now();
+            window_start = Instant::now();
+            window_bytes = 0;
+        }
+    }
+
+    ensure_complete_size(downloaded, total)?;
+
+    file.flush()
+        .await
+        .map_err(|error| format!("刷新下载文件失败：{error}"))?;
+    file.sync_all()
+        .await
+        .map_err(|error| format!("同步下载文件失败：{error}"))?;
+    drop(file);
+
+    let final_total = total.unwrap_or(downloaded);
+    finish_task(app, id, &part, destination, |job| {
+        job.status = "completed".into();
+        job.bytes_downloaded = downloaded;
+        job.total_bytes = Some(final_total);
+        job.speed_bps = 0.0;
+        job.dest_path = Some(destination.to_string_lossy().into_owned());
+        job.error = None;
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn run_magnet_task(
+    app: &AppHandle,
+    id: &str,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let part = temporary_path(destination, id);
+    let text = format!("{}\n", url.trim());
+    let bytes = text.as_bytes();
+    let total = bytes.len() as u64;
+
+    update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "downloading".into();
+            job.total_bytes = Some(total);
+            job.error = None;
+        },
+        true,
+    )
+    .await;
+
+    let mut file = File::create(&part)
+        .await
+        .map_err(|error| format!("无法创建磁力文件 {}：{error}", part.display()))?;
+    file.write_all(bytes)
+        .await
+        .map_err(|error| format!("写入磁力文件失败：{error}"))?;
+    file.flush()
+        .await
+        .map_err(|error| format!("刷新磁力文件失败：{error}"))?;
+    file.sync_all()
+        .await
+        .map_err(|error| format!("同步磁力文件失败：{error}"))?;
+    drop(file);
+
+    finish_task(app, id, &part, destination, |job| {
+        job.status = "completed".into();
+        job.bytes_downloaded = total;
+        job.total_bytes = Some(total);
+        job.speed_bps = 0.0;
+        job.dest_path = Some(destination.to_string_lossy().into_owned());
+        job.error = None;
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn fail_task(app: &AppHandle, id: &str, error: String) {
+    let updated = update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "failed".into();
+            job.speed_bps = 0.0;
+            job.error = Some(error);
+        },
+        true,
+    )
+    .await;
+    if let Some(job) = updated {
+        cleanup_active_artifacts_for(&job);
+    }
+}
+
+fn ensure_complete_size(downloaded: u64, expected: Option<u64>) -> Result<(), String> {
+    match expected {
+        Some(expected) if expected != downloaded => Err(format!(
+            "下载文件不完整：预期 {expected} 字节，实际收到 {downloaded} 字节，请重试。"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Publish completion and move the finished `.part` file into place as one
+/// non-cancellable critical section. If cancellation wins the lock first, no
+/// rename happens; if completion wins, cancellation sees a terminal job. This
+/// prevents an abort at the rename boundary from leaving a final file behind
+/// for a job that the UI reports as cancelled.
+async fn finish_task<F>(
+    app: &AppHandle,
+    id: &str,
+    part: &Path,
+    destination: &Path,
+    mutate: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&mut DownloadJob),
+{
+    let state = app.state::<DownloadState>();
+    let snapshot = {
+        let mut jobs = state.jobs.write().await;
+        finish_active_job(&mut jobs, id, part, destination, mutate)?
+    };
+    if let Some(snapshot) = snapshot {
+        let _ = app.emit(DOWNLOAD_EVENT, &snapshot);
+        persist_jobs(app).await;
+    }
+    Ok(())
+}
+
+fn finish_active_job<F>(
+    jobs: &mut HashMap<String, DownloadJob>,
+    id: &str,
+    part: &Path,
+    destination: &Path,
+    mutate: F,
+) -> Result<Option<DownloadJob>, String>
+where
+    F: FnOnce(&mut DownloadJob),
+{
+    let Some(job) = jobs.get_mut(id) else {
+        return Ok(None);
+    };
+    if !is_active(&job.status) {
+        return Ok(None);
+    }
+    replace_reserved_blocking(part, destination)?;
+    mutate(job);
+    job.updated_at = now_iso();
+    Ok(Some(job.clone()))
+}
+
+/// Atomically update an active job and emit its snapshot while holding the
+/// jobs lock. Terminal jobs are never modified or re-emitted.
+async fn update_active_job<F>(
+    app: &AppHandle,
+    id: &str,
+    mutate: F,
+    force_persist: bool,
+) -> Option<DownloadJob>
+where
+    F: FnOnce(&mut DownloadJob),
+{
+    let state = app.state::<DownloadState>();
+    let snapshot = {
+        let mut jobs = state.jobs.write().await;
+        let job = jobs.get_mut(id)?;
+        if !is_active(&job.status) {
+            return None;
+        }
+        mutate(job);
+        job.updated_at = now_iso();
+        let snapshot = job.clone();
+        let _ = app.emit(DOWNLOAD_EVENT, &snapshot);
+        snapshot
+    };
+
+    let should_persist = if force_persist || !is_active(&snapshot.status) {
+        true
+    } else {
+        let mut last = state.last_persist.lock().await;
+        if last.elapsed() >= PERSIST_INTERVAL {
+            *last = Instant::now();
+            true
+        } else {
+            false
+        }
+    };
+    if should_persist {
+        persist_jobs(app).await;
+    }
+    Some(snapshot)
+}
+
+async fn current_job(app: &AppHandle, id: &str) -> Option<DownloadJob> {
+    let state = app.state::<DownloadState>();
+    let job = state.jobs.read().await.get(id).cloned();
+    job
+}
+
+async fn persist_jobs(app: &AppHandle) {
+    let state = app.state::<DownloadState>();
+    // Serialize writers so an older snapshot can never overwrite a newer one.
+    let _guard = state.persist_guard.lock().await;
+    let path = match downloads_path(app) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("[vv] cannot resolve downloads path: {error}");
+            return;
+        }
+    };
+    let list: Vec<DownloadJob> = {
+        let jobs = state.jobs.read().await;
+        let mut list: Vec<DownloadJob> = jobs.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    };
+    if let Err(error) = write_json(&path, &list).await {
+        eprintln!("[vv] failed to persist download queue: {error}");
+    }
+}
+
+fn downloads_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(DOWNLOADS_FILE))
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn is_active(status: &str) -> bool {
+    status == "queued" || status == "downloading"
+}
+
+fn temporary_path(destination: &Path, id: &str) -> PathBuf {
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("vv-download");
+    destination.with_file_name(format!(".{name}.{id}.part"))
+}
+
+fn replace_reserved_blocking(part: &Path, destination: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if destination.exists() {
+        std::fs::remove_file(destination)
+            .map_err(|error| format!("无法替换目标文件 {}：{error}", destination.display()))?;
+    }
+    std::fs::rename(part, destination)
+        .map_err(|error| format!("无法保存下载到 {}：{error}", destination.display()))
+}
+
+fn cleanup_active_artifacts_for(job: &DownloadJob) {
+    let Some(dest_path) = job
+        .dest_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return;
+    };
+    let destination = PathBuf::from(dest_path);
+    let part = temporary_path(&destination, &job.id);
+    let _ = std::fs::remove_file(&part);
+    // Only remove the destination if it is still our empty reservation.
+    if let Ok(metadata) = std::fs::metadata(&destination) {
+        if metadata.is_file() && metadata.len() == 0 {
+            let _ = std::fs::remove_file(&destination);
+        }
+    }
+}
+
+async fn resolve_download_dir(app: &AppHandle, settings: &AppSettings) -> Result<PathBuf, String> {
+    let raw = settings.download_dir.trim();
+    let dir = if raw.is_empty() {
+        app.path()
+            .download_dir()
+            .map_err(|error| format!("无法确定系统下载目录：{error}"))?
+            .join("vv")
+    } else if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let home = app
+            .path()
+            .home_dir()
+            .map_err(|error| format!("无法确定用户主目录：{error}"))?;
+        let suffix = raw[1..].trim_start_matches(['/', '\\']);
+        home.join(suffix)
+    } else {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() {
+            return Err(
+                "下载目录需要填写绝对路径，例如 /Users/you/Downloads/vv 或 ~/Downloads/vv。".into(),
+            );
+        }
+        path
+    };
+    fs::create_dir_all(&dir)
+        .await
+        .map_err(|error| format!("无法创建下载目录 {}：{error}", dir.display()))?;
+    let metadata = fs::metadata(&dir)
+        .await
+        .map_err(|error| format!("无法访问下载目录 {}：{error}", dir.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("下载目录 {} 不是文件夹。", dir.display()));
+    }
+    Ok(dir)
+}
+
+fn allowed_media_extension(extension: &str) -> bool {
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "mp4"
+            | "webm"
+            | "mov"
+            | "m4v"
+            | "mkv"
+            | "ogv"
+            | "ts"
+            | "mp3"
+            | "m4a"
+            | "aac"
+            | "wav"
+            | "flac"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "gif"
+            | "pdf"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "srt"
+            | "vtt"
+    )
+}
+
+fn validate_http_download_url(raw: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(raw)
+        .map_err(|_| "下载地址不是有效的 URL，请先在详情中重新解析来源。".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().unwrap_or_default().is_empty()
+    {
+        return Err("下载地址只支持 http 或 https，且必须包含主机名。".into());
+    }
+    if parsed.path().to_ascii_lowercase().ends_with(".m3u8") {
+        return Err(HLS_DOWNLOAD_UNSUPPORTED.into());
+    }
+    Ok(())
+}
+
+/// Playlist MIME headers are optional on static file hosts. Check the media
+/// bytes before streaming too, otherwise `master?id=…` served as
+/// application/octet-stream could masquerade as a downloadable video.
+fn looks_like_hls_playlist(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.strip_prefix("#EXTM3U")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|next| next.is_ascii_whitespace())
+        || text == "#EXTM3U"
+}
+
+fn split_valid_extension(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((stem, extension))
+            if !stem.is_empty()
+                && !extension.is_empty()
+                && extension.len() <= 10
+                && extension.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            (stem, extension)
+        }
+        _ => (name, ""),
+    }
+}
+
+fn infer_extension_from_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let segment = parsed.path_segments()?.next_back()?;
+    let (_, extension) = segment.rsplit_once('.')?;
+    let extension = extension.to_ascii_lowercase();
+    allowed_media_extension(&extension).then_some(extension)
+}
+
+pub(crate) fn sanitize_file_name(input: &str, kind: &str, url: &str) -> String {
+    let mut cleaned: String = input
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned = cleaned
+        .trim_matches(|c: char| c == ' ' || c == '.' || c.is_whitespace())
+        .to_string();
+    if cleaned.is_empty() {
+        cleaned = "vv-download".into();
+    }
+
+    let (stem, extension) = split_valid_extension(&cleaned);
+    if kind == "magnet" {
+        let stem = if extension.eq_ignore_ascii_case("magnet") {
+            stem.to_string()
+        } else {
+            cleaned.clone()
+        };
+        let stem = stem.trim_end_matches('.').trim();
+        return format!(
+            "{}.magnet",
+            if stem.is_empty() { "vv-download" } else { stem }
+        );
+    }
+
+    let (stem, extension) = if allowed_media_extension(extension) {
+        (stem.to_string(), extension.to_ascii_lowercase())
+    } else {
+        let inferred = infer_extension_from_url(url).unwrap_or_else(|| "mp4".into());
+        // Keep a dot in names like "Episode.1" before appending the real
+        // media extension: "Episode.1.mp4".
+        (cleaned.clone(), inferred)
+    };
+    let extension_suffix = format!(".{extension}");
+    let max_stem_chars = 140usize.saturating_sub(extension_suffix.chars().count());
+    let mut stem: String = stem.chars().take(max_stem_chars).collect();
+    stem = stem.trim_end_matches([' ', '.']).to_string();
+    if stem.is_empty() {
+        stem = "vv-download".into();
+    }
+    format!("{stem}{extension_suffix}")
+}
+
+async fn reserve_destination(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let (stem, extension) = split_valid_extension(name);
+    for index in 1..=9999u32 {
+        let candidate_name = if index == 1 {
+            name.to_string()
+        } else if extension.is_empty() {
+            format!("{stem} ({index})")
+        } else {
+            format!("{stem} ({index}).{extension}")
+        };
+        let candidate = dir.join(candidate_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+            .await
+        {
+            Ok(file) => {
+                drop(file);
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "无法在下载目录创建文件 {}：{error}",
+                    candidate.display()
+                ))
+            }
+        }
+    }
+    Err("下载目录里同名文件过多，无法为下载创建唯一文件名。".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_paths_and_control_characters() {
+        let name = sanitize_file_name(
+            "../../My: Video?.mp4",
+            "http",
+            "https://cdn.example/fallback.mp4",
+        );
+        assert!(!name.contains('/'));
+        assert!(!name.contains('\\'));
+        assert!(name.ends_with(".mp4"));
+    }
+
+    #[test]
+    fn keeps_known_http_extension_and_infers_missing_one() {
+        assert_eq!(
+            sanitize_file_name("Night Flight.webm", "http", "https://cdn.example/other.mp4"),
+            "Night Flight.webm"
+        );
+        assert_eq!(
+            sanitize_file_name(
+                "Night Flight",
+                "http",
+                "https://cdn.example/clip.mp4?token=1"
+            ),
+            "Night Flight.mp4"
+        );
+        assert_eq!(
+            sanitize_file_name("Episode.1", "http", "https://cdn.example/stream"),
+            "Episode.1.mp4"
+        );
+    }
+
+    #[test]
+    fn magnet_name_always_has_magnet_extension() {
+        assert_eq!(
+            sanitize_file_name(
+                "After Hours Archive 02",
+                "magnet",
+                "magnet:?xt=urn:btih:abc"
+            ),
+            "After Hours Archive 02.magnet"
+        );
+        assert_eq!(
+            sanitize_file_name("existing.MAGNET", "magnet", "magnet:?xt=urn:btih:abc"),
+            "existing.magnet"
+        );
+        assert_eq!(
+            sanitize_file_name(".magnet", "magnet", "magnet:?xt=urn:btih:abc"),
+            "magnet.magnet"
+        );
+        assert_eq!(
+            sanitize_file_name("...", "magnet", "magnet:?xt=urn:btih:abc"),
+            "vv-download.magnet"
+        );
+    }
+
+    #[test]
+    fn long_chinese_names_truncate_without_losing_extension() {
+        let title = "夜".repeat(200);
+        let name = sanitize_file_name(&title, "http", "https://cdn.example/video.mp4");
+        assert!(name.ends_with(".mp4"));
+        assert_eq!(name.chars().count(), 140);
+        assert!(name.chars().filter(|c| *c == '夜').count() <= 136);
+    }
+
+    #[test]
+    fn temp_path_is_sibling_dotfile() {
+        let dest = Path::new("/tmp/vv/Title.mp4");
+        let part = temporary_path(dest, "task-1");
+        assert_eq!(part, PathBuf::from("/tmp/vv/.Title.mp4.task-1.part"));
+        assert_eq!(part.parent(), dest.parent());
+    }
+
+    #[test]
+    fn split_extension_handles_dots_and_no_extension() {
+        assert_eq!(split_valid_extension("a.mp4"), ("a", "mp4"));
+        assert_eq!(split_valid_extension("Episode.1"), ("Episode", "1"));
+        assert_eq!(split_valid_extension("plain"), ("plain", ""));
+        assert_eq!(split_valid_extension(".hidden"), (".hidden", ""));
+    }
+
+    #[test]
+    fn rejects_incomplete_http_responses_and_allows_unknown_length() {
+        assert!(ensure_complete_size(100, None).is_ok());
+        assert!(ensure_complete_size(100, Some(100)).is_ok());
+        let short = ensure_complete_size(99, Some(100)).unwrap_err();
+        assert!(short.contains("预期 100 字节，实际收到 99 字节"));
+        assert!(ensure_complete_size(101, Some(100)).is_err());
+    }
+
+    fn pending_job(id: &str, status: &str) -> DownloadJob {
+        DownloadJob {
+            id: id.into(),
+            item_id: None,
+            url: "https://cdn.example/video.mp4".into(),
+            suggested_name: "video.mp4".into(),
+            source: "web".into(),
+            kind: "http".into(),
+            status: status.into(),
+            bytes_downloaded: 5,
+            total_bytes: Some(5),
+            speed_bps: 1.0,
+            dest_path: None,
+            error: None,
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        }
+    }
+
+    #[test]
+    fn completion_moves_the_reserved_file_and_marks_the_job() {
+        let dir = std::env::temp_dir().join(format!("vv-finish-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".video.part");
+        let destination = dir.join("video.mp4");
+        std::fs::write(&part, b"video").unwrap();
+        let mut jobs = HashMap::from([("done".to_string(), pending_job("done", "downloading"))]);
+
+        let finished = finish_active_job(&mut jobs, "done", &part, &destination, |job| {
+            job.status = "completed".into();
+        })
+        .unwrap();
+
+        assert_eq!(finished.unwrap().status, "completed");
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"video");
+        assert_eq!(jobs["done"].status, "completed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_job_cannot_be_finished_or_rename_the_part_file() {
+        let dir = std::env::temp_dir().join(format!("vv-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".video.part");
+        let destination = dir.join("video.mp4");
+        std::fs::write(&part, b"partial").unwrap();
+        let mut jobs = HashMap::from([
+            (
+                "cancelled".to_string(),
+                pending_job("cancelled", "cancelled"),
+            ),
+            ("failed".to_string(), pending_job("failed", "failed")),
+            (
+                "completed".to_string(),
+                pending_job("completed", "completed"),
+            ),
+        ]);
+
+        for id in ["cancelled", "failed", "completed", "removed"] {
+            let finished = finish_active_job(&mut jobs, id, &part, &destination, |_| {
+                panic!("must not mutate")
+            })
+            .unwrap();
+            assert!(finished.is_none());
+            assert!(part.exists());
+            assert!(!destination.exists());
+        }
+        assert_eq!(jobs["cancelled"].status, "cancelled");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn http_download_rejects_hls_playlists_but_allows_single_files() {
+    let hls_error = validate_http_download_url("https://cdn.example/live/index.M3U8?token=1")
+        .expect_err("HLS playlist must not be downloaded as a fake video");
+    assert!(hls_error.contains("HLS 播放列表"));
+    assert!(validate_http_download_url("https://cdn.example/live/index.ts").is_ok());
+    assert!(validate_http_download_url("https://cdn.example/clip.webm?token=1").is_ok());
+    assert!(validate_http_download_url("https://cdn.example/redirect?file=index.m3u8").is_ok());
+    assert!(validate_http_download_url("ftp://cdn.example/clip.mp4").is_err());
+    assert!(validate_http_download_url("https://").is_err());
+}
+
+#[test]
+fn identifies_hls_manifests_by_content_even_without_an_m3u8_path() {
+    assert!(looks_like_hls_playlist(
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.0,\nsegment.ts\n"
+    ));
+    assert!(looks_like_hls_playlist(
+        b"\xEF\xBB\xBF \n#EXTM3U\n#EXT-X-TARGETDURATION:6\n"
+    ));
+    assert!(!looks_like_hls_playlist(b"#EXTM3U-NOT-A-PLAYLIST"));
+    assert!(!looks_like_hls_playlist(b"\x00\x00\x00\x18ftypmp42"));
+}

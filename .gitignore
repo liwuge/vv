@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# local build output
+dist/
+dist-pages/
+coverage/
+
+# local tooling
+.idea/
+.DS_Store
+*.log
+
+# environment files
+.env
+.env.*
+!.env.example
+
+# Rust / Tauri build output
+src-tauri/target/
+src-tauri/gen/

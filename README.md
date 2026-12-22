@@ -1,0 +1,282 @@
+# VV · 本地优先的媒体资料库
+
+VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁力链接和普通网页里的媒体入口收进同一处，集中整理、收藏、在线播放、下载和保存磁力文件。不需要账号或云同步，资料库、设置和下载队列都保存在本机。
+
+项目有两套运行形态：**Tauri 2 原生桌面应用**使用 Rust 后端完成真实联网解析、代理、下载与本地文件管理；**浏览器预览**用于快速查看界面与交互，数据放在 localStorage，解析和下载是本地演示，不会写入真实文件。
+
+**在线入口**：[官网](https://huoshicang.github.io/vv/) · [在线示例](https://huoshicang.github.io/vv/demo/) · [GitHub Releases](https://github.com/huoshicang/vv/releases)
+
+![VV 资料库界面（浏览器预览）](docs/preview.png)
+
+## 功能
+
+- **首次启动与访问保护**：第一次打开先设置访问密码（6–128 个字符，输入两次）；之后每次启动都需要解锁。默认连续 30 分钟无操作自动锁定，可在「设置 → 访问与安全」调整为 1–1440 分钟。右上角锁图标可随时手动锁定；也可在当前密码验证后修改密码。
+- **空白起步**：全新资料库没有示例记录，旧版本遗留的内置演示条目会在首次加载时清理，同时保留你自己创建的条目。空库提供「导入第一个链接」和「新建条目」两种入口。
+- **资料库工作台**：自适应海报卡片网格、可折叠侧栏、浅色 / 深色 / 跟随系统主题。卡片上可直接播放、收藏、下载、编辑或删除。
+- **浏览、收藏与筛选**：全部、最近浏览、我的收藏、可在线播放、本地已下载、下载中、未加标签。来源、作者、出演、标签分组可单独展开或折叠并记住状态；「浏览」分组和整个侧栏保持可折叠。标题、作者、出演、标签即时搜索，多个条件可叠加。
+- **排序**：最近添加、最近浏览、标题、年份、时长五个维度，旁边可切换升序 / 降序；标题默认升序，其余默认降序。
+- **导入链接**：一次导入一个链接，自动识别 X / Twitter、Telegram、missav.ai、普通网页、视频直链和磁力链接。支持解析预览、导入时自动解析开关；失败时保留占位记录和原始链接。
+- **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取。
+- **删除条目**：卡片和详情均可删除。确认后只移除资料库记录，**不会删除硬盘上已经下载的文件**；该条目仍在进行的下载会先被取消。
+- **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`，浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。
+- **下载队列**：原生端真实 HTTP(S) 单文件下载，显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。队列状态持久化在 `downloads.json`。
+- **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
+
+## 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 界面 | Vue 3.5、TypeScript 6、Vite 8、Tailwind CSS 4、Reka UI、Lucide、Pinia |
+| 播放 | 原生 `<video>` + hls.js（按需加载） |
+| 桌面壳 | Tauri 2 |
+| 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
+| 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
+| 测试 | Vitest + happy-dom（78 个前端用例）、Rust `cargo test --lib`（37 个后端用例） |
+
+## 用 WebStorm 启动
+
+项目提供 [`scripts/dev-macos.sh`](scripts/dev-macos.sh)，它从任意工作目录定位项目根目录、补齐从图形界面启动时常缺失的 Node / Corepack / Cargo PATH、首次运行时安装依赖，然后同时启动 Vite 开发服务器与 Tauri 原生窗口。它**只启动开发模式，不生成安装包**。
+
+1. 用 WebStorm 打开整个项目目录。
+2. 打开 **Run → Edit Configurations…**，点击 `+`，选择 **Shell Script**（若没有，可在 Plugins 中启用 Shell Script 插件）。
+3. 名称填 `VV Desktop (Dev)`；Script path 填项目中的 `scripts/dev-macos.sh`（或 `$ProjectFileDir$/scripts/dev-macos.sh`）；Working directory 填 `$ProjectFileDir$`；Interpreter 填 `/bin/bash`。
+4. 选中该配置并点击 Run（▶）。首次需要编译 Rust 依赖，等待时间会较长；看到原生窗口即已启动。停止请使用 WebStorm 的 Stop（■），不要只关闭窗口，以免留下开发服务器进程。
+
+也可以在 WebStorm 的 Terminal（Alt+F12）中直接运行：
+
+```bash
+./scripts/dev-macos.sh
+```
+
+要求：macOS、Node.js ≥ 22.13、Corepack、Rust 工具链和 Xcode Command Line Tools。若终端单独运行正常而 IDE 找不到工具，脚本会自动检查 `~/.nvm/versions/node/*/bin`、`~/.cargo/bin`、Homebrew 等常见位置。未安装依赖时脚本执行 `corepack pnpm install --frozen-lockfile`；安装或 Rust 首次拉取依赖时需要网络。如果 crates.io 在当前网络下连接受阻，请先配置你可用的 Cargo 镜像或代理。开发窗口地址为 `http://127.0.0.1:1420`，与 Vite 和 `tauri.conf.json` 的 `devUrl` 一致。
+
+## 手动启动与校验
+
+```bash
+# 安装依赖（仓库固定了 pnpm 版本，由 Corepack 提供）
+corepack pnpm install
+
+# 仅浏览器预览：http://127.0.0.1:1420
+corepack pnpm dev
+
+# 开发模式原生桌面窗口（不生成安装包）
+corepack pnpm dev:tauri
+
+# 浏览器预览的生产构建
+corepack pnpm build
+
+# 可选：真正打包桌面安装包时才需要，输出在 src-tauri/target/release/bundle/
+corepack pnpm tauri build
+```
+
+```bash
+corepack pnpm typecheck
+corepack pnpm test
+corepack pnpm build
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
+
+`corepack pnpm check` 等于前端类型检查、前端测试、前端构建三连。冒烟测试与截图针对浏览器演示模式；原生后端的解析、访问文件、加密校验和下载纯函数由 Rust 测试与 `cargo check` 验证。
+
+## 官网与在线示例
+
+[官网](https://huoshicang.github.io/vv/)的源码位于 [`site/`](site/index.html)，是无框架依赖的静态页面；[在线示例](https://huoshicang.github.io/vv/demo/)由同一份 Vue 源码在 `VITE_VV_DEMO=1` 下构建，部署到 GitHub Pages 的 `/vv/demo/`。示例模式预置 8 条虚构媒体、跳过访问密码，并在顶部显示「在线示例」横幅；「重置示例」仅清除示例资料库，不改动主题和偏好设置。
+
+在线示例中的下载仍为模拟进度，资料保存在 localStorage，设置中不显示「访问与安全」。官网和在线示例是公开页面，请不要在示例中填入真实隐私数据。
+
+```bash
+corepack pnpm build:pages    # 生成 dist-pages/（官网 + /demo/）
+corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
+```
+
+构建脚本通过 `VITE_VV_DEMO=1` 与 `VV_BASE=/vv/demo/` 设置演示模式和资源前缀；`.github/workflows/pages.yml` 会在推送到 `main` 时运行前端类型检查、测试、构建并部署到 GitHub Pages。仓库 Settings → Pages → Source 应设为 **GitHub Actions**。
+
+### 下载 macOS 桌面版
+
+[v0.1.0 发布页](https://github.com/huoshicang/vv/releases/tag/v0.1.0) 提供 Apple Silicon（arm64）的 [`vv-0.1.0-macos-arm64.zip`](https://github.com/huoshicang/vv/releases/download/v0.1.0/vv-0.1.0-macos-arm64.zip)（约 3 MB）。这是 ad-hoc 签名的开发构建，未经过 Apple 公证；首次打开若被 Gatekeeper 拦截，请在 Finder 中右键应用 →「打开」，或确认来源后在系统设置中允许。当前随附的预构建包仅限 macOS arm64，Intel Mac 与其他平台可以从源码构建。
+
+校验：`shasum -a 256 vv-0.1.0-macos-arm64.zip` 应为 `1726b99303267dba2bef0f7c8055666da96be17b1d1f61047a2f80853a61868d`。
+
+### GitHub Actions 自动打包
+
+[`.github/workflows/package.yml`](.github/workflows/package.yml) 会在 GitHub 托管的 macOS 和 Windows 机器上构建桌面安装包：
+
+| 平台 | Runner | Rust 目标 | 产物 |
+| --- | --- | --- | --- |
+| macOS（Apple Silicon） | `macos-latest` | `aarch64-apple-darwin` | `.app`、`.dmg` |
+| macOS（Intel） | `macos-latest` | `x86_64-apple-darwin` | `.app`、`.dmg` |
+| Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `.msi`、NSIS `.exe` |
+
+- 在 GitHub 仓库的 **Actions → Package desktop apps → Run workflow** 手动触发；构建完成后，在该次运行页面的 **Artifacts** 下载。手动触发只构建，不创建 Release。
+- 推送 `v*` 标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）也会构建，并创建一个 **draft** GitHub Release 上传安装包；检查后请在 Releases 页面手动发布。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中的版本号，安装包版本取自 `tauri.conf.json`。
+- 工作流会先运行 `pnpm check`（类型检查、前端测试、前端构建）和 Rust 库测试，再调用 Tauri 打包。
+- 当前产物未配置代码签名和公证，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
+
+## 两种运行模式
+
+| 能力 | 原生桌面应用（Tauri） | 浏览器预览（`dev` / `preview`） |
+| --- | --- | --- |
+| 资料库与设置存储 | 应用数据目录中的 JSON 文件 | localStorage |
+| 访问密码与自动锁 | Argon2id 哈希写入本地 `access.json` | PBKDF2 哈希写入 localStorage |
+| 下载目录选择 | 调用系统文件夹选择器（macOS 为 `choose folder`） | 填写绝对路径，选择按钮提示不可用 |
+| 链接解析 | Rust 请求真实来源页 / X 公开元数据 / 可选外部服务 | 本地规则，不跨域联网 |
+| HTTP 下载 | 真实写入磁盘、进度、取消、删除 | 约 18 MB 进度的界面模拟，不写磁盘 |
+| 磁力保存 | 写 `.magnet` 文件并定位到磁盘 | 浏览器下载一个 `.magnet` 文本文件 |
+| 本地文件播放 / 定位 | 通过 Tauri asset 协议与系统文件管理器 | 取决于浏览器策略 |
+
+**浏览器预览是界面演示与开发用途，不是真实下载器。** 自动锁按应用内最近一次键盘、指针、滚轮、触摸或焦点活动计时；切到后台时不累计前台操作，但回到前台若已超过空闲阈值会先要求解锁。
+
+## 设置
+
+设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分四个目录，每次保存一次设置：
+
+- **外观**：浅色、深色、跟随系统。
+- **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。
+- **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。
+- **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
+
+## 数据、访问密码与下载文件
+
+原生端通过 Tauri `app_data_dir` 保存：
+
+| 文件 | 内容 |
+| --- | --- |
+| `library.json` | 所有媒体条目 `MediaItem[]`，含收藏与最近浏览时间 |
+| `settings.json` | 代理、下载目录、解析服务地址、自动解析、自动锁分钟数 |
+| `downloads.json` | 下载任务快照；重启时仍处于活动状态的任务会标记为中断并清理临时文件 |
+| `access.json` | 访问密码的版本号与 Argon2id 哈希（不是明文密码） |
+
+macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其他平台遵循 Tauri 约定。JSON 写入采用同目录临时文件 + 原子替换；Unix 上在改名之前将临时文件设为仅当前用户可读写（0600）。如果已有资料文件损坏，应用会显示错误而不是静默覆盖；浏览器预览也会保留损坏的 localStorage 原文，不把无法解析的资料库、设置或访问密码记录当作首次启动。
+
+**访问保护是应用界面层的锁，不是磁盘加密。** 资料库、设置和下载文件仍以明文保存在本机；原生端原子写入的状态与凭据 JSON 在 Unix 上使用仅当前用户可读写的 `0600` 权限，Windows 依赖当前用户配置目录的访问控制。`access.json` / localStorage 中没有可还原的明文密码。原生端没有密码找回或重置入口，忘记密码需要自行备份后处理应用数据。锁定不等于暂停后台下载：已有下载可由 Rust 后端继续运行，重新解锁后可查看队列。需要保密的数据请同时依赖操作系统账户与磁盘加密。
+
+- **文件命名**：过滤 `/\:*?"<>|` 与控制字符，限制长度并保留合法扩展名，自动追加 `(1)`、`(2)` 避免覆盖。
+- **HTTP 下载**：流式单文件，进度约 240 ms 更新一次、约 1 秒持久化一次；写入同目录隐藏临时文件，核对声明的长度后完成改名。仅支持 `http(s)`；`.m3u8` 是播放列表而非单个媒体文件，因此只允许在线播放，自动解析、手动编辑和原生下载入口都会拒绝把它当作视频下载；原生入口还检查 HLS MIME 与响应开头的 `#EXTM3U` 清单标记，避免没有后缀的播放列表被另存为视频，也不会把分片自动合并成单文件。磁力保存写出 `.magnet` 指针文本。
+- **完成与取消**：取消会终止活动请求并清理本次临时文件，不会把取消的任务重新标为完成，也不会误删同名的既有成品；服务器提前截断响应时任务会失败并允许重试。
+- **重启恢复**：未完成任务不会自动续传，而是变为失败并可重试；已完成文件不受影响。
+- **删除与下载的关系**：卡片删除只移除资料库记录并取消该条目活跃下载，已落盘文件保留；下载队列里的「删除文件」是独立操作，需再次确认，成功后会同时移除任务记录和资料库指向该文件的本地路径。文件删除失败时任务记录保留，便于重试或打开原位置检查。
+
+## 链接识别与解析策略
+
+| 输入 | 初识别 | 本地解析行为 |
+| --- | --- | --- |
+| `https://x.com/…`、`twitter.com/…` | `x` | 先尝试可选的外部解析服务；失败或未配置时，用 X 状态 ID 请求 fxtwitter 与 vxtwitter 的公开元数据，读取标题/正文、作者、日期、封面、照片或 MP4、标签与年份 |
+| `https://t.me/…`、`telegram.me/…` | `telegram` | 尽力读取公开页面元数据 / JSON-LD，失败保留占位与警告 |
+| `https://missav.ai/…` 及镜像域名 | `missav` | 尽力读取 Open Graph、标题、JSON-LD、封面、HTML5 视频地址；清理站点标题后缀 |
+| 视频扩展名结尾的 HTTP(S) 地址 | 域名判定 | 直接得到播放/下载地址，无需抓取页面；m3u8 仅作在线播放 |
+| `magnet:?xt=urn:btih:…` | `magnet` | 校验 btih、提取可选 `dn` 名称并标准化为磁力记录 |
+
+X 公开接口可能随平台策略、内容可见性或地区网络情况变动，不需要登录 Cookie；复制直接媒体直链是否可用取决于源站允许。若公开元数据失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求按 `x` 来源选代理规则。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。
+
+## 外部解析服务约定
+
+在「设置 → 下载与解析」填写 HTTP(S) 地址后，后端会向它发送：
+
+```http
+POST /v1/resolve HTTP/1.1
+Content-Type: application/json
+Accept: application/json
+```
+
+```json
+{ "url": "https://example.com/media/123", "source": "web" }
+```
+
+服务应返回和 `ResolveResult` 同名字段的 camelCase JSON：
+
+```json
+{
+  "source": "web",
+  "sourceUrl": "https://example.com/media/123",
+  "title": "示例媒体",
+  "author": "创作者",
+  "performers": ["出演者 A"],
+  "tags": ["剧情", "高清"],
+  "description": "简介",
+  "coverUrl": "https://cdn.example.com/cover.jpg",
+  "playbackUrl": "https://cdn.example.com/video.m3u8",
+  "downloadUrl": "https://cdn.example.com/video.mp4",
+  "durationSec": 1234.5,
+  "year": 2025,
+  "warnings": []
+}
+```
+
+除 `title` 外字段均可缺失；后端补入原始链接、修正来源标识与默认标题、清洗文本并合并警告。外部服务失败后仍尝试对应来源的本地读取（如 X 公开元数据或普通网页静态解析）。外部服务地址与来源相关网络请求同样遵循代理设置。
+
+## 代理说明
+
+- **跟随系统**：沿用操作系统当前的代理配置，不覆盖系统代理。
+- **自定义代理**：支持 `http://`、`https://`、`socks5://`、`socks5h://`、`socks4://`、`socks4a://`；分来源规则优先级高于全局规则。
+- **不使用代理**：全局直连，分来源规则仍可单独指定。
+- 代理只覆盖 Rust 后端的来源页解析、X 公开元数据、外部解析服务请求和 HTTP 下载，不转发网页播放器或 WebView 自行请求的媒体流；视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定。
+
+## 目录结构
+
+```text
+vv/
+├── .github/workflows/pages.yml # GitHub Pages 构建与部署
+├── site/                      # 官网静态页（index.html、styles.css、main.js、assets）
+├── scripts/
+│   ├── dev-macos.sh           # WebStorm / 终端用桌面开发启动脚本
+│   ├── build-pages.mjs        # 官网 + 在线示例 → dist-pages/
+│   └── serve-pages.mjs        # 本地预览 GitHub Pages 产物
+├── src/
+│   ├── components/
+│   │   ├── ui/                # 按钮、输入、弹窗、开关、徽标
+│   │   ├── LockScreen.vue     # 首次设密、解锁、错误
+│   │   ├── AppToolbar.vue     # 顶栏、唯一设置入口、侧栏/锁定按钮
+│   │   ├── AppSidebar.vue     # 桌面与移动侧栏容器
+│   │   ├── SidebarContent.vue # 浏览/收藏/最近及可折叠分面
+│   │   ├── LibraryHeader.vue  # 筛选摘要、排序维度与方向
+│   │   ├── MediaCard.vue      # 卡片操作（含收藏与删除）
+│   │   ├── DeleteConfirmDialog.vue
+│   │   ├── SettingsDialog.vue # 四目录设置
+│   │   └── 详情、导入、编辑、播放、下载队列等对话框
+│   ├── lib/
+│   │   ├── auth.ts            # 密码规则、空闲判定、Web PBKDF2
+│   │   ├── backend.ts         # Tauri / 浏览器双后端适配
+│   │   ├── demo.ts            # 在线示例的虚构资料与演示媒体地址
+│   │   ├── legacySamples.ts   # 清理遗留内置演示条目
+│   │   ├── library.ts         # 纯函数筛选、排序、分面、计数
+│   │   ├── sources.ts         # 来源识别、磁力校验、本地规则
+│   │   ├── settings.ts        # 默认值与校验
+│   │   ├── sources.test.ts、auth.test.ts
+│   │   └── types.ts
+│   ├── stores/                # Pinia：资料库、设置、队列、认证、UI、toast
+│   ├── styles/                # Tailwind 入口与主题变量
+│   ├── App.vue                # 认证门控、空闲计时、工作台
+│   └── main.ts
+├── src-tauri/
+│   ├── src/
+│   │   ├── lib.rs             # Tauri 命令注册、系统目录选择
+│   │   ├── access.rs          # Argon2id 访问记录、验证、改密、单测
+│   │   ├── models.rs          # 后端数据结构与默认设置
+│   │   ├── network.rs         # 代理模式、分来源规则、HTTP 客户端
+│   │   ├── resolver.rs        # 静态网页/JSON-LD/X 公开元数据/磁力
+│   │   ├── downloads.rs       # 队列状态机与 HTTP 下载
+│   │   └── storage.rs         # 原子 JSON 读写
+│   ├── capabilities/default.json
+│   ├── icons/
+│   ├── tauri.conf.json        # devUrl http://127.0.0.1:1420
+│   └── Cargo.toml
+├── docs/preview.png
+├── public/demo/               # 在线示例的封面 SVG 与短片（MP4 / HLS）
+├── release/vv-0.1.0-macos-arm64.zip
+├── package.json
+├── pnpm-lock.yaml
+├── vite.config.ts
+└── LICENSE
+```
+
+## 边界
+
+- 不包含账号系统、云同步、BT 下载引擎、HLS 转封装下载、DRM 移除或来源站点反爬策略。
+- 浏览器预览没有真实磁盘写入、系统目录选择器、代理、真实后端解析或真实下载能力；需要这些能力请运行 Tauri 桌面应用。
+- 小站 JSON-LD 和静态 `<video>` 只能覆盖页面实际公开的数据；动态渲染、签名 URL、登录或反爬限制仍可能让解析退回占位记录。
+- 访问锁是本地应用层保护，不是资料库或下载文件的加密方案，也不限制同一操作系统账户直接读取应用数据目录。
+
+## License
+
+Apache-2.0，见 [LICENSE](LICENSE)。

@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import type { MediaItem, ResolveResult } from '@/lib/types'
+import { createMediaItem } from '@/lib/sources'
+
+const mockBackend = vi.hoisted(() => ({
+  kind: 'tauri' as const,
+  loadLibrary: vi.fn(),
+  saveLibrary: vi.fn(),
+  loadSettings: vi.fn(),
+  saveSettings: vi.fn(),
+  resolveUrl: vi.fn(),
+  accessConfigured: vi.fn(),
+  setupAccess: vi.fn(),
+  unlockAccess: vi.fn(),
+  changeAccessPassword: vi.fn(),
+  pickDirectory: vi.fn(),
+  listDownloads: vi.fn(),
+  startDownload: vi.fn(),
+  cancelDownload: vi.fn(),
+  removeDownload: vi.fn(),
+  subscribeDownloads: vi.fn(),
+  openExternal: vi.fn(),
+  revealPath: vi.fn(),
+}))
+
+vi.mock('@/lib/backend', () => ({ getBackend: () => mockBackend }))
+
+import { useLibraryStore } from './library'
+import { useSettingsStore } from './settings'
+import { useToastStore } from './toast'
+import { useUiStore } from './ui'
+
+const item = {
+  id: 'item-refresh',
+  title: '我整理的标题',
+  source: 'x',
+  sourceUrl: 'https://x.com/artist/status/123',
+  tags: ['手动标签'],
+  performers: ['手动演员'],
+  description: '手动说明',
+  coverUrl: 'https://images.example/old.jpg',
+  addedAt: '2026-01-01T00:00:00.000Z',
+}
+
+function placeholder(overrides: Partial<ResolveResult> = {}): ResolveResult {
+  return {
+    source: 'x',
+    sourceUrl: item.sourceUrl,
+    title: 'X 帖子 #123',
+    author: '@artist',
+    performers: [],
+    tags: [],
+    warnings: ['公共 X 元数据读取失败（网络不可用）'],
+    ...overrides,
+  }
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  setActivePinia(createPinia())
+  mockBackend.loadLibrary.mockResolvedValue([item])
+  mockBackend.saveLibrary.mockResolvedValue(undefined)
+  mockBackend.loadSettings.mockResolvedValue(null)
+  await useLibraryStore().init()
+  await useSettingsStore().init()
+  useToastStore()
+})
+
+describe('refreshing existing media metadata', () => {
+  it('keeps curated fields when a failed lookup only returns a placeholder', async () => {
+    mockBackend.resolveUrl.mockResolvedValue(placeholder())
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mockBackend.saveLibrary.mockClear()
+
+    const result = await ui.refreshItem(item.id)
+    await library.flush()
+
+    expect(result?.title).toBe('我整理的标题')
+    expect(result?.author).toBeUndefined()
+    expect(result?.coverUrl).toBe('https://images.example/old.jpg')
+    expect(result?.description).toBe('手动说明')
+    expect(result?.tags).toEqual(['手动标签'])
+    expect(mockBackend.saveLibrary).not.toHaveBeenCalled()
+    expect(useToastStore().messages.at(-1)?.message).toContain('网络不可用')
+  })
+
+  it('merges new source metadata while preserving user-added tags and performers', async () => {
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'x',
+      sourceUrl: item.sourceUrl,
+      title: 'Artist — new work',
+      author: '@artist',
+      performers: ['Artist'],
+      tags: ['Art', '手动标签'],
+      description: 'A new description',
+      coverUrl: 'https://images.example/new.jpg',
+      playbackUrl: 'https://video.example/new.mp4',
+      durationSec: 42,
+      year: 2026,
+      warnings: [],
+    })
+    const library = useLibraryStore()
+    const ui = useUiStore()
+
+    const result = await ui.refreshItem(item.id)
+    await library.flush()
+
+    expect(result).toMatchObject({
+      title: 'Artist — new work',
+      playbackUrl: 'https://video.example/new.mp4',
+      description: 'A new description',
+      durationSec: 42,
+      year: 2026,
+    })
+    expect(result?.performers).toEqual(expect.arrayContaining(['Artist', '手动演员']))
+    expect(result?.tags).toEqual(expect.arrayContaining(['Art', '手动标签']))
+    expect(useToastStore().messages.at(-1)?.message).toBe('来源信息已刷新')
+  })
+
+  it('retains existing metadata when the lookup itself rejects', async () => {
+    mockBackend.resolveUrl.mockRejectedValue(new Error('解析服务超时'))
+    const ui = useUiStore()
+    const result = await ui.refreshItem(item.id)
+
+    expect(result?.title).toBe('我整理的标题')
+    expect(result?.coverUrl).toBe('https://images.example/old.jpg')
+    expect(useToastStore().messages.at(-1)?.message).toContain('解析服务超时')
+    expect(ui.resolvingId).toBeNull()
+  })
+})
+
+describe('preparing download requests', () => {
+  const validMagnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Archive'
+  const media = (overrides: Partial<MediaItem> = {}) =>
+    createMediaItem({ ...item, source: 'x' as const, updatedAt: item.addedAt, ...overrides })
+
+  it('rejects missing, malformed magnet and non-HTTP media routes', () => {
+    const ui = useUiStore()
+    for (const sourceUrl of [
+      'https://example.com/watch?id=1',
+      'https://cdn.example.com/live/index.m3u8?token=1',
+      'ftp://cdn.example/video.mp4',
+      'file:///tmp/owned.mp4',
+    ]) {
+      expect(() => ui.getDownloadRequest(media({ sourceUrl }))).toThrow('该来源没有直接的下载地址')
+    }
+    expect(() =>
+      ui.getDownloadRequest(media({ downloadUrl: 'magnet:?xt=urn:btih:broken' })),
+    ).toThrow('该来源没有直接的下载地址')
+    expect(() => ui.getDownloadRequest(media({ downloadUrl: 'ftp://cdn.example/video.mp4' }))).toThrow(
+      '该来源没有直接的下载地址',
+    )
+    expect(() =>
+      ui.getDownloadRequest(media({ downloadUrl: 'https://cdn.example.com/live/index.m3u8?token=1' })),
+    ).toThrow('该来源没有直接的下载地址')
+  })
+
+  it('keeps valid magnet and HTTP routes, preferring a valid magnet source', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({ downloadUrl: validMagnet }))).toEqual({
+      url: validMagnet,
+      kind: 'magnet',
+      suggestedName: 'Archive.magnet',
+    })
+    expect(ui.getDownloadRequest(media({ sourceUrl: 'https://cdn.example/clip.webm?token=1' }))).toEqual({
+      url: 'https://cdn.example/clip.webm?token=1',
+      kind: 'http',
+      suggestedName: `${item.title}.webm`,
+    })
+    expect(ui.getDownloadRequest(media({
+      sourceUrl: 'https://cdn.example/trailer.mov',
+      title: 'Festival Cut.mov',
+      fileName: 'old-copy.mp4',
+      localPath: '/tmp/old-copy.mp4',
+    }))).toEqual({
+      url: 'https://cdn.example/trailer.mov',
+      kind: 'http',
+      suggestedName: 'Festival Cut.mov',
+    })
+    expect(ui.getDownloadRequest(media({
+      downloadUrl: 'https://cdn.example/stream?id=7',
+      title: 'Direct',
+      fileName: 'remembered.mkv',
+    }))).toEqual({
+      url: 'https://cdn.example/stream?id=7',
+      kind: 'http',
+      suggestedName: 'remembered.mkv',
+    })
+  })
+})

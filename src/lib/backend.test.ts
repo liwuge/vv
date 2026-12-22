@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DownloadJob } from './types'
+
+import { getBackend } from './backend'
+
+const request = {
+  itemId: 'item-web',
+  url: 'https://example.com/video.mp4',
+  suggestedName: 'video.mp4',
+  source: 'web' as const,
+  kind: 'http' as const,
+}
+
+beforeEach(() => {
+  window.localStorage.clear()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('browser preview download simulation', () => {
+  it('does not start a timer when a queued preview job is cancelled', async () => {
+    vi.useFakeTimers()
+    const backend = getBackend()
+    expect(backend.kind).toBe('web')
+    const updates: DownloadJob[] = []
+    const unsubscribe = await backend.subscribeDownloads((job) => updates.push(job))
+
+    const pending = backend.startDownload(request)
+    const queued = updates[0]
+    expect(queued.status).toBe('queued')
+    await backend.cancelDownload(queued.id)
+    await vi.advanceTimersByTimeAsync(180)
+
+    const result = await pending
+    expect(result.status).toBe('cancelled')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(updates.map((job) => job.status)).toEqual(['queued', 'cancelled'])
+    await backend.removeDownload(queued.id, false)
+    unsubscribe()
+  })
+
+  it('returns the current downloading snapshot and completes once on schedule', async () => {
+    vi.useFakeTimers()
+    const backend = getBackend()
+    const updates: DownloadJob[] = []
+    const unsubscribe = await backend.subscribeDownloads((job) => updates.push(job))
+
+    const pending = backend.startDownload({ ...request, itemId: 'item-progress' })
+    await vi.advanceTimersByTimeAsync(180)
+    const started = await pending
+    expect(started.status).toBe('downloading')
+
+    // 18 MiB in 0.7 MiB ticks every 600 ms takes 26 ticks.
+    await vi.advanceTimersByTimeAsync(20_000)
+    const completed = updates.filter((job) => job.itemId === 'item-progress' && job.status === 'completed')
+    expect(completed).toHaveLength(1)
+    expect(completed[0].bytesDownloaded).toBe(completed[0].totalBytes)
+    expect(updates.every((job) => job.itemId !== 'item-progress' || job.status !== 'failed')).toBe(true)
+    await backend.removeDownload(started.id, false)
+    unsubscribe()
+  })
+})
+
+describe('browser preview storage integrity', () => {
+  it('surfaces malformed library JSON instead of treating it as a fresh library', async () => {
+    const backend = getBackend()
+    await backend.saveLibrary([])
+    const key = window.localStorage.key(0)!
+    window.localStorage.setItem(key, '{"broken')
+
+    await expect(backend.loadLibrary()).rejects.toThrow('不是有效的 JSON')
+    expect(window.localStorage.getItem(key)).toBe('{"broken')
+  })
+
+  it('rejects incomplete library records without overwriting them', async () => {
+    const backend = getBackend()
+    await backend.saveLibrary([])
+    const key = window.localStorage.key(0)!
+    const damaged = JSON.stringify([{ id: 'incomplete' }])
+    window.localStorage.setItem(key, damaged)
+
+    await expect(backend.loadLibrary()).rejects.toThrow('缺少 id 或标题')
+    expect(window.localStorage.getItem(key)).toBe(damaged)
+  })
+
+  it('surfaces malformed settings rather than silently reverting to defaults', async () => {
+    const backend = getBackend()
+    await backend.saveSettings({
+      proxyMode: 'system',
+      proxyUrl: 'http://127.0.0.1:7890',
+      proxyRules: {},
+      downloadDir: '',
+      resolverUrl: '',
+      autoResolveOnImport: true,
+      autoLockMinutes: 30,
+    })
+    const key = window.localStorage.key(0)!
+    window.localStorage.setItem(key, 'null')
+
+    await expect(backend.loadSettings()).rejects.toThrow('设置数据格式无效')
+    expect(window.localStorage.getItem(key)).toBe('null')
+  })
+
+  it('keeps a damaged access record locked instead of allowing password replacement', async () => {
+    const backend = getBackend()
+    await backend.setupAccess('original password')
+    const key = window.localStorage.key(0)!
+    const damaged = '{"version":1}'
+    window.localStorage.setItem(key, damaged)
+
+    await expect(backend.accessConfigured()).rejects.toThrow('访问密码记录格式无效')
+    await expect(backend.setupAccess('replacement password')).rejects.toThrow('格式无效')
+    await expect(backend.unlockAccess('original password')).rejects.toThrow('格式无效')
+    await expect(backend.changeAccessPassword('original password', 'replacement password'))
+      .rejects.toThrow('格式无效')
+    expect(window.localStorage.getItem(key)).toBe(damaged)
+  })
+})

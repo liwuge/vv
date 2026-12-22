@@ -1,0 +1,465 @@
+mod access;
+mod downloads;
+mod models;
+mod network;
+mod resolver;
+mod storage;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tauri::{AppHandle, Manager};
+
+use crate::downloads::DownloadState;
+use crate::models::{AppSettings, DownloadJob, DownloadRequest, MediaItem, ResolveResult};
+use crate::storage::{data_dir, read_json, write_json};
+
+const LIBRARY_FILE: &str = "library.json";
+const SETTINGS_FILE: &str = "settings.json";
+
+fn library_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(LIBRARY_FILE))
+}
+
+fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(SETTINGS_FILE))
+}
+
+async fn read_settings(app: &AppHandle) -> Result<AppSettings, String> {
+    Ok(read_json::<AppSettings>(&settings_path(app)?)
+        .await?
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+async fn load_library(app: AppHandle) -> Result<Option<Vec<MediaItem>>, String> {
+    read_json::<Vec<MediaItem>>(&library_path(&app)?).await
+}
+
+#[tauri::command]
+async fn save_library(app: AppHandle, items: Vec<MediaItem>) -> Result<(), String> {
+    write_json(&library_path(&app)?, &items).await
+}
+
+#[tauri::command]
+async fn load_settings(app: AppHandle) -> Result<Option<AppSettings>, String> {
+    read_json::<AppSettings>(&settings_path(&app)?).await
+}
+
+#[tauri::command]
+async fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
+    let mut settings = settings;
+    settings.auto_lock_minutes = access::normalize_auto_lock_minutes(settings.auto_lock_minutes);
+    write_json(&settings_path(&app)?, &settings).await
+}
+
+fn access_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(access::ACCESS_FILE))
+}
+
+#[tauri::command]
+fn access_has_password(app: AppHandle) -> Result<bool, String> {
+    access::has_password(&access_path(&app)?)
+}
+
+#[tauri::command]
+async fn access_setup(app: AppHandle, password: String) -> Result<(), String> {
+    let path = access_path(&app)?;
+    tokio::task::spawn_blocking(move || access::setup(&path, &password))
+        .await
+        .map_err(|error| format!("设置访问密码时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn access_unlock(app: AppHandle, password: String) -> Result<(), String> {
+    let path = access_path(&app)?;
+    tokio::task::spawn_blocking(move || access::unlock(&path, &password))
+        .await
+        .map_err(|error| format!("验证访问密码时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn access_change_password(
+    app: AppHandle,
+    current_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    let path = access_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        access::change_password(&path, &current_password, &new_password)
+    })
+    .await
+    .map_err(|error| format!("修改访问密码时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn pick_directory(
+    app: AppHandle,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let suggestions = match default_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        // A stale or mistyped path should not prevent opening the picker; it
+        // simply falls back to the platform's home directory below.
+        Some(raw) => expand_tilde(raw).ok(),
+        None => match read_settings(&app).await {
+            Ok(settings) if !settings.download_dir.trim().is_empty() => {
+                expand_tilde(&settings.download_dir).ok()
+            }
+            _ => None,
+        },
+    };
+    let start = suggestions
+        .as_ref()
+        .filter(|path| path.is_absolute())
+        .and_then(|path| {
+            if path.is_dir() {
+                Some(path.clone())
+            } else {
+                path.parent()
+                    .filter(|parent| parent.is_dir())
+                    .map(Path::to_path_buf)
+            }
+        })
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+        });
+    tokio::task::spawn_blocking(move || choose_directory(start.as_deref()))
+        .await
+        .map_err(|error| format!("打开文件夹选择器时任务异常：{error}"))?
+}
+
+#[cfg(target_os = "macos")]
+fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
+    let mut script = "POSIX path of (choose folder with prompt \"选择 VV 的下载目录\"".to_string();
+    if let Some(start) = start {
+        let escaped = start
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        script.push_str(&format!(" default location (POSIX file \"{escaped}\")"));
+    }
+    script.push(')');
+    let output = Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|error| format!("无法打开系统文件夹选择器：{error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        if stderr.contains("-128") || stderr.contains("cancel") || stderr.contains("取消") {
+            return Ok(None);
+        }
+        return Err(format!(
+            "文件夹选择器未能完成：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Ok(normalize_macos_selection(&raw))
+}
+
+#[cfg(target_os = "macos")]
+fn normalize_macos_selection(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw == "/" {
+        return Some(raw.to_string());
+    }
+    Some(raw.trim_end_matches('/').to_string()).filter(|value| !value.is_empty())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::normalize_macos_selection;
+
+    #[test]
+    fn macos_folder_results_preserve_root_and_trim_only_trailing_separators() {
+        assert_eq!(normalize_macos_selection("/"), Some("/".into()));
+        assert_eq!(
+            normalize_macos_selection("/Users/you/Downloads/"),
+            Some("/Users/you/Downloads".into())
+        );
+        assert_eq!(
+            normalize_macos_selection("/Users/you/My Folder"),
+            Some("/Users/you/My Folder".into())
+        );
+        assert_eq!(normalize_macos_selection("   "), None);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
+    let selected = start
+        .map(|path| path.to_string_lossy().replace('\'', "''"))
+        .unwrap_or_default();
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择 VV 的下载目录'; if ('{selected}') {{ $dialog.SelectedPath = '{selected}' }}; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $dialog.SelectedPath }}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .output()
+        .map_err(|error| format!("无法打开系统文件夹选择器：{error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "文件夹选择器未能完成：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!raw.is_empty()).then_some(raw))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
+    if let Ok(output) = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=选择 VV 的下载目录",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Ok((!raw.is_empty()).then_some(raw));
+        }
+        if output.status.code() == Some(1) && output.stderr.is_empty() {
+            return Ok(None);
+        }
+    }
+    if let Ok(output) = Command::new("kdialog")
+        .args(["--getexistingdirectory"])
+        .arg(start.unwrap_or(Path::new(".")))
+        .output()
+    {
+        if output.status.success() {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Ok((!raw.is_empty()).then_some(raw));
+        }
+        if output.status.code() == Some(1) && output.stderr.is_empty() {
+            return Ok(None);
+        }
+        return Err(format!(
+            "文件夹选择器未能完成：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Err("未找到可用的系统文件夹选择器（需要 zenity 或 kdialog）。".into())
+}
+
+#[tauri::command]
+async fn resolve_url(app: AppHandle, input: String) -> Result<ResolveResult, String> {
+    let settings = read_settings(&app).await?;
+    resolver::resolve(&input, &settings).await
+}
+
+#[tauri::command]
+async fn list_downloads(
+    state: tauri::State<'_, DownloadState>,
+) -> Result<Vec<DownloadJob>, String> {
+    downloads::list_downloads(state).await
+}
+
+#[tauri::command]
+async fn start_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    request: DownloadRequest,
+) -> Result<DownloadJob, String> {
+    // Read the persisted settings here instead of asking the renderer to send a
+    // second copy; this keeps the command arguments aligned with the backend API
+    // and ensures a download always uses the latest proxy and directory values.
+    let settings = read_settings(&app).await?;
+    downloads::start_download(app, state, settings, request).await
+}
+
+#[tauri::command]
+async fn cancel_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    id: String,
+) -> Result<(), String> {
+    downloads::cancel_download(app, state, id).await
+}
+
+#[tauri::command]
+async fn remove_download(
+    app: AppHandle,
+    state: tauri::State<'_, DownloadState>,
+    id: String,
+    delete_file: bool,
+) -> Result<(), String> {
+    downloads::remove_download(app, state, id, delete_file).await
+}
+
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let parsed =
+        url::Url::parse(url.trim()).map_err(|_| "要打开的链接不是有效 URL。".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("只能打开 http 或 https 页面链接。".into());
+    }
+    open_in_system(parsed.as_str())
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let path = expand_tilde(path.trim())?;
+    if !path.is_absolute() {
+        return Err("只能定位到绝对路径的文件。".into());
+    }
+    if !path.exists() {
+        return Err(format!("文件或文件夹不存在：{}", path.display()));
+    }
+    reveal_in_system(&path)
+}
+
+fn expand_tilde(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("路径为空。".into());
+    }
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| "无法确定用户主目录。".to_string())?;
+        let suffix = raw[1..].trim_start_matches(['/', '\\']);
+        Ok(PathBuf::from(home).join(suffix))
+    } else {
+        Ok(PathBuf::from(raw))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_in_system(target: &str) -> Result<(), String> {
+    Command::new("open")
+        .arg(target)
+        .status()
+        .map_err(|error| format!("无法调用系统打开方式：{error}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("系统未能打开链接。".into())
+            }
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn open_in_system(target: &str) -> Result<(), String> {
+    Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .status()
+        .map_err(|error| format!("无法调用系统打开方式：{error}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("系统未能打开链接。".into())
+            }
+        })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_in_system(target: &str) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(target)
+        .status()
+        .map_err(|error| format!("无法调用系统打开方式：{error}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("系统未能打开链接。".into())
+            }
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_in_system(path: &Path) -> Result<(), String> {
+    Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .status()
+        .map_err(|error| format!("无法调用访达定位文件：{error}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("访达未能定位该文件。".into())
+            }
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_in_system(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法调用资源管理器定位文件：{error}"))
+    } else {
+        Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法调用资源管理器打开目录：{error}"))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_in_system(path: &Path) -> Result<(), String> {
+    let directory = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    Command::new("xdg-open")
+        .arg(directory)
+        .status()
+        .map_err(|error| format!("无法调用文件管理器定位文件：{error}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("文件管理器未能打开该位置。".into())
+            }
+        })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            app.manage(DownloadState::load(&handle));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_library,
+            save_library,
+            load_settings,
+            save_settings,
+            access_has_password,
+            access_setup,
+            access_unlock,
+            access_change_password,
+            pick_directory,
+            resolve_url,
+            list_downloads,
+            start_download,
+            cancel_download,
+            remove_download,
+            open_external,
+            reveal_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running vv");
+}

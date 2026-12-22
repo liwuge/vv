@@ -1,0 +1,306 @@
+<script setup lang="ts">
+import { reactive, ref, watch } from 'vue'
+import { CircleAlert, LoaderCircle, Pencil, Plus } from '@lucide/vue'
+import type { MediaItem, SourceId } from '@/lib/types'
+import { SOURCE_IDS } from '@/lib/types'
+import { SOURCE_META, isDirectVideoUrl, isHlsUrl, isHttpUrl, normalizeLinkInput, parseMagnet } from '@/lib/sources'
+import { formatDuration, parseDurationInput, splitList } from '@/lib/utils'
+import { useUiStore } from '@/stores/ui'
+import { useLibraryStore } from '@/stores/library'
+import { useToastStore } from '@/stores/toast'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiInput from '@/components/ui/UiInput.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
+import UiSelect from '@/components/ui/UiSelect.vue'
+import SourceIcon from '@/components/ui/SourceIcon.vue'
+
+const ui = useUiStore()
+const library = useLibraryStore()
+const toast = useToastStore()
+
+const sourceOptions = SOURCE_IDS.map((id) => ({ value: id, label: SOURCE_META[id].label }))
+
+const form = reactive({
+  title: '',
+  source: 'web' as SourceId,
+  sourceUrl: '',
+  author: '',
+  performersText: '',
+  tagsText: '',
+  durationText: '',
+  yearText: '',
+  description: '',
+  coverUrl: '',
+  playbackUrl: '',
+  downloadUrl: '',
+})
+
+const formError = ref('')
+const saving = ref(false)
+
+function resetForm(item?: MediaItem): void {
+  form.title = item?.title || ''
+  form.source = item?.source || 'web'
+  form.sourceUrl = item?.sourceUrl || ''
+  form.author = item?.author || ''
+  form.performersText = item?.performers.join(', ') || ''
+  form.tagsText = item?.tags.join(', ') || ''
+  form.durationText = item?.durationSec ? formatDuration(item.durationSec) : ''
+  form.yearText = item?.year ? String(item.year) : ''
+  form.description = item?.description || ''
+  form.coverUrl = item?.coverUrl || ''
+  form.playbackUrl = item?.playbackUrl || ''
+  form.downloadUrl = item?.downloadUrl || ''
+  formError.value = ''
+  saving.value = false
+}
+
+watch(
+  [() => ui.editorOpen, () => ui.editorId],
+  ([open]) => {
+    if (open) resetForm(ui.editorItem)
+  },
+  { immediate: true },
+)
+
+const parsedTags = () => splitList(form.tagsText).map((tag) => tag.replace(/^#+/, '').trim()).filter(Boolean)
+const parsedPerformers = () => splitList(form.performersText)
+
+function validateHttp(value: string, label: string, allowRelative = false): string | null {
+  const text = value.trim()
+  if (!text) return null
+  if (allowRelative && (text.startsWith('/') || text.startsWith('data:image/'))) return null
+  try {
+    const url = new URL(text)
+    if (!['http:', 'https:'].includes(url.protocol)) return `${label}需要以 http:// 或 https:// 开头`
+    return null
+  } catch {
+    return `${label}格式不正确`
+  }
+}
+
+function save() {
+  const title = form.title.trim()
+  if (!title) {
+    formError.value = '请填写项目标题'
+    return
+  }
+
+  const rawSourceUrl = normalizeLinkInput(form.sourceUrl.trim())
+  if (rawSourceUrl) {
+    if (/^magnet:/i.test(rawSourceUrl)) {
+      if (!parseMagnet(rawSourceUrl)) {
+        formError.value = '磁力链接缺少合法的 btih 哈希'
+        return
+      }
+    } else if (!/^https?:\/\//i.test(rawSourceUrl)) {
+      formError.value = '来源地址需要是 http(s) 链接或 magnet 磁力链接'
+      return
+    }
+  }
+
+  const coverError = validateHttp(form.coverUrl, '封面地址', true)
+  if (coverError) {
+    formError.value = coverError
+    return
+  }
+  const playbackError = validateHttp(form.playbackUrl, '播放地址')
+  if (playbackError) {
+    formError.value = playbackError
+    return
+  }
+  const downloadError = validateHttp(form.downloadUrl, '下载地址')
+  if (downloadError) {
+    formError.value = downloadError
+    return
+  }
+  if (isHlsUrl(form.downloadUrl)) {
+    formError.value = 'HLS 播放列表（.m3u8）不支持直接下载，请仅填写播放地址'
+    return
+  }
+
+  let durationSec: number | undefined
+  if (form.durationText.trim()) {
+    durationSec = parseDurationInput(form.durationText)
+    if (!durationSec) {
+      formError.value = '时长格式不正确，请输入 mm:ss 或 hh:mm:ss'
+      return
+    }
+  }
+
+  let year: number | undefined
+  if (form.yearText.trim()) {
+    if (!/^\d{4}$/.test(form.yearText.trim())) {
+      formError.value = '年份应为四位数字，例如 2026'
+      return
+    }
+    year = Number(form.yearText.trim())
+    if (year < 1900 || year > 2100) {
+      formError.value = '年份需在 1900 到 2100 之间'
+      return
+    }
+  }
+
+  saving.value = true
+  try {
+    const common = {
+      title,
+      source: form.source,
+      sourceUrl: rawSourceUrl,
+      author: form.author.trim() || undefined,
+      performers: parsedPerformers(),
+      tags: parsedTags(),
+      durationSec,
+      year,
+      description: form.description.trim() || undefined,
+      coverUrl: form.coverUrl.trim() || undefined,
+      playbackUrl: form.playbackUrl.trim() || undefined,
+      downloadUrl: form.downloadUrl.trim() || undefined,
+    }
+
+    if (ui.editorId) {
+      const updated = library.updateItem(ui.editorId, common)
+      if (!updated) {
+        formError.value = '项目已不存在，可能已被删除'
+        return
+      }
+      toast.success('项目信息已更新')
+    } else {
+      // 若填写了视频直链但未填下载地址，自动作为下载地址，省去重复粘贴。
+      if (
+        !common.downloadUrl &&
+        common.playbackUrl &&
+        !isHlsUrl(common.playbackUrl) &&
+        isDirectVideoUrl(common.playbackUrl) &&
+        isHttpUrl(common.playbackUrl)
+      ) {
+        common.downloadUrl = common.playbackUrl
+      }
+      library.createItemFromDraft(common)
+      toast.success('已创建新项目')
+      if (!common.coverUrl) {
+        toast.info('未填写封面地址，将使用来源配色的占位封面')
+      }
+    }
+    ui.closeEditor()
+  } catch (error) {
+    formError.value = error instanceof Error ? error.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <BaseDialog
+    :open="ui.editorOpen"
+    :title="ui.editorId ? '编辑项目' : '新建项目'"
+    :description="ui.editorId ? '修改资料库中的元数据与媒体地址，保存后立即生效。' : '手动录入项目信息，也可以只保存来源链接稍后整理。'"
+    size="lg"
+    :icon="ui.editorId ? Pencil : Plus"
+    @update:open="(value) => !value && ui.closeEditor()"
+  >
+    <form id="vv-editor-form" class="space-y-5" novalidate @submit.prevent="save">
+      <div
+        v-if="formError"
+        class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"
+        role="alert"
+      >
+        <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
+        <span>{{ formError }}</span>
+      </div>
+
+      <section>
+        <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">基本信息</h3>
+        <div class="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
+          <div class="sm:col-span-2">
+            <label for="vv-edit-title" class="mb-1 block text-[12px] font-medium text-foreground">
+              标题 <span class="text-destructive">*</span>
+            </label>
+            <UiInput id="vv-edit-title" v-model="form.title" maxlength="160" placeholder="项目标题" :invalid="Boolean(formError && !form.title.trim())" />
+          </div>
+
+          <div>
+            <label for="vv-edit-source" class="mb-1 block text-[12px] font-medium text-foreground">来源</label>
+            <div class="relative">
+              <SourceIcon :source="form.source" class="pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <UiSelect id="vv-edit-source" v-model="form.source" :options="sourceOptions" class="pl-8" />
+            </div>
+          </div>
+
+          <div>
+            <label for="vv-edit-year" class="mb-1 block text-[12px] font-medium text-foreground">年份</label>
+            <UiInput id="vv-edit-year" v-model="form.yearText" inputmode="numeric" maxlength="4" placeholder="例如 2026" />
+          </div>
+
+          <div>
+            <label for="vv-edit-author" class="mb-1 block text-[12px] font-medium text-foreground">作者 / 发布者</label>
+            <UiInput id="vv-edit-author" v-model="form.author" maxlength="100" placeholder="创作者、工作室或频道" />
+          </div>
+
+          <div>
+            <label for="vv-edit-duration" class="mb-1 block text-[12px] font-medium text-foreground">时长</label>
+            <UiInput id="vv-edit-duration" v-model="form.durationText" placeholder="mm:ss 或 hh:mm:ss" />
+          </div>
+
+          <div class="sm:col-span-2">
+            <label for="vv-edit-performers" class="mb-1 block text-[12px] font-medium text-foreground">出演</label>
+            <UiInput id="vv-edit-performers" v-model="form.performersText" placeholder="多位出演用逗号分隔，例如 Mina Laurent, Elena Voss" />
+            <div v-if="parsedPerformers().length" class="mt-1.5 flex flex-wrap gap-1">
+              <span v-for="name in parsedPerformers()" :key="name" class="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-secondary-foreground">{{ name }}</span>
+            </div>
+          </div>
+
+          <div class="sm:col-span-2">
+            <label for="vv-edit-tags" class="mb-1 block text-[12px] font-medium text-foreground">标签</label>
+            <UiInput id="vv-edit-tags" v-model="form.tagsText" placeholder="用逗号分隔，例如 4K, 剧情, 单人" />
+            <div v-if="parsedTags().length" class="mt-1.5 flex flex-wrap gap-1">
+              <span v-for="tag in parsedTags()" :key="tag" class="rounded-[4px] bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">#{{ tag }}</span>
+            </div>
+          </div>
+
+          <div class="sm:col-span-2">
+            <label for="vv-edit-description" class="mb-1 block text-[12px] font-medium text-foreground">简介</label>
+            <UiTextarea id="vv-edit-description" v-model="form.description" :rows="3" maxlength="800" placeholder="一段简短的内容说明（可选）" />
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">封面与媒体地址</h3>
+        <div class="space-y-3">
+          <div>
+            <label for="vv-edit-source-url" class="mb-1 block text-[12px] font-medium text-foreground">来源地址 / 磁力 URI</label>
+            <UiInput id="vv-edit-source-url" v-model="form.sourceUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://… 或 magnet:?xt=urn:btih:…" />
+          </div>
+          <div>
+            <label for="vv-edit-cover" class="mb-1 block text-[12px] font-medium text-foreground">封面地址</label>
+            <UiInput id="vv-edit-cover" v-model="form.coverUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/cover.jpg 或本地图片地址" />
+          </div>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label for="vv-edit-playback" class="mb-1 block text-[12px] font-medium text-foreground">播放地址</label>
+              <UiInput id="vv-edit-playback" v-model="form.playbackUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/video.mp4" />
+              <p class="mt-1 text-[11px] text-muted-foreground">支持 MP4 / WebM 直链与 HLS（.m3u8）。</p>
+            </div>
+            <div>
+              <label for="vv-edit-download" class="mb-1 block text-[12px] font-medium text-foreground">下载地址</label>
+              <UiInput id="vv-edit-download" v-model="form.downloadUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/video.mp4" />
+              <p class="mt-1 text-[11px] text-muted-foreground">留空则尝试从来源或播放地址获取。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </form>
+
+    <template #footer>
+      <UiButton variant="outline" :disabled="saving" @click="ui.closeEditor()">取消</UiButton>
+      <UiButton :disabled="saving" @click="save()">
+        <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
+        <Plus v-else-if="!ui.editorId" class="size-3.5" />
+        {{ saving ? '保存中…' : ui.editorId ? '保存修改' : '创建项目' }}
+      </UiButton>
+    </template>
+  </BaseDialog>
+</template>

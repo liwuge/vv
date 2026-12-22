@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VV — 本地优先的个人媒体资料库</title>
+  <meta name="description" content="VV 把 X、Telegram、网页与磁力链接里的内容，收进一座安静的资料库。搜索、筛选、收藏、内置播放器、下载队列与访问锁，数据留在你自己的设备。">
+  <meta name="theme-color" content="#0e0e0c" id="meta-theme-color">
+  <link rel="icon" type="image/svg+xml" href="./assets/vv-mark.svg">
+  <link rel="preload" href="./assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="canonical" href="%SITE_URL%">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="VV">
+  <meta property="og:title" content="VV — 把散落的链接，收进一座安静的资料库">
+  <meta property="og:description" content="把 X、Telegram、网页与磁力链接里的内容收进同一座资料库。整理、搜索、收藏、播放与下载，都留在你自己的设备。">
+  <meta property="og:url" content="%SITE_URL%">
+  <meta property="og:image" content="%SITE_URL%assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="VV — 本地优先的个人媒体资料库">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="VV — 把散落的链接，收进一座安静的资料库">
+  <meta name="twitter:description" content="本地优先的个人媒体资料库。开源、无需账号、数据留在你的设备。">
+  <meta name="twitter:image" content="%SITE_URL%assets/og.png">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      root.classList.add('js');
+      var theme = null;
+      try { theme = localStorage.getItem('vv.site.theme'); } catch (e) {}
+      if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <script src="./main.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <svg class="icon-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v15M6 13l6 6 6-6"/></symbol>
+      <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4.5 4.5L19 6.5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    </defs>
+  </svg>
+  <header class="site-header" id="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="VV，回到页面顶部">
+        <img class="brand-mark" src="./assets/vv-mark.svg" width="34" height="34" alt="">
+        <span class="brand-word">VV</span>
+        <span class="brand-sub">媒体资料库</span>
+      </a>
+      <nav class="site-nav" id="site-nav" aria-label="主要导航">
+        <a class="nav-link" href="#features">功能</a>
+        <a class="nav-link" href="#preview">界面</a>
+        <a class="nav-link" href="#demo">在线示例</a>
+        <a class="nav-link" href="#download">下载</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换为浅色主题">
+          <svg class="icon theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          <svg class="icon theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+        </button>
+        <a class="icon-btn" href="https://github.com/huoshicang/vv" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 查看 VV 源码（新窗口打开）">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+        </a>
+        <button class="icon-btn nav-toggle" id="nav-toggle" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="site-nav">
+          <svg class="icon nav-icon-open" aria-hidden="true"><use href="#i-menu"/></svg>
+          <svg class="icon nav-icon-close" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap">
+        <p class="eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>本地优先的个人媒体资料库</span>
+          <span class="eyebrow-version">v0.1.0</span>
+        </p>
+        <h1 id="hero-title">把散落的链接，<br>收进一座<span class="accent">安静</span>的资料库。</h1>
+        <p class="hero-lead">从 X、Telegram、网页和磁力链接，到本地文件——把散落在各处的媒体链接交给 VV，它们会变成一张张整齐的海报卡片。整理、搜索、收藏、播放与下载，都留在你自己的设备上。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="./demo/">打开在线示例 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+          <a class="btn btn-ghost btn-lg" href="#download">下载 macOS 版 <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+        </div>
+        <ul class="hero-meta" aria-label="产品特点">
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>无需账号</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>本地 JSON 数据</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Apache-2.0 开源</li>
+        </ul>
+      </div>
+      <div class="wrap hero-stage">
+        <figure class="hero-figure">
+          <div class="window">
+            <div class="window-bar" aria-hidden="true">
+              <span class="window-dots"><span></span><span></span><span></span></span>
+              <span class="window-title">VV · 媒体资料库</span>
+              <span class="window-badge">LOCAL</span>
+            </div>
+            <img class="hero-shot only-dark" src="./assets/shots/app-dark.png" width="1440" height="950" alt="VV 资料库界面：深色主题下的海报卡片网格、左侧浏览视图与顶部搜索栏。">
+            <img class="hero-shot only-light" src="./assets/shots/app-light.png" width="1440" height="950" alt="VV 资料库界面的浅色主题，同样的海报卡片网格。" loading="lazy">
+          </div>
+          <figcaption class="hero-caption">
+            <span class="hero-caption-dot" aria-hidden="true"></span>
+            <span>在线示例 · 资料库界面</span>
+            <span class="hero-caption-meta">8 条虚构条目 · 浏览器内运行</span>
+          </figcaption>
+        </figure>
+      </div>
+      <div class="wrap">
+        <div class="stats" aria-label="VV 一览">
+          <div class="stat"><p class="stat-value">6</p><p class="stat-label">种来源</p><p class="stat-desc">X、Telegram、网页、磁力、missav.ai 与本地文件。</p></div>
+          <div class="stat"><p class="stat-value">7</p><p class="stat-label">种视图</p><p class="stat-desc">最近浏览、收藏、可在线播放与下载中，随手切换。</p></div>
+          <div class="stat"><p class="stat-value">5</p><p class="stat-label">个排序维度</p><p class="stat-desc">最近添加、最近浏览、标题、年份与时长。</p></div>
+          <div class="stat"><p class="stat-value">0</p><p class="stat-label">个云端账号</p><p class="stat-desc">不用注册，也没有云端同步，数据不出这台设备。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <header class="section-head" data-reveal>
+          <p class="kicker"><span class="kicker-num">01</span>收、找、看、存</p>
+          <h2 class="section-title" id="features-title">把时间留给内容，<br>而不是整理链接。</h2>
+          <p class="section-lead">从导入到下载，VV 把零散的步骤收进一个安静的工作台。该自动的自动，该由你决定的，绝不越界。</p>
+        </header>
+
+        <div class="bento">
+          <article class="bento-card feature-import" data-reveal>
+            <div class="bento-copy">
+              <p class="card-kicker">来源归一</p>
+              <h3>六种来源，同一种秩序。</h3>
+              <p>粘贴 X、Telegram、网页或磁力链接，VV 会尝试解析标题、作者与标签；解析不到也没关系，原始地址会好好留下。</p>
+            </div>
+            <div class="import-visual" aria-hidden="true">
+              <div class="link-field">
+                <svg class="icon"><use href="#i-link"/></svg>
+                <span class="link-url">x.com/linyu_archive/status/…</span>
+                <span class="link-submit">导入链接</span>
+              </div>
+              <div class="import-connector"><span></span><svg class="icon"><use href="#i-arrow-down"/></svg></div>
+              <div class="import-result">
+                <img src="./assets/covers/night-flight.svg" width="640" height="360" alt="" loading="lazy">
+                <div class="import-result-text">
+                  <span class="result-source"><span class="source-dot dot-x"></span>X · 已解析</span>
+                  <strong>夜航</strong>
+                  <span class="result-byline">林屿 · 2026 · 12:34</span>
+                  <span class="result-tags">#影像 <span>#夜色</span></span>
+                </div>
+              </div>
+            </div>
+            <ul class="source-pills" aria-label="支持的来源">
+              <li>X</li><li>Telegram</li><li>missav.ai</li><li>磁力</li><li>网页</li><li>本地文件</li>
+            </ul>
+          </article>
+
+          <article class="bento-card feature-search" data-reveal>
+            <div class="bento-copy">
+              <p class="card-kicker">搜索与筛选</p>
+              <h3>找得到，也看得见。</h3>
+              <p>标题、作者、出演与标签一起搜；来源、作者与标签可以逐层筛选，还有 7 种视图和 5 个排序维度等你随手切换。</p>
+            </div>
+            <div class="search-visual" aria-hidden="true">
+              <div class="search-field">
+                <svg class="icon"><use href="#i-search"/></svg>
+                <span>海岸</span>
+                <kbd>/</kbd>
+              </div>
+              <div class="search-results">
+                <div class="search-result">
+                  <img src="./assets/covers/sunset-index.svg" width="640" height="360" alt="" loading="lazy">
+                  <div class="search-result-text"><strong>余晖索引</strong><span>北岸影像 · #海岸 · #胶片</span></div>
+                  <span class="search-dur">35:06</span>
+                </div>
+                <div class="search-result">
+                  <img src="./assets/covers/tide-notes.svg" width="640" height="360" alt="" loading="lazy">
+                  <div class="search-result-text"><strong>潮汐手记</strong><span>潮间带工作室 · #海岸 · #纪录</span></div>
+                  <span class="search-dur">28:02</span>
+                </div>
+              </div>
+              <div class="view-pills">
+                <span class="view-pill is-on">全部</span>
+                <span class="view-pill">最近浏览</span>
+                <span class="view-pill">我的收藏</span>
+                <span class="view-pill">可在线播放</span>
+                <span class="view-pill is-more">+3</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card feature-player" data-reveal>
+            <div class="player-visual" aria-hidden="true">
+              <img class="player-poster" src="./assets/covers/night-flight.svg" width="640" height="360" alt="" loading="lazy">
+              <span class="player-play"><svg class="icon icon-solid"><use href="#i-play"/></svg></span>
+              <span class="player-format player-format-left">MP4</span>
+              <span class="player-format player-format-right">HLS</span>
+              <span class="player-progress-bar"><span></span></span>
+              <span class="player-time">00:02 / 00:06</span>
+            </div>
+            <div class="bento-copy">
+              <p class="card-kicker">内置播放器</p>
+              <h3>点开，就是放映室。</h3>
+              <p>MP4 直链与 HLS 流都能直接播放；详情里还看得到来源、作者、标签与本地文件入口。</p>
+            </div>
+          </article>
+
+          <article class="bento-card feature-queue" data-reveal>
+            <div class="bento-copy">
+              <p class="card-kicker">下载队列</p>
+              <h3>下载，不慌不忙。</h3>
+              <p>桌面端把文件写进你选的目录；进度、速度、取消与重试都清楚可见，关掉窗口也还记得。</p>
+            </div>
+            <div class="queue-visual" aria-hidden="true">
+              <div class="queue-item">
+                <div class="queue-line"><span>玻璃温室</span><span>68%</span></div>
+                <div class="queue-track"><span style="width:68%"></span></div>
+                <div class="queue-meta"><span>下载中</span><span>2.4 MB/s</span></div>
+              </div>
+              <div class="queue-item">
+                <div class="queue-line"><span>余晖索引</span><span>42%</span></div>
+                <div class="queue-track"><span style="width:42%"></span></div>
+                <div class="queue-meta"><span>下载中</span><span>1.1 MB/s</span></div>
+              </div>
+              <div class="queue-item is-done">
+                <div class="queue-line"><span>夜航</span><span>完成</span></div>
+                <div class="queue-track"><span style="width:100%"></span></div>
+                <div class="queue-meta"><span>已保存至 ~/Movies/VV</span><span>23.9 MB</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card feature-local" data-reveal>
+            <div class="bento-copy">
+              <p class="card-kicker">本地优先</p>
+              <h3>你的资料，<br>留在你的设备。</h3>
+              <p>条目、设置和下载记录用普通的 JSON 文件保存在本机，好备份，也好迁移。</p>
+            </div>
+            <div class="file-visual" aria-hidden="true">
+              <div class="file-folder"><svg class="icon"><use href="#i-folder"/></svg><span>com.vv.library</span></div>
+              <div class="file-row"><span class="file-name">library.json</span><span class="file-kind">资料库</span></div>
+              <div class="file-row"><span class="file-name">settings.json</span><span class="file-kind">设置</span></div>
+              <div class="file-row"><span class="file-name">downloads.json</span><span class="file-kind">下载记录</span></div>
+              <p class="file-path">~/Library/Application Support/com.vv.library/</p>
+            </div>
+          </article>
+
+          <article class="bento-card feature-lock" data-reveal>
+            <div class="lock-badge" aria-hidden="true">
+              <svg class="icon"><use href="#i-lock"/></svg>
+              <span>访问锁</span>
+            </div>
+            <div class="lock-copy">
+              <p class="card-kicker">访问与安全</p>
+              <h3>再给资料库上一道安静的门。</h3>
+              <p>首次启动设置访问密码，空闲时自动锁定，也可以随时手动上锁。默认 30 分钟，可按自己的节奏调整。</p>
+            </div>
+            <p class="lock-fineprint"><strong>一句实话：</strong>这是应用界面层的访问保护，不是磁盘加密。需要保密的内容，请同时依赖系统账户与磁盘加密。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="section gallery" id="preview" aria-labelledby="preview-title">
+      <div class="wrap">
+        <header class="section-head" data-reveal>
+          <p class="kicker"><span class="kicker-num">02</span>界面一瞥</p>
+          <h2 class="section-title" id="preview-title">安静，紧凑，<br>都在该在的位置。</h2>
+          <p class="section-lead">从卡片墙到条目详情、内置播放器与设置面板，每张都是在线示例的真实截图，不是概念图。</p>
+        </header>
+        <div class="gallery-grid">
+          <figure class="gallery-item" data-reveal>
+            <div class="shot-frame"><img src="./assets/shots/detail.png" width="1440" height="950" alt="VV 条目详情弹窗：夜航的封面、作者林屿、年份、出演、标签与来源地址。" loading="lazy" decoding="async"></div>
+            <figcaption><span class="fig-index">01</span><h3>一条内容的全部线索。</h3><p>来源、作者、出演与标签，一屏看全；原地址、播放地址与下载地址随手复制。</p></figcaption>
+          </figure>
+          <figure class="gallery-item" data-reveal>
+            <div class="shot-frame"><img src="./assets/shots/player.png" width="1440" height="950" alt="VV 内置播放器正在播放夜航的片花，下方显示视频地址。" loading="lazy" decoding="async"></div>
+            <figcaption><span class="fig-index">02</span><h3>不用离开资料库的放映室。</h3><p>MP4 直链与 HLS 流都在同一个小窗里播放。片花只有六秒，是随站点托管的示例视频。</p></figcaption>
+          </figure>
+          <figure class="gallery-item" data-reveal>
+            <div class="shot-frame"><img src="./assets/shots/settings.png" width="1440" height="950" alt="VV 设置弹窗中的外观主题选项：浅色、深色与跟随系统。" loading="lazy" decoding="async"></div>
+            <figcaption><span class="fig-index">03</span><h3>把习惯调成藏着你的样子。</h3><p>主题、下载目录、解析服务与网络代理，安静地收在四个标签页里。</p></figcaption>
+          </figure>
+          <figure class="gallery-item" data-reveal>
+            <div class="shot-frame"><img src="./assets/shots/app-light.png" width="1440" height="950" alt="VV 资料库在浅色主题下的海报卡片网格。" loading="lazy" decoding="async"></div>
+            <figcaption><span class="fig-index">04</span><h3>深色，浅色，都认真调过。</h3><p>喜欢哪一面，在设置里换一下就好；页面上方的月亮与太阳也可以试试。</p></figcaption>
+          </figure>
+        </div>
+        <p class="gallery-note">截图来自在线示例构建，示例条目与片花均为虚构。</p>
+      </div>
+    </section>
+
+    <section class="section demo-section" id="demo" aria-labelledby="demo-title">
+      <div class="wrap">
+        <div class="demo-panel" data-reveal>
+          <div class="demo-copy">
+            <p class="demo-kicker">在线示例 · 无需安装</p>
+            <h2 id="demo-title">在线示例，<br>已经准备好了。</h2>
+            <p class="demo-lead">八条虚构的条目已经摆在海报墙上，不用安装，也不用登录。想先看看它用起来是什么感觉？从这里开始。</p>
+            <ol class="demo-tries">
+              <li><span>01</span>在「我的收藏」和「最近浏览」之间切一切。</li>
+              <li><span>02</span>搜索「海岸」，看看标签与作者一起筛选的样子。</li>
+              <li><span>03</span>点开「夜航」按播放，MP4 与 HLS 片花都准备好了。</li>
+            </ol>
+            <a class="btn btn-dark btn-lg" href="./demo/">打开在线示例 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+            <p class="demo-note">不用登录，改动只保存在当前浏览器。下载为模拟过程，不会写入你的磁盘。</p>
+          </div>
+          <div class="demo-art" aria-hidden="true">
+            <img class="demo-cover cover-a" src="./assets/covers/night-flight.svg" width="640" height="360" alt="" loading="lazy">
+            <img class="demo-cover cover-b" src="./assets/covers/glasshouse.svg" width="640" height="360" alt="" loading="lazy">
+            <img class="demo-cover cover-c" src="./assets/covers/sunset-index.svg" width="640" height="360" alt="" loading="lazy">
+            <img class="demo-cover cover-d" src="./assets/covers/tide-notes.svg" width="640" height="360" alt="" loading="lazy">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section download" id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <header class="section-head" data-reveal>
+          <p class="kicker"><span class="kicker-num">03</span>带走桌面版</p>
+          <h2 class="section-title" id="download-title">从在线一试，<br>到真正留在本机。</h2>
+          <p class="section-lead">桌面版由 Tauri 2 与 Rust 驱动：解析、下载、本地文件与系统目录都是真实的。目前提供 macOS Apple Silicon 的预构建包。</p>
+        </header>
+        <div class="download-grid">
+          <article class="download-card" data-reveal>
+            <div class="dl-head">
+              <img src="./assets/vv-mark.svg" width="52" height="52" alt="">
+              <div><p class="dl-eyebrow">VV for macOS</p><h3>VV v0.1.0</h3></div>
+              <span class="dl-chip">arm64</span>
+            </div>
+            <p class="dl-lead">一个 app，一座资料库。首次启动设置访问密码，数据从此只留在这台 Mac。</p>
+            <a class="btn btn-primary btn-wide" href="https://github.com/huoshicang/vv/releases/download/v0.1.0/vv-0.1.0-macos-arm64.zip" aria-label="下载 VV v0.1.0 macOS Apple Silicon 版，zip，约 3 MB">下载 macOS 版 <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+            <div class="dl-facts" aria-label="安装包信息"><span>约 3 MB</span><span>.zip</span><span>Apple Silicon</span><span>v0.1.0</span></div>
+            <div class="dl-hash">
+              <span class="dl-hash-label">SHA-256</span>
+              <code data-hash>1726b99303267dba2bef0f7c8055666da96be17b1d1f61047a2f80853a61868d</code>
+              <button class="copy-btn" type="button" data-copy="1726b99303267dba2bef0f7c8055666da96be17b1d1f61047a2f80853a61868d" aria-label="复制安装包的 SHA-256 校验值"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制</span></button>
+            </div>
+            <p class="dl-warning"><strong>首次打开的小提醒</strong>安装包是本地（ad-hoc）签名，未经过 Apple 公证，首次打开可能被系统拦下。请先尝试右键 <code>vv.app</code> → 打开；仍被拦截时，到「系统设置 → 隐私与安全性」允许打开。请只从本页或 GitHub Releases 下载。</p>
+            <a class="text-link" href="https://github.com/huoshicang/vv/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">查看 v0.1.0 发布页 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+          </article>
+          <div class="download-side">
+            <article class="side-card" data-reveal>
+              <h3>从源码运行</h3>
+              <p>需要 Node.js ≥ 22.13、Corepack、Rust 工具链与 Xcode Command Line Tools。</p>
+              <pre class="terminal" aria-label="从源码运行的终端命令"><code><span class="prompt">$</span> git clone https://github.com/huoshicang/vv.git
+<span class="prompt">$</span> cd vv
+<span class="prompt">$</span> corepack pnpm install
+<span class="prompt">$</span> corepack pnpm dev:tauri</code></pre>
+              <p class="side-note">只想先看界面？<code>corepack pnpm dev</code> 会在 127.0.0.1:1420 启动浏览器预览；桌面窗口、真实下载与本地播放请用 <code>dev:tauri</code>。</p>
+              <a class="text-link" href="https://github.com/huoshicang/vv#readme" target="_blank" rel="noopener noreferrer">阅读完整文档 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+            </article>
+            <article class="side-card" data-reveal>
+              <h3>安装之后</h3>
+              <ol class="install-steps">
+                <li><span>01</span><div><strong>解压，放进「应用程序」。</strong><p>把 <code>vv.app</code> 从 zip 拖进 Applications 文件夹。</p></div></li>
+                <li><span>02</span><div><strong>第一次打开，设置访问密码。</strong><p>没有找回入口，请自己记好，或者妥善保管。</p></div></li>
+                <li><span>03</span><div><strong>导入第一条链接。</strong><p>资料库就开始长成你的样子。</p></div></li>
+              </ol>
+            </article>
+          </div>
+        </div>
+        <p class="download-footnote">目前没有 Windows 或 Linux 的预构建安装包；其他平台可以读 README，从源码构建。桌面端的数据保存在本机，不经过 VV 的服务器。</p>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <header class="faq-head" data-reveal>
+          <p class="kicker"><span class="kicker-num">04</span>常见问题</p>
+          <h2 class="section-title" id="faq-title">还有几件小事，<br>先说清楚。</h2>
+          <p class="section-lead">关于在线示例、本地数据与那把访问锁，你可能想知道的都在这里。</p>
+        </header>
+        <div class="faq-list" data-reveal>
+          <details class="faq-item">
+            <summary><span>VV 需要账号或云同步吗？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>都不需要。资料库保存在当前设备上，没有云端账户，也没有同步服务。你仍然可以手动备份数据目录，或者用导出的 JSON 迁移。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>在线示例和桌面版有什么不同？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>在线示例直接在浏览器里运行，预置 8 条虚构条目，改动只保存在当前浏览器的 localStorage。它不会真正写入磁盘：下载进度为模拟，磁力条目会让浏览器下载一个 .magnet 文本文件；本地文件能否播放也取决于浏览器策略。</p><p>桌面版由 Tauri 2 与 Rust 驱动，链接解析、HTTP(S) 下载、下载目录与本地播放都是真实 I/O。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>我的数据保存在哪里？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>macOS 上通常在 <code>~/Library/Application Support/com.vv.library/</code>，包括 <code>library.json</code>、<code>settings.json</code>、<code>downloads.json</code> 与 <code>access.json</code>。它们以原子写入的方式保存，在 Unix 上只有当前用户可读写（0600）。在线示例的数据则放在浏览器的 localStorage 里。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>访问密码能加密我的数据吗？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>不能。它是一道应用界面层的锁：能挡住随手打开应用的人，但资料仍以明文保存在磁盘上，不等同于磁盘加密。请同时依赖系统账户与 FileVault 等磁盘加密。密码没有找回入口，忘记后只能自行处理应用数据目录。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>提示「无法验证开发者」怎么办？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>这是本地（ad-hoc）签名且未经过 Apple 公证时的预期提示。请先尝试右键 <code>vv.app</code> → 打开；仍被拦截时，到「系统设置 → 隐私与安全性」里允许打开。请只从本页或 GitHub Releases 获取安装包。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>支持哪些平台？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>目前只有 macOS Apple Silicon（arm64）的预构建安装包。Windows 与 Linux 暂无现成安装包；具备 Tauri 2 构建环境的用户，可以阅读 README 从源码构建。</p></div>
+          </details>
+          <details class="faq-item">
+            <summary><span>删除条目，会顺手删掉下载好的文件吗？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <div class="faq-answer"><p>不会。删除资料库条目和删除下载文件是两个独立操作；在下载队列里删除本地文件前，还会再确认一次。把文件留给你，而不是替你做决定。</p></div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" aria-label="页脚">
+    <div class="wrap footer-main">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="VV，回到页面顶部">
+          <img class="brand-mark" src="./assets/vv-mark.svg" width="34" height="34" alt="">
+          <span class="brand-word">VV</span>
+        </a>
+        <p>把散落的链接，收进一座安静的资料库。</p>
+        <span class="footer-tag">本地优先 · 开源 · Apache-2.0</span>
+      </div>
+      <nav class="footer-nav" aria-label="页脚导航">
+        <div>
+          <h2>探索</h2>
+          <a href="#features">功能</a>
+          <a href="#preview">界面</a>
+          <a href="./demo/">在线示例</a>
+          <a href="#download">下载</a>
+        </div>
+        <div>
+          <h2>项目</h2>
+          <a href="https://github.com/huoshicang/vv" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/huoshicang/vv#readme" target="_blank" rel="noopener noreferrer">README</a>
+          <a href="https://github.com/huoshicang/vv/releases" target="_blank" rel="noopener noreferrer">发布页</a>
+          <a href="https://github.com/huoshicang/vv/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+        </div>
+        <div>
+          <h2>更多</h2>
+          <a href="#faq">常见问题</a>
+          <a href="#top">回到顶部</a>
+        </div>
+      </nav>
+    </div>
+    <div class="wrap footer-bottom">
+      <span>© <span id="year">2026</span> VV</span>
+      <span class="footer-note">VV 不托管任何内容，只整理你自己提供的链接。</span>
+      <a class="footer-top" href="#top">回到顶部 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg></a>
+    </div>
+  </footer>
+  <span class="sr-only" id="copy-status" role="status" aria-live="polite"></span>
+</body>
+</html>

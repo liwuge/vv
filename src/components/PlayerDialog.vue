@@ -1,0 +1,411 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  CircleAlert,
+  Download,
+  Film,
+  Folder,
+  LoaderCircle,
+  Play,
+  RefreshCw,
+  X,
+} from '@lucide/vue'
+import Hls from 'hls.js'
+import type { MediaItem } from '@/lib/types'
+import { SOURCE_META, isDirectVideoUrl, isHlsUrl, parseMagnet } from '@/lib/sources'
+import { getBackend } from '@/lib/backend'
+import { useUiStore } from '@/stores/ui'
+import { useDownloadsStore } from '@/stores/downloads'
+import { useToastStore } from '@/stores/toast'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
+import SourceIcon from '@/components/ui/SourceIcon.vue'
+
+type PlaybackKind = '' | 'hls' | 'http' | 'local'
+
+const ui = useUiStore()
+const downloads = useDownloadsStore()
+const toast = useToastStore()
+const backend = getBackend()
+
+const item = computed(() => ui.playerItem)
+const videoEl = ref<HTMLVideoElement | null>(null)
+
+const loading = ref(false)
+const error = ref('')
+const emptyReason = ref('')
+const localUnsupported = ref(false)
+const playbackKind = ref<PlaybackKind>('')
+const resolvedUrl = ref('')
+const originalUrl = ref('')
+
+let hls: Hls | null = null
+let setupToken = 0
+
+const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
+
+const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
+const errorSuggestion = computed(() => {
+  if (localUnsupported.value) {
+    return '本地路径只能由桌面端读取；浏览器预览仍可播放该项目的在线地址（如果有）。'
+  }
+  return '可以重试，或在浏览器中打开原始地址。若来源需要登录、地址已失效或服务器限制跨域访问，播放器将无法读取。'
+})
+
+function isLocalSource(url: string): boolean {
+  return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(url)
+}
+
+function teardown(): void {
+  if (hls) {
+    hls.destroy()
+    hls = null
+  }
+  const video = videoEl.value
+  if (video) {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+  }
+}
+
+function resetState(): void {
+  loading.value = false
+  error.value = ''
+  emptyReason.value = ''
+  localUnsupported.value = false
+  playbackKind.value = ''
+  resolvedUrl.value = ''
+  originalUrl.value = ''
+}
+
+async function toPlayableSrc(raw: string, kind: PlaybackKind): Promise<string> {
+  if (kind === 'local' && isTauri.value) {
+    const { convertFileSrc } = await import('@tauri-apps/api/core')
+    const localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+    return convertFileSrc(localPath)
+  }
+  return raw
+}
+
+async function setupSource(): Promise<void> {
+  const token = ++setupToken
+  teardown()
+  resetState()
+
+  const current = item.value
+  if (!ui.playerOpen || !current) return
+
+  // 桌面端优先播放已经下载的本地文件；浏览器端则优先使用在线播放地址。
+  let raw = ''
+  if (isTauri.value && current.localPath) raw = current.localPath
+  else raw = ui.playableUrlFor(current) || ''
+  if (!raw) {
+    emptyReason.value =
+      parseMagnet(current.sourceUrl) || (current.downloadUrl && /^magnet:/i.test(current.downloadUrl))
+        ? '磁力条目需要先保存并取得本地媒体文件，当前没有可直接播放的视频流。'
+        : '这个项目还没有解析到可播放的媒体地址。它可能只是来源页，或来源没有公开视频直链。'
+    return
+  }
+
+  originalUrl.value = raw
+  const hlsKind = isHlsUrl(raw)
+  const local = isLocalSource(raw)
+  playbackKind.value = local ? 'local' : hlsKind ? 'hls' : 'http'
+
+  if (local && !isTauri.value) {
+    localUnsupported.value = true
+    error.value = '这是保存在本机的文件，浏览器预览无法直接读取。'
+    return
+  }
+
+  await nextTick()
+  if (token !== setupToken) return
+  const video = videoEl.value
+  if (!video) {
+    error.value = '播放器尚未准备好，请重新打开后再试。'
+    return
+  }
+
+  loading.value = true
+  try {
+    if (hlsKind) {
+      const mod = await import('hls.js')
+      if (token !== setupToken) return
+      const Hls = mod.default
+      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
+      if (!nativeHls && Hls.isSupported()) {
+        const instance = new Hls({ enableWorker: true, capLevelToPlayerSize: true })
+        hls = instance
+        resolvedUrl.value = raw
+        instance.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || token !== setupToken) return
+          loading.value = false
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            error.value = '网络错误：无法加载 HLS 视频流。地址可能已失效或不允许跨域访问。'
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            error.value = 'HLS 视频解码失败。可以重试，或改用外部播放器打开。'
+          } else {
+            error.value = 'HLS 播放器无法继续读取该视频流。'
+          }
+          hls?.destroy()
+          hls = null
+        })
+        instance.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (token === setupToken) loading.value = false
+        })
+        instance.loadSource(raw)
+        instance.attachMedia(video)
+        return
+      }
+      if (nativeHls) {
+        resolvedUrl.value = raw
+        video.src = raw
+        video.load()
+        return
+      }
+      loading.value = false
+      error.value = '当前 WebView 不支持 HLS 播放，请在支持 HLS 的浏览器或桌面端中打开。'
+      return
+    }
+
+    const playable = await toPlayableSrc(raw, playbackKind.value)
+    if (token !== setupToken) return
+    resolvedUrl.value = playable
+    video.src = playable
+    video.load()
+  } catch (cause) {
+    if (token !== setupToken) return
+    loading.value = false
+    error.value = cause instanceof Error ? `播放器初始化失败：${cause.message}` : '播放器初始化失败'
+  }
+}
+
+function onVideoError(): void {
+  if (!item.value || error.value) return
+  loading.value = false
+  const code = videoEl.value?.error?.code
+  if (code === 2) error.value = '网络错误：视频地址无法访问，或服务器拒绝了跨域读取。'
+  else if (code === 3) error.value = '视频解码失败：文件可能损坏，或编码格式不受当前环境支持。'
+  else if (code === 4) error.value = '无法播放：这个地址不是可播放的视频，或该格式不受支持。'
+  else error.value = '视频加载失败，请检查地址是否仍然有效。'
+  if (playbackKind.value === 'hls' && hls) {
+    hls.destroy()
+    hls = null
+  }
+}
+
+function retry(): void {
+  void setupSource()
+}
+
+async function openOriginalInBrowser(): Promise<void> {
+  const target = originalUrl.value
+  if (!/^https?:\/\//i.test(target)) {
+    toast.error('这个播放地址无法在浏览器中打开')
+    return
+  }
+  try {
+    await backend.openExternal(target)
+  } catch (cause) {
+    toast.error(cause, '打开外部地址失败')
+  }
+}
+
+async function revealLocal(): Promise<void> {
+  if (!item.value) return
+  await ui.revealItem(item.value)
+}
+
+function close(): void {
+  ui.closePlayer()
+}
+
+const subtitle = computed(() => {
+  const current = item.value
+  if (!current) return ''
+  const parts = [SOURCE_META[current.source].label]
+  if (current.author) parts.push(current.author)
+  if (current.year) parts.push(String(current.year))
+  return parts.join(' · ')
+})
+
+const kindLabel = computed(() => {
+  if (playbackKind.value === 'hls') return 'HLS 流'
+  if (playbackKind.value === 'local') return '本地文件'
+  if (playbackKind.value === 'http') return '视频直链'
+  return ''
+})
+
+const displayedSource = computed(() => resolvedUrl.value || originalUrl.value || item.value?.sourceUrl || '')
+
+const canSaveMagnet = computed(() => {
+  const current = item.value
+  if (!current) return false
+  return Boolean(parseMagnet(current.sourceUrl) || (current.downloadUrl && parseMagnet(current.downloadUrl)))
+})
+
+const mimeHint = computed(() => {
+  const raw = originalUrl.value.split('?')[0].toLowerCase()
+  if (playbackKind.value === 'hls') return 'HLS'
+  if (raw.endsWith('.webm')) return 'WebM'
+  if (raw.endsWith('.mp4') || raw.endsWith('.m4v')) return 'MP4'
+  if (isDirectVideoUrl(raw)) return '直链'
+  return ''
+})
+
+watch(
+  () => [ui.playerOpen, item.value?.id, item.value?.playbackUrl, item.value?.localPath, item.value?.downloadUrl, item.value?.sourceUrl] as const,
+  async ([open]) => {
+    if (open) {
+      await nextTick()
+      await setupSource()
+    } else {
+      setupToken += 1
+      teardown()
+      resetState()
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  setupToken += 1
+  teardown()
+})
+</script>
+
+<template>
+  <BaseDialog
+    :open="ui.playerOpen && Boolean(item)"
+    :title="item?.title || '播放器'"
+    :description="item ? `正在播放：${item.title}` : '内置视频播放器'"
+    size="video"
+    :hide-header="true"
+    :padded="false"
+    @update:open="(value) => !value && close()"
+  >
+    <div v-if="item" class="flex flex-col bg-[#0b0b0d] text-zinc-100">
+      <div class="flex items-center gap-2.5 border-b border-white/10 px-4 py-2.5">
+        <div class="flex size-8 shrink-0 items-center justify-center rounded-[5px] bg-white/8 text-zinc-200">
+          <SourceIcon :source="item.source" class="size-4" />
+        </div>
+        <div class="min-w-0 flex-1">
+          <h2 class="truncate text-[13px] font-semibold leading-5 text-zinc-100">{{ item.title }}</h2>
+          <p class="truncate text-[11px] leading-4 text-zinc-400">{{ subtitle }}</p>
+        </div>
+        <button
+          type="button"
+          class="flex size-8 shrink-0 items-center justify-center rounded-[5px] text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          aria-label="关闭播放器"
+          @click="close()"
+        >
+          <X class="size-4" />
+        </button>
+      </div>
+
+      <div class="relative flex h-[min(64vh,680px)] min-h-[200px] w-full items-center justify-center overflow-hidden bg-black">
+        <video
+          v-if="!error && !emptyReason"
+          ref="videoEl"
+          class="size-full object-contain outline-none"
+          controls
+          playsinline
+          preload="metadata"
+          :poster="item.coverUrl && !item.coverUrl.startsWith('/') ? item.coverUrl : undefined"
+          :aria-label="`${item.title} 视频播放器`"
+          @loadedmetadata="loading = false"
+          @canplay="loading = false"
+          @playing="loading = false"
+          @waiting="loading = true"
+          @error="onVideoError"
+        ></video>
+
+        <div v-if="emptyReason" class="flex max-w-[420px] flex-col items-center px-6 py-10 text-center">
+          <div class="mb-3 flex size-12 items-center justify-center rounded-full bg-white/8 text-zinc-300">
+            <Film class="size-5" />
+          </div>
+          <p class="text-[13px] font-medium text-zinc-100">暂无可播放的视频</p>
+          <p class="mt-1.5 text-[12px] leading-[19px] text-zinc-400">{{ emptyReason }}</p>
+        </div>
+
+        <div v-if="error" class="absolute inset-0 flex max-w-none items-center justify-center bg-black/80 px-6 py-8">
+          <div class="flex max-w-[460px] flex-col items-center text-center">
+            <div class="mb-3 flex size-12 items-center justify-center rounded-full bg-red-500/15 text-red-300">
+              <CircleAlert class="size-5" />
+            </div>
+            <p class="text-[13px] font-medium text-zinc-100">无法播放这个视频</p>
+            <p class="mt-1.5 text-[12px] leading-[19px] text-zinc-300">{{ error }}</p>
+            <p class="mt-1 text-[11.5px] leading-[18px] text-zinc-500">{{ errorSuggestion }}</p>
+            <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                v-if="!localUnsupported"
+                type="button"
+                class="inline-flex h-8 items-center gap-1.5 rounded-[5px] bg-white px-3 text-[12px] font-medium text-zinc-900 transition-colors hover:bg-zinc-200"
+                @click="retry()"
+              >
+                <RefreshCw class="size-3.5" />
+                重试
+              </button>
+              <button
+                v-if="/^https?:\/\//i.test(originalUrl)"
+                type="button"
+                class="inline-flex h-8 items-center gap-1.5 rounded-[5px] border border-white/20 px-3 text-[12px] font-medium text-zinc-100 transition-colors hover:bg-white/10"
+                @click="openOriginalInBrowser()"
+              >
+                在浏览器中打开
+              </button>
+              <button
+                v-if="item.localPath"
+                type="button"
+                class="inline-flex h-8 items-center gap-1.5 rounded-[5px] border border-white/20 px-3 text-[12px] font-medium text-zinc-100 transition-colors hover:bg-white/10"
+                @click="revealLocal()"
+              >
+                <Folder class="size-3.5" />
+                显示本地文件
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="loading && !error && !emptyReason" class="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <span class="inline-flex items-center gap-2 rounded-full bg-black/65 px-3.5 py-1.5 text-[12px] text-zinc-100 backdrop-blur-sm">
+            <LoaderCircle class="size-3.5 animate-spin" />
+            正在准备视频…
+          </span>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 px-4 py-3">
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+          <span v-if="kindLabel" class="shrink-0 rounded-[4px] bg-white/10 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-200">
+            {{ mimeHint ? `${kindLabel} · ${mimeHint}` : kindLabel }}
+          </span>
+          <span v-if="displayedSource" class="min-w-0 truncate font-mono text-[11px] text-zinc-500" :title="displayedSource">{{ displayedSource }}</span>
+          <span v-else class="truncate text-[11px] text-zinc-500">{{ item.sourceUrl || '未保存来源地址' }}</span>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            v-if="canSaveMagnet && !activeJob && !item.localPath"
+            type="button"
+            class="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-white/15 px-2.5 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/10"
+            @click="ui.downloadItem(item)"
+          >
+            <Download class="size-3" />
+            保存磁力
+          </button>
+          <span v-else-if="activeJob" class="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
+            <LoaderCircle class="size-3 animate-spin" />
+            下载中
+          </span>
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-white/15 px-2.5 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/10"
+            @click="close()"
+          >
+            关闭播放器
+          </button>
+        </div>
+      </div>
+    </div>
+  </BaseDialog>
+</template>
