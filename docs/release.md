@@ -1,6 +1,6 @@
 # VV 发布与在线更新指南
 
-本文对应仓库当前的 [`.github/workflows/package.yml`](../.github/workflows/package.yml) 和 Tauri updater 配置，说明桌面版如何从版本提交变成可被已安装客户端发现的正式更新。当前正式版是 [`v0.1.1`](https://github.com/liwuge/vv/releases/tag/v0.1.1)。
+本文对应仓库当前的 [`.github/workflows/package.yml`](../.github/workflows/package.yml) 和 Tauri updater 配置，说明桌面版如何从版本提交变成可被已安装客户端发现的正式更新。当前正式版是 [`v0.1.2`](https://github.com/liwuge/vv/releases/tag/v0.1.2)。
 
 ## 触发方式与产物
 
@@ -21,16 +21,16 @@
 
 ## 一次正式发版需要哪些资产
 
-以 `v0.1.1` 为例，草稿 Release 中应包含以下文件（`latest.json` 与 `.sig` 是更新元数据，不是可安装包）：
+以 `v0.1.2` 为例，草稿 Release 中应包含以下文件（`latest.json` 与 `.sig` 是更新元数据，不是可安装包）：
 
 | 资产 | 用途 |
 | --- | --- |
-| `vv_0.1.1_aarch64.dmg` | macOS Apple Silicon 手动安装 |
-| `vv_0.1.1_aarch64.app.tar.gz` + `.sig` | macOS Apple Silicon 在线更新包及签名 |
-| `vv_0.1.1_x64.dmg` | macOS Intel 手动安装 |
-| `vv_0.1.1_x64.app.tar.gz` + `.sig` | macOS Intel 在线更新包及签名 |
-| `vv_0.1.1_x64-setup.exe` + `.sig` | Windows x64 NSIS 安装包，同时是在线更新包 |
-| `vv_0.1.1_x64_en-US.msi` + `.sig` | Windows x64 MSI 安装包 |
+| `vv_0.1.2_aarch64.dmg` | macOS Apple Silicon 手动安装 |
+| `vv_0.1.2_aarch64.app.tar.gz` + `.sig` | macOS Apple Silicon 在线更新包及签名 |
+| `vv_0.1.2_x64.dmg` | macOS Intel 手动安装 |
+| `vv_0.1.2_x64.app.tar.gz` + `.sig` | macOS Intel 在线更新包及签名 |
+| `vv_0.1.2_x64-setup.exe` + `.sig` | Windows x64 NSIS 安装包，同时是在线更新包 |
+| `vv_0.1.2_x64_en-US.msi` + `.sig` | Windows x64 MSI 安装包 |
 | `latest.json` | 客户端检查更新所用的版本、平台下载地址和签名清单 |
 
 实际文件名以 `tauri.conf.json` 的版本号和 Tauri 打包器输出为准；Windows 的 NSIS 与 MSI 会分别生成更新签名。`latest.json` 中的平台键包括 `darwin-aarch64`、`darwin-x86_64`、`windows-x86_64` 及其别名。
