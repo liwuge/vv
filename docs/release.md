@@ -1,6 +1,6 @@
 # VV 发布与在线更新指南
 
-本文对应仓库当前的 [`.github/workflows/package.yml`](../.github/workflows/package.yml) 和 Tauri updater 配置，说明桌面版如何从版本提交变成可被已安装客户端发现的正式更新。当前正式版是 [`v0.1.2`](https://github.com/liwuge/vv/releases/tag/v0.1.2)。
+本文对应仓库当前的 [`.github/workflows/package.yml`](../.github/workflows/package.yml) 和 Tauri updater 配置，说明桌面版如何从版本提交变成可被已安装客户端发现的正式更新。当前正式版是 [`v0.1.3`](https://github.com/liwuge/vv/releases/tag/v0.1.3)。
 
 ## 触发方式与产物
 
@@ -21,16 +21,16 @@
 
 ## 一次正式发版需要哪些资产
 
-以 `v0.1.2` 为例，草稿 Release 中应包含以下文件（`latest.json` 与 `.sig` 是更新元数据，不是可安装包）：
+以 `v0.1.3` 为例，草稿 Release 中应包含以下文件（`latest.json` 与 `.sig` 是更新元数据，不是可安装包）：
 
 | 资产 | 用途 |
 | --- | --- |
-| `vv_0.1.2_aarch64.dmg` | macOS Apple Silicon 手动安装 |
-| `vv_0.1.2_aarch64.app.tar.gz` + `.sig` | macOS Apple Silicon 在线更新包及签名 |
-| `vv_0.1.2_x64.dmg` | macOS Intel 手动安装 |
-| `vv_0.1.2_x64.app.tar.gz` + `.sig` | macOS Intel 在线更新包及签名 |
-| `vv_0.1.2_x64-setup.exe` + `.sig` | Windows x64 NSIS 安装包，同时是在线更新包 |
-| `vv_0.1.2_x64_en-US.msi` + `.sig` | Windows x64 MSI 安装包 |
+| `vv_0.1.3_aarch64.dmg` | macOS Apple Silicon 手动安装 |
+| `vv_0.1.3_aarch64.app.tar.gz` + `.sig` | macOS Apple Silicon 在线更新包及签名 |
+| `vv_0.1.3_x64.dmg` | macOS Intel 手动安装 |
+| `vv_0.1.3_x64.app.tar.gz` + `.sig` | macOS Intel 在线更新包及签名 |
+| `vv_0.1.3_x64-setup.exe` + `.sig` | Windows x64 NSIS 安装包，同时是在线更新包 |
+| `vv_0.1.3_x64_en-US.msi` + `.sig` | Windows x64 MSI 安装包 |
 | `latest.json` | 客户端检查更新所用的版本、平台下载地址和签名清单 |
 
 实际文件名以 `tauri.conf.json` 的版本号和 Tauri 打包器输出为准；Windows 的 NSIS 与 MSI 会分别生成更新签名。`latest.json` 中的平台键包括 `darwin-aarch64`、`darwin-x86_64`、`windows-x86_64` 及其别名。
@@ -39,14 +39,14 @@
 
 ### 1. 同步版本号
 
-发版前确保以下位置的版本一致，例如都改为 `0.1.2`：
+发版前确保以下位置的版本一致，例如都改为 `0.1.3`：
 
 - `package.json`
 - `src-tauri/Cargo.toml`
 - `src-tauri/tauri.conf.json`
 - `src-tauri/Cargo.lock`（运行一次 Cargo 检查或构建后确认没有残留旧版本）
 
-安装包和 `latest.json` 的版本取自 `src-tauri/tauri.conf.json`，标签名使用 `v` 前缀，例如版本 `0.1.2` 对应标签 `v0.1.2`。
+安装包和 `latest.json` 的版本取自 `src-tauri/tauri.conf.json`，标签名使用 `v` 前缀，例如版本 `0.1.3` 对应标签 `v0.1.3`。
 
 本地至少运行：
 
@@ -78,17 +78,17 @@ corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key
 2. 创建并推送标签（示例）：
 
    ```bash
-   git tag -a v0.1.2 -m "VV v0.1.2"
+   git tag -a v0.1.3 -m "VV v0.1.3"
    git push origin main
-   git push origin v0.1.2
+   git push origin v0.1.3
    ```
 
-3. 打开仓库 **Actions → Package desktop apps**，等待三个平台任务全部成功。标签任务会自动创建或更新草稿 Release `VV v0.1.2`。
+3. 打开仓库 **Actions → Package desktop apps**，等待三个平台任务全部成功。标签任务会自动创建或更新草稿 Release `VV v0.1.3`。
 4. 在 GitHub **Releases** 页面检查草稿：资产是否齐全、`.sig` 是否非空、`latest.json` 的 `version` 是否等于去掉 `v` 的标签版本、三个平台的 URL 和签名是否都存在。
 5. 三个平台全部成功且检查无误后，正式发布草稿。可以在 Releases 页面点击发布，也可以使用 GitHub CLI：
 
    ```bash
-   gh release edit v0.1.2 --repo liwuge/vv --draft=false --latest
+   gh release edit v0.1.3 --repo liwuge/vv --draft=false --latest
    ```
 
 6. 发布后验证公开更新入口：
@@ -102,7 +102,7 @@ corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key
 也可以在发布前通过 API 读取草稿的 `latest.json`（草稿资产需要认证）：
 
 ```bash
-gh release download v0.1.2 --repo liwuge/vv --pattern latest.json --dir /tmp/vv-release-check --clobber
+gh release download v0.1.3 --repo liwuge/vv --pattern latest.json --dir /tmp/vv-release-check --clobber
 ```
 
 ## 发布后检查清单
