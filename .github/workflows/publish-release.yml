@@ -7,6 +7,12 @@ on:
   workflow_run:
     workflows: ["Package desktop apps"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example v0.1.4)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,21 +20,22 @@ permissions:
 jobs:
   publish:
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     steps:
       - name: Verify assets and publish draft release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ github.event.workflow_run.head_branch }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
           release_id="$(gh api "repos/$REPO/releases?per_page=100" --paginate \
-            --jq --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft) | .id' | head -n 1)"
+            | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft) | .id' | head -n 1)"
           if [ -z "$release_id" ]; then
             echo "No draft release found for $TAG"
             exit 1
