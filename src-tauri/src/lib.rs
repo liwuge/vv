@@ -270,8 +270,29 @@ async fn resolve_url(app: AppHandle, input: String) -> Result<ResolveResult, Str
 
 #[tauri::command]
 async fn x_status(app: AppHandle) -> Result<x::XStatus, String> {
-    let settings = read_settings(&app).await?;
-    x::status(&app, &settings).await
+    let mut settings = read_settings(&app).await?;
+    let status = x::status(&app, &settings).await?;
+    let mut changed = false;
+    if settings.x_ytdlp_path.trim().is_empty()
+        && status.ytdlp_available
+        && !status.ytdlp_path.is_empty()
+    {
+        settings.x_ytdlp_path = status.ytdlp_path.clone();
+        changed = true;
+    }
+    if settings.x_ffmpeg_path.trim().is_empty()
+        && status.ffmpeg_available
+        && !status.ffmpeg_path.is_empty()
+    {
+        settings.x_ffmpeg_path = status.ffmpeg_path.clone();
+        changed = true;
+    }
+    if changed {
+        // Persist the path discovered on this machine so the settings field can
+        // show it (and stay read-only) instead of saying "not found" on reopen.
+        write_settings(&app, &settings).await?;
+    }
+    Ok(status)
 }
 
 #[tauri::command]

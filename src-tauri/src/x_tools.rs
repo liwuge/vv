@@ -17,9 +17,13 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const CHECKSUM_TIMEOUT: Duration = Duration::from_secs(45);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
-const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
-const FFMPEG_RELEASE: &str =
-    "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/";
+// GitHub's release HTML/download host can resolve to an edge address that is
+// unreachable on some networks. The API below returns per-asset API URLs that
+// redirect to the working release-asset CDN (objects.githubusercontent.com),
+// so use those for both metadata and the binary instead of github.com/download.
+const YTDLP_RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+const FFMPEG_RELEASE_API: &str =
+    "https://api.github.com/repos/eugeneware/ffmpeg-static/releases/tags/b6.1.1";
 const FFMPEG_DARWIN_ARM64_SHA256: &str =
     "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584";
 
@@ -207,25 +211,108 @@ struct DownloadSpec {
     sha256: String,
 }
 
-async fn fetch_sha256sums(client: &reqwest::Client) -> Result<String, String> {
-    let url = format!("{YTDLP_RELEASE}SHA2-256SUMS");
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReleaseAsset {
+    name: String,
+    url: String,
+    digest: Option<String>,
+}
+
+fn parse_release_assets(text: &str) -> Result<Vec<ReleaseAsset>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("返回内容不是有效的 JSON：{error}"))?;
+    if let Some(message) = value.get("message").and_then(serde_json::Value::as_str) {
+        return Err(format!("GitHub API：{message}"));
+    }
+    let items = value
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "GitHub API 返回中没有 assets 列表".to_string())?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            Some(ReleaseAsset {
+                name: item.get("name")?.as_str()?.to_string(),
+                url: item.get("url")?.as_str()?.to_string(),
+                digest: item
+                    .get("digest")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect())
+}
+
+fn find_release_asset<'a>(assets: &'a [ReleaseAsset], name: &str) -> Option<&'a ReleaseAsset> {
+    assets.iter().find(|asset| asset.name == name)
+}
+
+fn digest_hex(asset: &ReleaseAsset) -> Option<String> {
+    let value = asset.digest.as_deref()?.trim();
+    let hex = value.strip_prefix("sha256:").unwrap_or(value);
+    is_sha256_hex(hex).then(|| hex.to_ascii_lowercase())
+}
+
+async fn fetch_release_assets(
+    client: &reqwest::Client,
+    api_url: &str,
+    label: &str,
+) -> Result<Vec<ReleaseAsset>, String> {
     let response = client
-        .get(&url)
+        .get(api_url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
         .await
         .map_err(|error| {
-            format!("获取 yt-dlp 校验文件失败：{error}。请检查网络，或检查设置 → 网络与代理 中 X 的代理规则。")
+            format!("获取 {label} 发布信息失败：{error}。请检查网络，或检查设置 → 网络与代理 中 X 的代理规则。")
+        })?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("读取 {label} 发布信息失败：{error}"))?;
+    let assets = parse_release_assets(&text)
+        .map_err(|error| format!("解析 {label} 发布信息失败：{error}"))?;
+    if !status.is_success() {
+        let detail = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(format!("获取 {label} 发布信息失败：{detail}。"));
+    }
+    Ok(assets)
+}
+
+async fn fetch_checksum_text(
+    client: &reqwest::Client,
+    asset: &ReleaseAsset,
+    label: &str,
+) -> Result<String, String> {
+    let response = client
+        .get(&asset.url)
+        .header(reqwest::header::ACCEPT, "application/octet-stream")
+        .send()
+        .await
+        .map_err(|error| {
+            format!(
+                "获取 {label} 失败：{error}。请检查网络，或检查设置 → 网络与代理 中 X 的代理规则。"
+            )
         })?;
     if !response.status().is_success() {
         return Err(format!(
-            "获取 yt-dlp 校验文件失败：服务器返回 HTTP {}。",
+            "获取 {label} 失败：服务器返回 HTTP {}。",
             response.status()
         ));
     }
     response
         .text()
         .await
-        .map_err(|error| format!("读取 yt-dlp 校验文件失败：{error}"))
+        .map_err(|error| format!("读取 {label} 失败：{error}"))
 }
 
 async fn resolve_download_spec(
@@ -236,12 +323,26 @@ async fn resolve_download_spec(
         XTool::YtDlp => {
             let asset = ytdlp_asset_for(std::env::consts::OS, std::env::consts::ARCH)
                 .ok_or_else(|| unsupported_platform(tool))?;
-            let sums = fetch_sha256sums(checksum_client).await?;
+            let assets =
+                fetch_release_assets(checksum_client, YTDLP_RELEASE_API, "yt-dlp 最新版本").await?;
+            let release_asset = find_release_asset(&assets, asset)
+                .ok_or_else(|| format!("yt-dlp 最新版本中没有适用于当前系统的 {asset}。"))?;
+            let sums_asset = find_release_asset(&assets, "SHA2-256SUMS").ok_or_else(|| {
+                "yt-dlp 最新版本缺少 SHA2-256SUMS 校验文件，无法安全下载。".to_string()
+            })?;
+            let sums = fetch_checksum_text(checksum_client, sums_asset, "yt-dlp 校验文件").await?;
             let sha256 = parse_sha256sums(&sums, asset).ok_or_else(|| {
                 format!("官方 SHA2-256SUMS 中没有 {asset} 的校验值，无法安全下载。")
             })?;
+            if let Some(api_digest) = digest_hex(release_asset) {
+                if !api_digest.eq_ignore_ascii_case(&sha256) {
+                    return Err(format!(
+                        "yt-dlp 的 GitHub API 校验值与 SHA2-256SUMS 不一致，已中止下载。请稍后重试。"
+                    ));
+                }
+            }
             Ok(DownloadSpec {
-                url: format!("{YTDLP_RELEASE}{asset}"),
+                url: release_asset.url.clone(),
                 sha256,
             })
         }
@@ -253,8 +354,20 @@ async fn resolve_download_spec(
                     "当前平台暂不支持一键下载 ffmpeg（缺少可验证的 SHA-256 校验值）。请手动安装 ffmpeg 并在上方填写路径。"
                 )
             })?;
+            let assets =
+                fetch_release_assets(checksum_client, FFMPEG_RELEASE_API, "ffmpeg-static b6.1.1")
+                    .await?;
+            let release_asset = find_release_asset(&assets, asset)
+                .ok_or_else(|| format!("ffmpeg-static b6.1.1 中没有适用于当前系统的 {asset}。"))?;
+            if let Some(api_digest) = digest_hex(release_asset) {
+                if !api_digest.eq_ignore_ascii_case(sha256) {
+                    return Err(format!(
+                        "ffmpeg 的 GitHub API 校验值与内置校验值不一致，已中止下载。请稍后重试。"
+                    ));
+                }
+            }
             Ok(DownloadSpec {
-                url: format!("{FFMPEG_RELEASE}{asset}"),
+                url: release_asset.url.clone(),
                 sha256: sha256.to_string(),
             })
         }
@@ -316,6 +429,9 @@ async fn download_to_temp(
     file.flush()
         .await
         .map_err(|error| format!("写入临时下载文件失败：{error}"))?;
+    // Close the write handle before the caller verifies and runs the file;
+    // macOS can reject loading its code signature while it is open for writing.
+    drop(file);
     emit_progress(app, tool, "downloading", Some(downloaded), total, None);
     let digest = hex_encode(&hasher.finalize()[..]);
     Ok((downloaded, digest))
@@ -452,6 +568,31 @@ mod tests {
     }
 
     #[test]
+    fn parses_release_asset_urls_and_digests() {
+        let digest = "1".repeat(64);
+        let text = format!(
+            r#"{{"assets":[{{"name":"yt-dlp_macos","url":"https://api.github.com/asset/1","digest":"sha256:{digest}"}},{{"name":"SHA2-256SUMS","url":"https://api.github.com/asset/2","digest":null}}]}}"#
+        );
+        let assets = parse_release_assets(&text).unwrap();
+        let binary = find_release_asset(&assets, "yt-dlp_macos").unwrap();
+        assert_eq!(binary.url, "https://api.github.com/asset/1");
+        assert_eq!(digest_hex(binary), Some(digest));
+        assert_eq!(
+            find_release_asset(&assets, "SHA2-256SUMS").unwrap().url,
+            "https://api.github.com/asset/2"
+        );
+        assert_eq!(
+            digest_hex(find_release_asset(&assets, "SHA2-256SUMS").unwrap()),
+            None
+        );
+        assert!(
+            parse_release_assets(r#"{"message":"API rate limit exceeded"}"#)
+                .unwrap_err()
+                .contains("GitHub API：API rate limit exceeded")
+        );
+    }
+
+    #[test]
     fn parses_sha256sums_for_requested_asset() {
         let digest_a = "a".repeat(64);
         let digest_b = "b".repeat(64);
@@ -550,5 +691,50 @@ mod tests {
         assert_eq!(value["downloaded"], 10);
         assert_eq!(value["total"], 100);
         assert!(value["message"].is_null());
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads real tool assets over the network"]
+    async fn live_download_diagnostics() {
+        let settings = crate::models::AppSettings::default();
+        let checksum_client = build_client(&settings, "x", Some(CHECKSUM_TIMEOUT)).unwrap();
+        for tool in [XTool::YtDlp, XTool::Ffmpeg] {
+            let spec = resolve_download_spec(&checksum_client, tool).await.unwrap();
+            let client = build_client(&settings, "x", Some(DOWNLOAD_TIMEOUT)).unwrap();
+            let mut response = client
+                .get(&spec.url)
+                .header(reqwest::header::ACCEPT, "application/octet-stream")
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            let probe = std::path::PathBuf::from(format!("/tmp/vv-{}-reqwest-download", tool.id()));
+            let mut file = tokio::fs::File::create(&probe).await.unwrap();
+            let mut hasher = Sha256::new();
+            let mut downloaded = 0u64;
+            while let Some(chunk) = response.chunk().await.unwrap() {
+                file.write_all(&chunk).await.unwrap();
+                hasher.update(&chunk[..]);
+                downloaded += chunk.len() as u64;
+            }
+            file.flush().await.unwrap();
+            // Close the file before execution: macOS may reject loading the
+            // code signature while another descriptor has it open for writing.
+            drop(file);
+            let digest = hex_encode(&hasher.finalize()[..]);
+            assert!(
+                digest.eq_ignore_ascii_case(&spec.sha256),
+                "{} checksum mismatch",
+                tool.id()
+            );
+            assert!(downloaded > 0);
+            make_executable(&probe).await.unwrap();
+            let version = probe_version(tool, &probe).await;
+            assert!(
+                version.is_some(),
+                "{} did not run after download",
+                tool.id()
+            );
+        }
     }
 }

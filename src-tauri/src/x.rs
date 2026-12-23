@@ -15,7 +15,10 @@ use crate::storage::data_dir;
 
 pub const COOKIE_JAR_FILE: &str = "x_cookies.txt";
 const YTDLP_PARSE_TIMEOUT: Duration = Duration::from_secs(90);
-const YTDLP_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
+// The standalone yt-dlp build is a Python-packed binary; a cold `--version`
+// takes several seconds (6-7s observed inside the app bundle, sometimes more),
+// so the old 8s deadline could make a correctly installed binary look broken.
+const YTDLP_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 pub const PROGRESS_PREFIX: &str = "VVPROGRESS ";
 
 /// Summary shown in the settings dialog.

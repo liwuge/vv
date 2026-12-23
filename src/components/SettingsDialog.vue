@@ -34,7 +34,7 @@ import {
 import { parseAutoLockMinutesDraft } from '@/lib/auth'
 import { DEMO_MODE } from '@/lib/demo'
 import { getBackend } from '@/lib/backend'
-import { formatBytes } from '@/lib/utils'
+import { errorMessage, formatBytes } from '@/lib/utils'
 import { useTheme } from '@/composables/useTheme'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
@@ -141,6 +141,7 @@ const changingPassword = ref(false)
 const xStatus = ref<XStatus | null>(null)
 const xStatusLoading = ref(false)
 const xStatusError = ref('')
+const xCookieNotice = ref('')
 const cookieDraft = ref('')
 const savingXCookies = ref(false)
 const clearingXCookies = ref(false)
@@ -150,6 +151,9 @@ let unsubscribeXToolProgress: (() => void) | null = null
 let xToolListenerDisposed = false
 // 浏览器预览 / 在线示例没有 Tauri 后端，X Cookie 与 yt-dlp 状态不可用。
 const xSupported = computed(() => ui.backendKind === 'tauri' && !DEMO_MODE)
+// 本机已检测到的工具路径由应用自动写入设置；锁定输入框，避免误改成一个无效路径。
+const xYtdlpPathLocked = computed(() => xStatus.value?.ytdlpAvailable === true)
+const xFfmpegPathLocked = computed(() => xStatus.value?.ffmpegAvailable === true)
 
 const xToolStageLabel = computed(() => {
   const tool = installingXTool.value
@@ -217,6 +221,7 @@ function fillDraft(): void {
   changingPassword.value = false
   cookieDraft.value = ''
   xStatusError.value = ''
+  xCookieNotice.value = ''
 }
 
 watch(
@@ -238,8 +243,9 @@ function restoreDefaults(): void {
   draft.autoResolveOnImport = DEFAULT_SETTINGS.autoResolveOnImport
   draft.autoLockMinutes = String(DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = DEFAULT_SETTINGS.autoCheckUpdates
-  draft.xYtdlpPath = DEFAULT_SETTINGS.xYtdlpPath
-  draft.xFfmpegPath = DEFAULT_SETTINGS.xFfmpegPath
+  // 已自动检测到的工具路径属于本机状态，不随“恢复默认值”清空。
+  draft.xYtdlpPath = xStatus.value?.ytdlpAvailable ? xStatus.value.ytdlpPath : DEFAULT_SETTINGS.xYtdlpPath
+  draft.xFfmpegPath = xStatus.value?.ffmpegAvailable ? xStatus.value.ffmpegPath : DEFAULT_SETTINGS.xFfmpegPath
   for (const id of SOURCE_IDS) draft.proxyRules[id] = DEFAULT_SETTINGS.proxyRules?.[id] || ''
   setTheme('system')
   formError.value = ''
@@ -349,14 +355,31 @@ function close(): void {
   ui.closeSettings()
 }
 
+function xFailureMessage(cause: unknown, fallback: string): string {
+  const detail = errorMessage(cause)
+  return detail && detail !== '发生未知错误' ? detail : fallback
+}
+
 async function refreshXStatus(): Promise<void> {
   if (!xSupported.value || xStatusLoading.value) return
   xStatusLoading.value = true
   xStatusError.value = ''
   try {
-    xStatus.value = await backend.getXStatus()
+    const next = await backend.getXStatus()
+    xStatus.value = next
+    // The backend persists auto-detected paths while producing the status.
+    // Mirror them into the settings store so a later save does not wipe them
+    // with this dialog's previously loaded (empty) draft.
+    if (next.ytdlpAvailable && next.ytdlpPath) {
+      draft.xYtdlpPath = next.ytdlpPath
+      settings.settings.xYtdlpPath = next.ytdlpPath
+    }
+    if (next.ffmpegAvailable && next.ffmpegPath) {
+      draft.xFfmpegPath = next.ffmpegPath
+      settings.settings.xFfmpegPath = next.ffmpegPath
+    }
   } catch (cause) {
-    xStatusError.value = cause instanceof Error ? cause.message : '读取 X 状态失败'
+    xStatusError.value = xFailureMessage(cause, '读取 X 状态失败')
   } finally {
     xStatusLoading.value = false
   }
@@ -371,12 +394,18 @@ async function saveXCookies(): Promise<void> {
   }
   savingXCookies.value = true
   xStatusError.value = ''
+  xCookieNotice.value = ''
   try {
-    xStatus.value = await backend.saveXCookies(input)
+    const next = await backend.saveXCookies(input)
+    xStatus.value = next
     cookieDraft.value = ''
+    const keyHint = next.hasAuthToken && next.hasCt0
+      ? '，含 auth_token 与 ct0'
+      : '，但缺少 auth_token 或 ct0，可能无法访问受限内容'
+    xCookieNotice.value = `X Cookie 已保存到本机（${next.cookieCount} 条${keyHint}）。`
     toast.success('X Cookie 已保存到本机')
   } catch (cause) {
-    xStatusError.value = cause instanceof Error ? cause.message : '保存 X Cookie 失败'
+    xStatusError.value = xFailureMessage(cause, '保存 X Cookie 失败')
   } finally {
     savingXCookies.value = false
   }
@@ -386,11 +415,13 @@ async function clearXCookies(): Promise<void> {
   if (savingXCookies.value || clearingXCookies.value) return
   clearingXCookies.value = true
   xStatusError.value = ''
+  xCookieNotice.value = ''
   try {
     xStatus.value = await backend.clearXCookies()
+    xCookieNotice.value = 'X Cookie 已清除。'
     toast.success('X Cookie 已清除')
   } catch (cause) {
-    xStatusError.value = cause instanceof Error ? cause.message : '清除 X Cookie 失败'
+    xStatusError.value = xFailureMessage(cause, '清除 X Cookie 失败')
   } finally {
     clearingXCookies.value = false
   }
@@ -410,11 +441,11 @@ async function installXTool(tool: XToolId): Promise<void> {
       await settings.update(tool === 'yt-dlp' ? { xYtdlpPath: next.ytdlpPath } : { xFfmpegPath: next.ffmpegPath })
       toast.success(tool === 'yt-dlp' ? 'yt-dlp 已下载并保存路径' : 'ffmpeg 已下载并保存路径')
     } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : String(cause)
+      const detail = xFailureMessage(cause, '保存设置失败')
       xStatusError.value = `工具已下载，但保存设置失败：${detail}`
     }
   } catch (cause) {
-    xStatusError.value = cause instanceof Error ? cause.message : '下载 X 工具失败'
+    xStatusError.value = xFailureMessage(cause, '下载 X 工具失败')
   } finally {
     installingXTool.value = null
     xToolProgress.value = null
@@ -681,34 +712,36 @@ onBeforeUnmount(() => {
               <div class="border-t border-border pt-4">
                 <label for="vv-settings-x-ytdlp" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
                   <Download class="size-3.5 text-muted-foreground" />
-                  yt-dlp 可执行文件路径（可选）
+                  yt-dlp 可执行文件路径
                 </label>
                 <UiInput
                   id="vv-settings-x-ytdlp"
                   v-model="draft.xYtdlpPath"
                   class="font-mono text-[12px]"
                   spellcheck="false"
-                  placeholder="留空自动查找，例如 /opt/homebrew/bin/yt-dlp"
+                  placeholder="未检测到时点击上方按钮安装，或手动填写完整路径"
+                  :disabled="xYtdlpPathLocked"
                 />
                 <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  解析失败或下载 X 视频时会调用 yt-dlp；留空会依次在 PATH 和常见安装位置查找。修改后需点击“保存设置”。更好的画质与音视频合并需要安装 ffmpeg。
+                  {{ xYtdlpPathLocked ? '已自动检测到 yt-dlp，路径已写入设置并锁定。' : '未检测到 yt-dlp。点击上方“下载 yt-dlp”会安装到应用数据目录并写入路径，也可以手动填写；留空会继续在 PATH 和常见位置查找。' }}
                 </p>
               </div>
 
               <div class="border-t border-border pt-4">
                 <label for="vv-settings-x-ffmpeg" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
                   <Download class="size-3.5 text-muted-foreground" />
-                  ffmpeg 可执行文件路径（可选）
+                  ffmpeg 可执行文件路径
                 </label>
                 <UiInput
                   id="vv-settings-x-ffmpeg"
                   v-model="draft.xFfmpegPath"
                   class="font-mono text-[12px]"
                   spellcheck="false"
-                  placeholder="留空自动查找，例如 /opt/homebrew/bin/ffmpeg"
+                  placeholder="未检测到时点击上方按钮安装，或手动填写完整路径"
+                  :disabled="xFfmpegPathLocked"
                 />
                 <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  用于合并最佳画质与音频；留空会依次在 PATH 和常见安装位置查找。修改后需点击“保存设置”。
+                  {{ xFfmpegPathLocked ? '已自动检测到 ffmpeg，路径已写入设置并锁定。' : '未检测到 ffmpeg。点击上方“下载 ffmpeg”会安装到应用数据目录并写入路径，也可以手动填写；用于合并最佳画质与音频。' }}
                 </p>
               </div>
 
@@ -738,6 +771,16 @@ onBeforeUnmount(() => {
                   </UiButton>
                   <span class="text-[11.5px] text-muted-foreground">Cookie 只保存在本机，不会写入资料库或上传。</span>
                 </div>
+                <p
+                  v-if="xCookieNotice"
+                  class="mt-2 flex items-start gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400"
+                  role="status"
+                  aria-live="polite"
+                  data-vv-x-cookie-notice
+                >
+                  <CircleCheck class="mt-0.5 size-3.5 shrink-0" />
+                  <span>{{ xCookieNotice }}</span>
+                </p>
                 <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
                   在已登录 x.com 的浏览器中用 Cookie-Editor 扩展导出 JSON 数组后粘贴，或复制请求头中的 Cookie 整行。至少需要 auth_token 与 ct0 才能访问需要登录的内容；公开帖子无需 Cookie。保存 Cookie 不会改动其他设置。
                 </p>

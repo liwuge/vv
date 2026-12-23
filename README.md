@@ -19,8 +19,8 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 - **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取。
 - **删除条目**：卡片和详情均可删除。确认后只移除资料库记录，**不会删除硬盘上已经下载的文件**；该条目仍在进行的下载会先被取消。
 - **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`，浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。
-- **下载队列**：原生端支持 HTTP(S) 单文件下载和 X 帖子视频下载（通过本机 yt-dlp，可使用已保存的 X Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。X 视频下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → X / Twitter」一键下载到应用数据目录并自动保存路径，也可手动指定可执行文件路径（留空自动查找）。队列状态持久化在 `downloads.json`。
-- **下载 X 工具**：在「设置 → X / Twitter」一键下载 yt-dlp 与 ffmpeg 到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
+- **下载队列**：原生端支持 HTTP(S) 单文件下载和 X 帖子视频下载（通过本机 yt-dlp，可使用已保存的 X Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。X 视频下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → X / Twitter」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。队列状态持久化在 `downloads.json`。
+- **下载 X 工具**：打开「设置 → X / Twitter」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
 - **在线更新**：已安装的原生桌面端可在「设置 → 在线更新」检查、下载并校验新版本，随后自动打开系统安装器；安装完成会自动重启到新版本。下载的安装包与安装器临时副本会自动清理。浏览器预览和 WebStorm 开发模式不会替换正在运行的程序。
 
@@ -33,7 +33,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 | 桌面壳 | Tauri 2 |
 | 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
-| 测试 | Vitest + happy-dom（111 个前端用例）、Rust `cargo test --lib`（64 个后端用例） |
+| 测试 | Vitest + happy-dom（115 个前端用例）、Rust `cargo test --lib`（65 个后端用例） |
 
 ## 用 WebStorm 启动
 
@@ -176,12 +176,12 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 - **外观**：浅色、深色、跟随系统。
 - **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。
-- **X / Twitter**：查看 X Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）；粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`），可随时清除；在设置页一键下载 yt-dlp / ffmpeg（从 GitHub Release 下载到应用数据目录，显示进度，校验 SHA-256 后自动保存可执行文件路径），也可以手动填写两个可执行文件路径（留空自动查找）。Cookie 保存和清除立即生效，不依赖「保存设置」；公开帖子无需 Cookie，敏感或受限内容才需要。
+- **X / Twitter**：查看 X Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`），可随时清除；保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。Cookie 保存和清除立即生效，不依赖「保存设置」；公开帖子无需 Cookie，敏感或受限内容才需要。
 - **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的元数据请求、X 工具下载与 yt-dlp 调用也按 `x` 来源规则选代理。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
 - **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
 
-X 视频下载依赖外部 yt-dlp 和可选的 ffmpeg。可在「设置 → X / Twitter」一键下载（yt-dlp 取 GitHub latest release 及其 `SHA2-256SUMS`；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产和 GitHub Release 摘要），也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，但视频下载与 yt-dlp 兜底不可用。
+X 视频下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → X / Twitter」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，但视频下载与 yt-dlp 兜底不可用。
 
 ## 数据、访问密码与下载文件
 
@@ -219,7 +219,7 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 | 视频扩展名结尾的 HTTP(S) 地址 | 域名判定 | 直接得到播放/下载地址，无需抓取页面；m3u8 仅作在线播放 |
 | `magnet:?xt=urn:btih:…` | `magnet` | 校验 btih、提取可选 `dn` 名称并标准化为磁力记录 |
 
-X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → X / Twitter」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 yt-dlp 调用按 `x` 来源选代理规则。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。
+X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → X / Twitter」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 yt-dlp 调用按 `x` 来源选代理规则。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。
 
 ## 外部解析服务约定
 

@@ -12,6 +12,7 @@ use crate::network::build_client;
 
 const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
 const KNOWN_SOURCES: [&str; 6] = ["x", "telegram", "missav", "magnet", "local", "web"];
+const X_METADATA_USER_AGENT: &str = concat!("vv/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone)]
 pub struct MagnetInfo {
@@ -418,6 +419,10 @@ async fn fetch_json_limited(client: &Client, endpoint: &str) -> Result<serde_jso
     let mut response = client
         .get(endpoint)
         .header("Accept", "application/json")
+        // vxtwitter sits behind Cloudflare and serves an HTML challenge
+        // (HTTP 403) to the shared browser User-Agent. These public metadata
+        // APIs accept the app's own identifier, so override it for X calls.
+        .header("User-Agent", X_METADATA_USER_AGENT)
         .send()
         .await
         .map_err(|error| format!("网络请求失败：{error}"))?;
@@ -792,6 +797,23 @@ fn parse_vx_tweet(
             }
         })
     });
+    let duration_sec = media.and_then(|media| {
+        media.iter().find_map(|entry| {
+            let kind = entry
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if kind == "video" || kind == "gif" {
+                entry
+                    .get("duration_millis")
+                    .and_then(|value| value.as_f64())
+                    .filter(|millis| *millis > 0.0)
+                    .map(|millis| millis / 1000.0)
+            } else {
+                None
+            }
+        })
+    });
     let mut result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
@@ -800,6 +822,7 @@ fn parse_vx_tweet(
         description: (!clean_text(text).is_empty())
             .then(|| truncate_chars(&clean_text(text), 2000)),
         cover_url: cover.map(str::to_string),
+        duration_sec,
         tags: extract_hashtags(text),
         year: year_from_date(
             value
@@ -1864,7 +1887,8 @@ mod tests {
             "media_extended": [{
                 "type": "video",
                 "url": "https://video.twimg.com/vx/trailer.mp4",
-                "thumbnail_url": "https://pbs.twimg.com/vx/thumb.jpg"
+                "thumbnail_url": "https://pbs.twimg.com/vx/thumb.jpg",
+                "duration_millis": 11350
             }]
         });
         let result = parse_vx_tweet(
@@ -1883,6 +1907,7 @@ mod tests {
             result.playback_url.as_deref(),
             Some("https://video.twimg.com/vx/trailer.mp4")
         );
+        assert_eq!(result.duration_sec, Some(11.35));
         assert_eq!(result.year, Some(2024));
         let missing = parse_vx_tweet(
             &serde_json::json!({ "error": "not found" }),

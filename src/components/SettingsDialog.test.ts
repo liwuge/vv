@@ -8,6 +8,8 @@ const backend = vi.hoisted(() => ({
   getXStatus: vi.fn(),
   subscribeXToolProgress: vi.fn(),
   downloadXTool: vi.fn(),
+  saveXCookies: vi.fn(),
+  clearXCookies: vi.fn(),
   saveSettings: vi.fn(),
   loadSettings: vi.fn(),
 }))
@@ -65,6 +67,8 @@ beforeEach(() => {
   backend.getXStatus.mockReset().mockResolvedValue(makeXStatus())
   backend.subscribeXToolProgress.mockReset().mockResolvedValue(() => {})
   backend.downloadXTool.mockReset()
+  backend.saveXCookies.mockReset().mockResolvedValue(makeXStatus({ cookieSaved: true, cookieCount: 1, hasAuthToken: true, hasCt0: true }))
+  backend.clearXCookies.mockReset().mockResolvedValue(makeXStatus())
   backend.saveSettings.mockReset().mockResolvedValue(undefined)
   backend.loadSettings.mockReset().mockResolvedValue(null)
 })
@@ -112,6 +116,7 @@ describe('SettingsDialog X tool downloads', () => {
     await settle(8)
     expect(backend.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ xFfmpegPath: '/tmp/vv/ffmpeg' }))
     expect(document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')?.value).toBe('/tmp/vv/ffmpeg')
+    expect(document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')?.disabled).toBe(true)
     expect(document.querySelector('[data-vv-x-tool-progress]')).toBeNull()
     expect(document.querySelector('[data-vv-x-download-ffmpeg]')?.textContent).toContain('重新下载')
 
@@ -133,6 +138,7 @@ describe('SettingsDialog X tool downloads', () => {
 
     expect(document.body.textContent).toContain('工具已下载，但保存设置失败：磁盘已满')
     expect(document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')?.value).toBe('/tmp/vv/ffmpeg')
+    expect(document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')?.disabled).toBe(true)
     expect(document.body.textContent).toContain('ffmpeg 可用')
   })
 
@@ -167,5 +173,84 @@ describe('SettingsDialog X tool downloads', () => {
     expect(document.querySelector('[data-vv-x-tool-download]')).toBeNull()
     expect(document.querySelector('#vv-settings-x-ffmpeg')).toBeNull()
   })
-})
 
+  it('locks paths auto-detected in the status and mirrors them into the settings store', async () => {
+    mountDialog()
+    const settings = (await import('@/stores/settings')).useSettingsStore()
+    settings.settings.xYtdlpPath = ''
+    settings.settings.xFfmpegPath = ''
+    backend.getXStatus.mockResolvedValue(
+      makeXStatus({
+        ytdlpAvailable: true,
+        ytdlpPath: '/opt/homebrew/bin/yt-dlp',
+        ytdlpVersion: '2026.12.12',
+        ffmpegAvailable: true,
+        ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+        ffmpegVersion: '9.0.2',
+      }),
+    )
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+
+    const ytdlp = document.querySelector<HTMLInputElement>('#vv-settings-x-ytdlp')
+    const ffmpeg = document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')
+    expect(ytdlp?.value).toBe('/opt/homebrew/bin/yt-dlp')
+    expect(ytdlp?.disabled).toBe(true)
+    expect(ffmpeg?.value).toBe('/opt/homebrew/bin/ffmpeg')
+    expect(ffmpeg?.disabled).toBe(true)
+    expect(settings.settings.xYtdlpPath).toBe('/opt/homebrew/bin/yt-dlp')
+    expect(settings.settings.xFfmpegPath).toBe('/opt/homebrew/bin/ffmpeg')
+  })
+
+  it('keeps a manually configured path editable when the tool is unavailable and submits it trimmed', async () => {
+    mountDialog()
+    const settings = (await import('@/stores/settings')).useSettingsStore()
+    settings.settings.xFfmpegPath = '/opt/homebrew/bin/ffmpeg'
+    backend.getXStatus.mockResolvedValue(makeXStatus({ ffmpegAvailable: false, ffmpegPath: '/opt/homebrew/bin/ffmpeg' }))
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('#vv-settings-x-ffmpeg')
+    expect(input?.value).toBe('/opt/homebrew/bin/ffmpeg')
+    expect(input?.disabled).toBe(false)
+  })
+
+  it('shows the detailed string error returned by Tauri instead of the generic fallback', async () => {
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    backend.downloadXTool.mockRejectedValue('GitHub 请求超时，请检查 X 的代理设置')
+    click('[data-vv-x-download-ytdlp]')
+    await settle(8)
+    expect(document.body.textContent).toContain('GitHub 请求超时，请检查 X 的代理设置')
+    expect(document.body.textContent).not.toContain('下载 X 工具失败')
+  })
+
+  it('shows a persistent saved notice after saving cookies and clears it after clearing', async () => {
+    backend.saveXCookies.mockResolvedValue(
+      makeXStatus({ cookieSaved: true, cookieCount: 2, hasAuthToken: true, hasCt0: true }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-x-cookies')!
+    textarea.value = 'auth_token=abc; ct0=def'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    click('[data-vv-x-save-cookies]')
+    await settle(8)
+    expect(backend.saveXCookies).toHaveBeenCalledWith('auth_token=abc; ct0=def')
+    expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain(
+      'X Cookie 已保存到本机（2 条，含 auth_token 与 ct0）。',
+    )
+    expect(textarea.value).toBe('')
+
+    click('[data-vv-x-clear-cookies]')
+    await settle(8)
+    expect(backend.clearXCookies).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain('X Cookie 已清除。')
+  })
+})
