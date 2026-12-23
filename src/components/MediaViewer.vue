@@ -1,0 +1,305 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ChevronLeft, ChevronRight, LoaderCircle, X } from '@lucide/vue'
+import { useViewerStore } from '@/stores/viewer'
+
+const SWIPE_THRESHOLD = 48
+
+const viewer = useViewerStore()
+
+const rootEl = ref<HTMLElement | null>(null)
+const closeButton = ref<HTMLButtonElement | null>(null)
+
+const title = computed(() => viewer.item?.title || '图片查看器')
+const currentImage = computed(() => viewer.images[viewer.index] ?? '')
+const hasMultiple = computed(() => viewer.images.length > 1)
+
+const loading = ref(false)
+const failed = ref(false)
+
+watch(
+  () => [viewer.open, viewer.index, currentImage.value] as const,
+  ([isOpen]) => {
+    if (!isOpen) return
+    loading.value = true
+    failed.value = false
+  },
+  { immediate: true },
+)
+
+function close(): void {
+  viewer.close()
+}
+
+function onImageLoad(): void {
+  loading.value = false
+  failed.value = false
+}
+
+function onImageError(): void {
+  loading.value = false
+  failed.value = true
+}
+
+// --- Focus and body scroll lock -------------------------------------------------
+
+let previousFocus: HTMLElement | null = null
+let previousBodyOverflow: string | null = null
+let pointerStart: { id: number; x: number; y: number } | null = null
+
+function lockBodyScroll(): void {
+  if (previousBodyOverflow !== null) return
+  previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+}
+
+function unlockBodyScroll(): void {
+  if (previousBodyOverflow === null) return
+  document.body.style.overflow = previousBodyOverflow
+  previousBodyOverflow = null
+}
+
+function restoreFocus(): void {
+  const target = previousFocus
+  previousFocus = null
+  if (!target || !target.isConnected) return
+  try {
+    target.focus()
+  } catch {
+    // The previously focused node may no longer be focusable.
+  }
+}
+
+watch(
+  () => viewer.open,
+  async (isOpen) => {
+    if (isOpen) {
+      previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      lockBodyScroll()
+      await nextTick()
+      closeButton.value?.focus()
+    } else {
+      pointerStart = null
+      unlockBodyScroll()
+      restoreFocus()
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
+
+// --- Keyboard ------------------------------------------------------------------
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  return Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
+}
+
+function focusableElements(): HTMLElement[] {
+  if (!rootEl.value) return []
+  return Array.from(
+    rootEl.value.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  )
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!viewer.open || event.defaultPrevented) return
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    close()
+    return
+  }
+
+  if (event.key === 'ArrowLeft') {
+    if (hasMultiple.value) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      viewer.prev()
+    }
+    return
+  }
+
+  if (event.key === 'ArrowRight') {
+    if (hasMultiple.value) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      viewer.next()
+    }
+    return
+  }
+
+  if (event.key === 'Tab') {
+    event.stopImmediatePropagation()
+    const items = focusableElements()
+    if (!items.length) return
+    const first = items[0]!
+    const last = items[items.length - 1]!
+    const active = document.activeElement
+    const activeIndex = active instanceof HTMLElement ? items.indexOf(active) : -1
+    if (event.shiftKey) {
+      if (activeIndex <= 0) {
+        event.preventDefault()
+        last.focus()
+      }
+    } else if (activeIndex < 0 || active === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
+}
+
+// --- Pointer swipe -------------------------------------------------------------
+
+function isChromeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(target.closest('button, a, input, textarea, select, [contenteditable="true"]'))
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!viewer.open) return
+  if (event.button !== 0) return
+  if (isChromeTarget(event.target)) return
+  pointerStart = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  try {
+    rootEl.value?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // Pointer capture is best-effort; pointerup still bubbles to the root.
+  }
+}
+
+function finishPointer(event: PointerEvent, cancelled: boolean): void {
+  const start = pointerStart
+  if (!start || start.id !== event.pointerId) return
+  pointerStart = null
+  if (cancelled) return
+  const dx = start.x - event.clientX
+  const dy = start.y - event.clientY
+  if (Math.abs(dx) < SWIPE_THRESHOLD) return
+  if (Math.abs(dx) < Math.abs(dy)) return
+  if (!hasMultiple.value) return
+  if (dx > 0) viewer.next()
+  else viewer.prev()
+}
+
+function onPointerUp(event: PointerEvent): void {
+  finishPointer(event, false)
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  finishPointer(event, true)
+}
+
+onMounted(() => {
+  // Capture phase: the viewer sits on top of the detail dialog, so handled keys
+  // must not reach Radix Dialog's document-level Escape handler.
+  window.addEventListener('keydown', onKeydown, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  pointerStart = null
+  unlockBodyScroll()
+  restoreFocus()
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="viewer.open"
+      ref="rootEl"
+      class="pointer-events-auto fixed inset-0 z-[130] flex h-screen w-screen items-center justify-center overflow-hidden bg-black text-white outline-none"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`查看图片：${title}`"
+      tabindex="-1"
+      data-vv-viewer
+      @pointerdown="onPointerDown"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerCancel"
+    >
+      <div class="absolute inset-0 flex touch-none select-none items-center justify-center">
+        <img
+          v-if="currentImage"
+          :key="`${viewer.index}:${currentImage}`"
+          :src="currentImage"
+          :alt="`${title} 第 ${viewer.index + 1} 张，共 ${viewer.images.length} 张`"
+          class="max-h-full max-w-full object-contain"
+          data-vv-viewer-image
+          draggable="false"
+          @load="onImageLoad"
+          @error="onImageError"
+          @dragstart.prevent
+        />
+      </div>
+
+      <div
+        v-if="loading && !failed"
+        class="pointer-events-none absolute inset-0 flex items-center justify-center"
+      >
+        <span class="inline-flex items-center gap-2 rounded-full bg-black/60 px-3.5 py-1.5 text-[12px] text-white/80 backdrop-blur-sm">
+          <LoaderCircle class="size-4 animate-spin" />
+          正在加载图片…
+        </span>
+      </div>
+
+      <div
+        v-if="failed"
+        class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center"
+      >
+        <p class="text-[14px] font-medium text-white">图片加载失败</p>
+        <p class="max-w-[520px] break-all text-[12px] leading-5 text-white/60">{{ currentImage }}</p>
+      </div>
+
+      <header
+        class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start gap-3 bg-gradient-to-b from-black/75 via-black/35 to-transparent px-3 py-3 sm:px-4"
+      >
+        <button
+          ref="closeButton"
+          type="button"
+          class="pointer-events-auto flex size-9 shrink-0 items-center justify-center rounded-full bg-black/45 text-white/90 transition-colors hover:bg-black/70 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          aria-label="关闭查看器"
+          data-vv-viewer-close
+          @click="close()"
+        >
+          <X class="size-5" />
+        </button>
+        <div class="min-w-0 flex-1 pt-1 text-center">
+          <h2 class="truncate text-[13px] font-medium leading-5 text-white/95">{{ title }}</h2>
+          <p class="mt-0.5 font-mono text-[11px] leading-4 text-white/60" data-vv-viewer-counter>
+            {{ viewer.index + 1 }} / {{ viewer.images.length }}
+          </p>
+        </div>
+        <span class="size-9 shrink-0" aria-hidden="true"></span>
+      </header>
+
+      <button
+        v-if="hasMultiple"
+        type="button"
+        class="absolute left-2 top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/85 transition-colors hover:bg-black/70 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:left-4 sm:size-11"
+        aria-label="上一张"
+        data-vv-viewer-prev
+        @click="viewer.prev()"
+      >
+        <ChevronLeft class="size-5" />
+      </button>
+
+      <button
+        v-if="hasMultiple"
+        type="button"
+        class="absolute right-2 top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/85 transition-colors hover:bg-black/70 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:right-4 sm:size-11"
+        aria-label="下一张"
+        data-vv-viewer-next
+        @click="viewer.next()"
+      >
+        <ChevronRight class="size-5" />
+      </button>
+    </div>
+  </Teleport>
+</template>

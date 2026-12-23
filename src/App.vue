@@ -16,6 +16,8 @@ import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { useUpdatesStore } from '@/stores/updates'
 import { useToastStore } from '@/stores/toast'
+import { useHiddenStore } from '@/stores/hidden'
+import { useViewerStore } from '@/stores/viewer'
 import LockScreen from '@/components/LockScreen.vue'
 import AppToolbar from '@/components/AppToolbar.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
@@ -27,6 +29,9 @@ import PlayerDialog from '@/components/PlayerDialog.vue'
 import ImportLinkDialog from '@/components/ImportLinkDialog.vue'
 import DownloadQueueDialog from '@/components/DownloadQueueDialog.vue'
 import SettingsDialog from '@/components/SettingsDialog.vue'
+import HiddenVaultDialog from '@/components/HiddenVaultDialog.vue'
+import HiddenVaultPanel from '@/components/HiddenVaultPanel.vue'
+import MediaViewer from '@/components/MediaViewer.vue'
 import DeleteConfirmDialog from '@/components/DeleteConfirmDialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -41,6 +46,8 @@ const settings = useSettingsStore()
 const auth = useAuthStore()
 const updates = useUpdatesStore()
 const toast = useToastStore()
+const hidden = useHiddenStore()
+const viewer = useViewerStore()
 
 const skeletonCards = Array.from({ length: 8 }, (_, index) => index)
 const activityEvents = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart', 'focusin'] as const
@@ -92,12 +99,20 @@ function stopIdleWatch(): void {
 }
 
 function lockAfterIdle(): void {
+  viewer.close()
   ui.closeAllOverlays()
+  void hidden.lockNow()
   auth.lockNow()
 }
 
 function checkIdle(): void {
   if (!auth.isUnlocked || document.hidden) return
+  // The recovery code is shown exactly once. Never auto-lock the screen while it is on display,
+  // otherwise the user would lose the only way to recover the hidden vault.
+  if (hidden.dialog === 'recovery') {
+    lastActivity = Date.now()
+    return
+  }
   const minutes = settings.settings.autoLockMinutes || 30
   if (Date.now() - lastActivity >= Math.min(1440, Math.max(1, minutes)) * 60_000) {
     lockAfterIdle()
@@ -127,7 +142,11 @@ watch(
       return
     }
     stopIdleWatch()
-    if (wasUnlocked) ui.closeAllOverlays()
+    if (wasUnlocked) {
+      viewer.close()
+      ui.closeAllOverlays()
+      void hidden.lockNow()
+    }
   },
 )
 
@@ -159,6 +178,8 @@ onBeforeUnmount(() => {
       <AppSidebar />
 
       <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <HiddenVaultPanel v-if="hidden.browsing" />
+        <template v-else>
         <LibraryHeader />
 
         <div
@@ -267,7 +288,8 @@ onBeforeUnmount(() => {
                    @reveal="ui.revealItem(item)"
                    @favorite="ui.toggleFavorite(item.id)"
                    @delete="ui.requestDelete(item)"
-                 />
+                   @hide="hidden.requestHide(item)"
+                />
               </div>
 
               <div class="mt-7 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground/75">
@@ -280,6 +302,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </div>
+        </template>
       </main>
     </div>
 
@@ -289,6 +312,8 @@ onBeforeUnmount(() => {
     <ImportLinkDialog />
     <DownloadQueueDialog />
     <SettingsDialog />
+    <HiddenVaultDialog />
+    <MediaViewer />
     <DeleteConfirmDialog />
     <ToastHost />
     </template>

@@ -37,12 +37,14 @@ import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
 import { useDownloadsStore } from './downloads'
 import { useToastStore } from './toast'
+import { useHiddenStore } from './hidden'
 
 export const useUiStore = defineStore('ui', () => {
   const library = useLibraryStore()
   const settings = useSettingsStore()
   const downloads = useDownloadsStore()
   const toast = useToastStore()
+  const hidden = useHiddenStore()
   const backend = getBackend()
 
   const filters = ref<LibraryFilters>(createDefaultFilters())
@@ -68,8 +70,16 @@ export const useUiStore = defineStore('ui', () => {
   const filteredItems = computed(() => filterItems(library.items, filters.value, downloadingIds.value))
   const quickCounts = computed(() => computeQuickCounts(library.items, filters.value, downloadingIds.value))
   const facets = computed(() => computeFacetCounts(library.items, filters.value, downloadingIds.value))
-  const selectedItem = computed(() => (detailId.value ? library.getItem(detailId.value) : undefined))
-  const playerItem = computed(() => (playerId.value ? library.getItem(playerId.value) : undefined))
+  // Hidden items are not part of library.items; fall back to the unlocked
+  // hidden vault so the detail dialog can inspect them while browsing.
+  const selectedItem = computed(() => {
+    if (!detailId.value) return undefined
+    return library.getItem(detailId.value) ?? hidden.items.find((item) => item.id === detailId.value)
+  })
+  const playerItem = computed(() => {
+    if (!playerId.value) return undefined
+    return library.getItem(playerId.value) ?? hidden.items.find((item) => item.id === playerId.value)
+  })
   const editorItem = computed(() => (editorId.value ? library.getItem(editorId.value) : undefined))
   const deleteTarget = computed(() => (deleteTargetId.value ? library.getItem(deleteTargetId.value) : undefined))
   const anyFilter = computed(() => hasAnyFilter(filters.value))
@@ -96,11 +106,13 @@ export const useUiStore = defineStore('ui', () => {
 
   function setQuick(quick: QuickView): void {
     filters.value.quick = quick
+    hidden.browsing = false
     closeMobileSidebar()
   }
 
   function setSearch(search: string): void {
     filters.value.search = search
+    hidden.browsing = false
   }
 
   function setSort(sort: SortKey): void {
@@ -113,6 +125,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function toggleFacet(kind: FacetKey, value: string): void {
+    hidden.browsing = false
     if (kind === 'sources') {
       const source = value as SourceId
       const current = filters.value.sources
@@ -128,21 +141,26 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function clearFacet(kind: FacetKey): void {
+    hidden.browsing = false
     if (kind === 'sources') filters.value.sources = []
     else filters.value[kind] = []
   }
 
   function clearAllFilters(): void {
+    hidden.browsing = false
     filters.value = createDefaultFilters()
   }
 
   function clearSearch(): void {
+    hidden.browsing = false
     filters.value.search = ''
   }
 
   function openDetail(id: string): void {
-    if (!library.getItem(id)) return
-    library.markViewed(id)
+    const inLibrary = Boolean(library.getItem(id))
+    const inHidden = !inLibrary && hidden.items.some((item) => item.id === id)
+    if (!inLibrary && !inHidden) return
+    if (inLibrary) library.markViewed(id)
     detailId.value = id
   }
 
@@ -151,8 +169,10 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function openPlayer(id: string): void {
-    if (!library.getItem(id)) return
-    library.markViewed(id)
+    const inLibrary = Boolean(library.getItem(id))
+    const inHidden = !inLibrary && hidden.items.some((item) => item.id === id)
+    if (!inLibrary && !inHidden) return
+    if (inLibrary) library.markViewed(id)
     playerId.value = id
   }
 

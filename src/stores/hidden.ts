@@ -1,0 +1,406 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { getBackend } from '@/lib/backend'
+import type { HiddenVaultStatus, HiddenVaultView, MediaItem } from '@/lib/types'
+import { errorMessage } from '@/lib/utils'
+import { useLibraryStore } from './library'
+import { useToastStore } from './toast'
+
+export type HiddenVaultDialog = 'setup' | 'unlock' | 'recover' | 'recovery' | null
+
+export const HIDDEN_PASSWORD_MIN_LENGTH = 6
+export const HIDDEN_PASSWORD_MAX_LENGTH = 128
+
+export function validateHiddenPassword(password: string, confirmation: string): string | null {
+  if (password.length < HIDDEN_PASSWORD_MIN_LENGTH) {
+    return `隐藏密码至少需要 ${HIDDEN_PASSWORD_MIN_LENGTH} 个字符`
+  }
+  if (password.length > HIDDEN_PASSWORD_MAX_LENGTH) {
+    return `隐藏密码不能超过 ${HIDDEN_PASSWORD_MAX_LENGTH} 个字符`
+  }
+  if (password !== confirmation) return '两次输入的密码不一致'
+  return null
+}
+
+export const useHiddenStore = defineStore('hidden', () => {
+  const configured = ref(false)
+  const unlocked = ref(false)
+  const items = ref<MediaItem[]>([])
+  const browsing = ref(false)
+  const dialog = ref<HiddenVaultDialog>(null)
+  const pendingHide = ref<MediaItem | null>(null)
+  const recoveryCode = ref('')
+  const recoverySaved = ref(false)
+  const busy = ref(false)
+  const error = ref('')
+
+  // Bumped on lock: async work started before a lock must not restore state.
+  let epoch = 0
+
+  const itemCount = computed(() => items.value.length)
+
+  function applyStatus(status: HiddenVaultStatus): void {
+    configured.value = Boolean(status.configured)
+    unlocked.value = Boolean(status.unlocked)
+    if (!unlocked.value) {
+      items.value = []
+      browsing.value = false
+    }
+  }
+
+  function applyView(view: HiddenVaultView): void {
+    items.value = Array.isArray(view.items) ? [...view.items] : []
+    applyStatus(view.status)
+  }
+
+  function clearError(): void {
+    error.value = ''
+  }
+
+  async function closeDetailIfOpen(id: string): Promise<void> {
+    const { useUiStore } = await import('./ui')
+    const ui = useUiStore()
+    if (ui.detailId === id) ui.closeDetail()
+  }
+
+  /** Sidebar entry: set up, unlock, or enter the hidden view. */
+  async function open(): Promise<void> {
+    if (busy.value) return
+    pendingHide.value = null
+    error.value = ''
+    const token = epoch
+    busy.value = true
+    try {
+      const status = await getBackend().hiddenVaultStatus()
+      if (token !== epoch) return
+      applyStatus(status)
+      if (!status.configured) {
+        dialog.value = 'setup'
+        return
+      }
+      if (!status.unlocked) {
+        dialog.value = 'unlock'
+        return
+      }
+      const view = await getBackend().hiddenVaultList()
+      if (token !== epoch) return
+      applyView(view)
+      if (unlocked.value) {
+        dialog.value = null
+        browsing.value = true
+      } else {
+        dialog.value = 'unlock'
+      }
+    } catch (err) {
+      if (token !== epoch) return
+      useToastStore().error(err, '无法打开隐藏空间')
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  /** Hide action from a card or detail dialog. May ask for setup/unlock first. */
+  async function requestHide(item: MediaItem): Promise<void> {
+    if (busy.value) return
+    if (items.value.some((entry) => entry.id === item.id)) return
+    pendingHide.value = item
+    error.value = ''
+    const token = epoch
+    busy.value = true
+    try {
+      const status = await getBackend().hiddenVaultStatus()
+      if (token !== epoch) return
+      applyStatus(status)
+      if (status.configured && status.unlocked) {
+        await addToVault(item)
+        return
+      }
+      dialog.value = status.configured ? 'unlock' : 'setup'
+    } catch (err) {
+      if (token !== epoch) return
+      pendingHide.value = null
+      useToastStore().error(err, '无法打开隐藏空间')
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  async function addToVault(item: MediaItem): Promise<boolean> {
+    const token = epoch
+    busy.value = true
+    error.value = ''
+    try {
+      const view = await getBackend().hiddenVaultAdd(item)
+      if (token !== epoch) return false
+      applyView(view)
+      useLibraryStore().removeItem(item.id)
+      if (pendingHide.value?.id === item.id) pendingHide.value = null
+      useToastStore().success(`已隐藏「${item.title}」（在“隐藏”中查看）`)
+      await closeDetailIfOpen(item.id)
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      useToastStore().error(err, '隐藏失败')
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  async function hideItem(item: MediaItem): Promise<boolean> {
+    if (!unlocked.value) {
+      error.value = '隐藏空间已上锁，请先解锁'
+      return false
+    }
+    return addToVault(item)
+  }
+
+  async function submitSetup(password: string, confirmation: string): Promise<boolean> {
+    if (busy.value) return false
+    error.value = ''
+    const problem = validateHiddenPassword(password, confirmation)
+    if (problem) {
+      error.value = problem
+      return false
+    }
+    const token = epoch
+    busy.value = true
+    try {
+      const result = await getBackend().hiddenVaultSetup(password, confirmation)
+      if (token !== epoch) return false
+      configured.value = Boolean(result.status.configured)
+      unlocked.value = Boolean(result.status.unlocked)
+      items.value = []
+      recoveryCode.value = result.recoveryCode
+      recoverySaved.value = false
+      dialog.value = 'recovery'
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  async function finishRecovery(): Promise<boolean> {
+    if (dialog.value !== 'recovery' || !recoveryCode.value || !recoverySaved.value) return false
+    // The recovery code is only ever shown once: drop it before leaving the step.
+    recoveryCode.value = ''
+    recoverySaved.value = false
+    dialog.value = null
+    await continueAfterUnlock()
+    return true
+  }
+
+  async function continueAfterUnlock(): Promise<void> {
+    const pending = pendingHide.value
+    pendingHide.value = null
+    if (pending) {
+      await addToVault(pending)
+      return
+    }
+    browsing.value = true
+  }
+
+  async function submitUnlock(password: string): Promise<boolean> {
+    if (busy.value) return false
+    error.value = ''
+    if (!password) {
+      error.value = '请输入隐藏密码'
+      return false
+    }
+    const token = epoch
+    busy.value = true
+    try {
+      const view = await getBackend().hiddenVaultUnlock(password)
+      if (token !== epoch) return false
+      applyView(view)
+      if (!unlocked.value) {
+        dialog.value = 'unlock'
+        return false
+      }
+      dialog.value = null
+      await continueAfterUnlock()
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  async function submitRecover(code: string, newPassword: string, confirmation: string): Promise<boolean> {
+    if (busy.value) return false
+    error.value = ''
+    const trimmed = code.trim()
+    if (!trimmed) {
+      error.value = '请输入恢复码'
+      return false
+    }
+    const problem = validateHiddenPassword(newPassword, confirmation)
+    if (problem) {
+      error.value = problem
+      return false
+    }
+    const token = epoch
+    busy.value = true
+    try {
+      const view = await getBackend().hiddenVaultRecover(trimmed, newPassword, confirmation)
+      if (token !== epoch) return false
+      applyView(view)
+      if (!unlocked.value) {
+        dialog.value = 'recover'
+        return false
+      }
+      dialog.value = null
+      useToastStore().success('隐藏密码已重置')
+      await continueAfterUnlock()
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  function switchToRecover(): void {
+    if (busy.value) return
+    error.value = ''
+    dialog.value = 'recover'
+  }
+
+  function switchToUnlock(): void {
+    if (busy.value) return
+    error.value = ''
+    dialog.value = 'unlock'
+  }
+
+  /** Returns false while the one-time recovery code is on screen: it must be confirmed first. */
+  function cancelDialog(): boolean {
+    if (dialog.value === 'recovery' || busy.value) return false
+    dialog.value = null
+    pendingHide.value = null
+    error.value = ''
+    return true
+  }
+
+  async function refresh(): Promise<boolean> {
+    if (!unlocked.value) return false
+    const token = epoch
+    try {
+      const view = await getBackend().hiddenVaultList()
+      if (token !== epoch) return false
+      applyView(view)
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      return false
+    }
+  }
+
+  async function unhide(id: string): Promise<boolean> {
+    if (busy.value) return false
+    const target = items.value.find((entry) => entry.id === id)
+    if (!target) {
+      error.value = '未找到该隐藏项目'
+      return false
+    }
+    const token = epoch
+    busy.value = true
+    error.value = ''
+    try {
+      const view = await getBackend().hiddenVaultRemove(id)
+      if (token !== epoch) return false
+      applyView(view)
+      useLibraryStore().restoreItem(target)
+      useToastStore().success(`已恢复显示「${target.title}」`)
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      useToastStore().error(err, '取消隐藏失败')
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  async function removeHidden(id: string): Promise<boolean> {
+    if (busy.value) return false
+    const target = items.value.find((entry) => entry.id === id)
+    const token = epoch
+    busy.value = true
+    error.value = ''
+    try {
+      const view = await getBackend().hiddenVaultRemove(id)
+      if (token !== epoch) return false
+      applyView(view)
+      useToastStore().success(`已从隐藏空间删除「${target?.title ?? '该项目'}」`)
+      await closeDetailIfOpen(id)
+      return true
+    } catch (err) {
+      if (token !== epoch) return false
+      error.value = errorMessage(err)
+      useToastStore().error(err, '删除失败')
+      return false
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  /** Clear all in-memory hidden data and ask the backend to drop its session. */
+  async function lockNow(): Promise<void> {
+    epoch += 1
+    unlocked.value = false
+    items.value = []
+    browsing.value = false
+    dialog.value = null
+    pendingHide.value = null
+    recoveryCode.value = ''
+    recoverySaved.value = false
+    busy.value = false
+    error.value = ''
+    try {
+      await getBackend().hiddenVaultLock()
+    } catch {
+      // Locking is best-effort: the in-memory copy is cleared regardless.
+    }
+  }
+
+  return {
+    configured,
+    unlocked,
+    items,
+    browsing,
+    dialog,
+    pendingHide,
+    recoveryCode,
+    recoverySaved,
+    busy,
+    error,
+    itemCount,
+    open,
+    requestHide,
+    submitSetup,
+    finishRecovery,
+    submitUnlock,
+    submitRecover,
+    switchToRecover,
+    switchToUnlock,
+    cancelDialog,
+    hideItem,
+    refresh,
+    unhide,
+    removeHidden,
+    lockNow,
+    clearError,
+  }
+})

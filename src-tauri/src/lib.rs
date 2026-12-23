@@ -1,5 +1,6 @@
 mod access;
 mod downloads;
+mod hidden_vault;
 mod hls_proxy;
 mod login_window;
 mod missav;
@@ -7,6 +8,7 @@ mod models;
 mod network;
 mod resolver;
 mod storage;
+mod tray;
 mod update;
 mod x;
 mod x_tools;
@@ -554,6 +556,10 @@ pub fn run() {
             app.manage(DownloadState::load(&handle));
             app.manage(update::UpdateState::default());
             app.manage(x_tools::XToolsState::default());
+            app.manage(hidden_vault::HiddenVaultState::default());
+            if let Err(error) = tray::setup(app) {
+                eprintln!("VV：无法创建系统托盘（{error}），关闭窗口将直接退出。");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -565,6 +571,14 @@ pub fn run() {
             access_setup,
             access_unlock,
             access_change_password,
+            hidden_vault::hidden_vault_status,
+            hidden_vault::hidden_vault_setup,
+            hidden_vault::hidden_vault_unlock,
+            hidden_vault::hidden_vault_list,
+            hidden_vault::hidden_vault_lock,
+            hidden_vault::hidden_vault_add,
+            hidden_vault::hidden_vault_remove,
+            hidden_vault::hidden_vault_recover,
             pick_directory,
             resolve_url,
             x_status,
@@ -586,6 +600,7 @@ pub fn run() {
             update::check_for_update,
             update::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running vv");
+        .build(tauri::generate_context!())
+        .expect("error while building vv")
+        .run(|app_handle, event| tray::handle_run_event(app_handle, event));
 }

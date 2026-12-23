@@ -206,3 +206,18 @@ export interface NetworkInfo {
   source: SourceId
   error: string | null
 }
+
+export interface HiddenVaultStatus {
+  configured: boolean
+  unlocked: boolean
+}
+
+export interface HiddenVaultView {
+  items: MediaItem[]
+  status: HiddenVaultStatus
+}
+
+export interface HiddenVaultSetupResult {
+  recoveryCode: string
+  status: HiddenVaultStatus
+}

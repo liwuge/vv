@@ -6,10 +6,12 @@ import {
   Clock,
   Copy,
   Download,
+  EyeOff,
   ExternalLink,
   Film,
   Folder,
   LoaderCircle,
+  Maximize2,
   Pencil,
   Play,
   RefreshCw,
@@ -35,6 +37,9 @@ import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useLibraryStore } from '@/stores/library'
 import { useToastStore } from '@/stores/toast'
+import { useHiddenStore } from '@/stores/hidden'
+import { useViewerStore } from '@/stores/viewer'
+import { DEMO_MODE } from '@/lib/demo'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
@@ -43,9 +48,14 @@ const ui = useUiStore()
 const downloads = useDownloadsStore()
 const library = useLibraryStore()
 const toast = useToastStore()
+const hidden = useHiddenStore()
+const viewer = useViewerStore()
 const backend = getBackend()
 
 const item = computed(() => ui.selectedItem)
+const isHidden = computed(() =>
+  Boolean(item.value && hidden.items.some((entry) => entry.id === item.value?.id)),
+)
 const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
 const coverFailed = ref(false)
 const deleting = ref(false)
@@ -146,6 +156,17 @@ function editFromDetail(): void {
   ui.openEditor(id)
 }
 
+/** Ask the hidden store to hide this item (setup/unlock flow when needed). */
+async function hideFromDetail(): Promise<void> {
+  const current = item.value
+  if (!current) return
+  resetDialogState()
+  // Close the detail dialog first so only the setup/unlock dialog is stacked
+  // on screen; the hidden store closes it again after a successful hide.
+  ui.closeDetail()
+  await hidden.requestHide(current)
+}
+
 const GALLERY_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif'])
 
 function galleryStem(target: MediaItem): string {
@@ -176,6 +197,18 @@ function galleryDownloadName(target: MediaItem, url: string, index: number): str
   }
   const number = String(index + 1).padStart(2, '0')
   return `${galleryStem(target)}-${number}.${extension}`
+}
+
+function openViewerImage(index: number): void {
+  const current = item.value
+  if (!current) return
+  const target = galleryImages.value[index]
+  if (!target || !/^https?:\/\//i.test(target.trim())) return
+  // The viewer drops non-HTTP entries, so convert the raw gallery index first.
+  const viewerIndex = galleryImages.value
+    .slice(0, index)
+    .filter((url) => /^https?:\/\//i.test(url.trim())).length
+  viewer.openImages(current, viewerIndex)
 }
 
 const galleryDownloadingIndex = ref<number | null>(null)
@@ -379,10 +412,20 @@ async function viewQueue(): Promise<void> {
 
 async function remove(): Promise<void> {
   if (!item.value) return
+  const current = item.value
   deleting.value = true
   deleteError.value = ''
   try {
-    await library.removeItem(item.value.id)
+    if (isHidden.value) {
+      const removed = await hidden.removeHidden(current.id)
+      if (!removed) {
+        deleteError.value = hidden.error || '删除失败'
+        return
+      }
+      resetDialogState()
+      return
+    }
+    await library.removeItem(current.id)
     toast.success('已从资料库删除该项目')
     resetDialogState()
     ui.closeDetail()
@@ -421,6 +464,8 @@ onBeforeUnmount(() => {
     :description="item ? `${SOURCE_META[item.source].label} · 入库于 ${formatSavedAt(item.addedAt)}` : undefined"
     size="lg"
     :icon="Film"
+    :prevent-outside-dismiss="viewer.open"
+    :modal="!viewer.open"
     @update:open="(value) => !value && close()"
   >
     <div v-if="item" class="space-y-5">
@@ -459,6 +504,10 @@ onBeforeUnmount(() => {
             <span v-if="item.localPath" class="inline-flex items-center gap-1 rounded-[4px] bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-400">
               <CircleCheck class="size-3" />
               本地已缓存
+            </span>
+            <span v-if="isHidden" class="inline-flex items-center gap-1 rounded-[4px] bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+              <EyeOff class="size-3" />
+              隐藏空间
             </span>
           </div>
 
@@ -505,14 +554,34 @@ onBeforeUnmount(() => {
             <Download class="size-3.5" />
             {{ magnetOnly ? '保存磁力' : '下载' }}
           </UiButton>
-          <UiButton variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
+          <UiButton v-if="!isHidden" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
             <Pencil class="size-3.5" />
             编辑
           </UiButton>
-          <UiButton variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
+          <UiButton v-if="!isHidden" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
             <LoaderCircle v-if="ui.resolvingId === item.id" class="size-3.5 animate-spin" />
             <RefreshCw v-else class="size-3.5" />
             刷新来源
+          </UiButton>
+          <UiButton
+            v-if="isHidden"
+            variant="outline"
+            data-vv-unhide-item
+            :disabled="hidden.busy"
+            @click="hidden.unhide(item.id)"
+          >
+            <EyeOff class="size-3.5" />
+            取消隐藏
+          </UiButton>
+          <UiButton
+            v-else-if="!DEMO_MODE"
+            variant="outline"
+            data-vv-hide-item
+            :disabled="hidden.busy"
+            @click="hideFromDetail()"
+          >
+            <EyeOff class="size-3.5" />
+            隐藏
           </UiButton>
         </div>
         <p v-if="!playable && imageOnly" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground" data-vv-image-only-note>
@@ -567,7 +636,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2.5">
           <div class="min-w-0">
             <h3 class="text-[12px] font-semibold text-foreground">作品图集</h3>
-            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ galleryImages.length }} 张 · 可逐张下载原图</p>
+            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ galleryImages.length }} 张 · 点击放大，左右滑动查看，可逐张下载原图</p>
           </div>
           <UiButton
             variant="outline"
@@ -587,17 +656,27 @@ onBeforeUnmount(() => {
             :key="`${index}-${imageUrl}`"
             class="overflow-hidden rounded-[6px] border border-border bg-muted/40"
           >
-            <div class="relative aspect-[3/4] w-full overflow-hidden bg-muted">
+            <button
+              type="button"
+              class="group relative block aspect-[3/4] w-full cursor-zoom-in overflow-hidden bg-muted text-left"
+              :aria-label="`放大查看第 ${index + 1} 张图片`"
+              data-vv-gallery-open
+              @click="openViewerImage(index)"
+            >
               <img
                 :src="imageUrl"
                 :alt="`${item.title} 第 ${index + 1} 张`"
                 loading="lazy"
-                class="size-full object-cover"
+                class="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
               />
               <span class="absolute left-1.5 top-1.5 rounded-[4px] bg-black/60 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-white backdrop-blur-sm">
                 {{ index + 1 }} / {{ galleryImages.length }}
               </span>
-            </div>
+              <span class="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-[4px] bg-black/60 px-1.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-sm">
+                <Maximize2 class="size-3" />
+                放大
+              </span>
+            </button>
             <div class="p-2">
               <UiButton
                 variant="outline"
@@ -617,12 +696,18 @@ onBeforeUnmount(() => {
       </section>
 
       <section v-if="inlineRawUrl" data-vv-inline-video class="overflow-hidden rounded-[6px] border border-border">
-        <div class="flex items-center justify-between border-b border-border/70 px-3 py-2">
+        <div class="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
           <h3 class="text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">内嵌播放</h3>
-          <span v-if="inlineLoading" class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <LoaderCircle class="size-3 animate-spin" />
-            正在准备视频…
-          </span>
+          <div class="flex items-center gap-2">
+            <span v-if="inlineLoading" class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <LoaderCircle class="size-3 animate-spin" />
+              正在准备视频…
+            </span>
+            <UiButton variant="ghost" size="sm" data-vv-inline-fullscreen @click="playFromDetail()">
+              <Maximize2 class="size-3" />
+              全屏播放
+            </UiButton>
+          </div>
         </div>
         <div class="relative bg-black">
           <video
@@ -685,7 +770,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="deleteStage" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
-        <p class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？已下载到本地的文件不会被删除。</p>
+        <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定从隐藏空间永久删除“{{ item.title }}”吗？删除后无法恢复，也不会回到资料库。</p>
+        <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？已下载到本地的文件不会被删除。</p>
         <p v-if="deleteError" class="mt-1 text-[11.5px] text-destructive">{{ deleteError }}</p>
         <div class="mt-2.5 flex justify-end gap-2">
           <UiButton variant="outline" size="sm" :disabled="deleting" @click="deleteStage = false">保留项目</UiButton>

@@ -289,13 +289,14 @@ onBeforeUnmount(() => {
     :open="ui.playerOpen && Boolean(item)"
     :title="item?.title || '播放器'"
     :description="item ? `正在播放：${item.title}` : '内置视频播放器'"
-    size="video"
+    size="fullscreen"
     :hide-header="true"
     :padded="false"
+    body-class="overflow-hidden"
     @update:open="(value) => !value && close()"
   >
-    <div v-if="item" class="flex flex-col bg-[#0b0b0d] text-zinc-100">
-      <div class="flex items-center gap-2.5 border-b border-white/10 px-4 py-2.5">
+    <div v-if="item" class="flex h-full min-h-0 flex-col bg-[#0b0b0d] text-zinc-100">
+      <div class="flex shrink-0 items-center gap-2.5 border-b border-white/10 px-4 py-2.5">
         <div class="flex size-8 shrink-0 items-center justify-center rounded-[5px] bg-white/8 text-zinc-200">
           <SourceIcon :source="item.source" class="size-4" />
         </div>
@@ -313,7 +314,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="relative flex h-[min(64vh,680px)] min-h-[200px] w-full items-center justify-center overflow-hidden bg-black">
+      <div class="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-black">
         <video
           v-if="!error && !emptyReason"
           ref="videoEl"
@@ -385,7 +386,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 px-4 py-3">
+      <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 px-4 py-3">
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <span v-if="kindLabel" class="shrink-0 rounded-[4px] bg-white/10 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-200">
             {{ mimeHint ? `${kindLabel} · ${mimeHint}` : kindLabel }}

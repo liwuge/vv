@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppSettings, DownloadJob } from './types'
+import type { AppSettings, DownloadJob, MediaItem } from './types'
 
 import { getBackend } from './backend'
 
@@ -221,5 +221,35 @@ describe('browser preview network info', () => {
     const web = backend.getNetworkInfo('web')
     await vi.advanceTimersByTimeAsync(200)
     expect(await web).toMatchObject({ ...first, source: 'web' })
+  })
+})
+
+describe('browser preview hidden vault', () => {
+  it('rejects every hidden vault command in the browser preview', async () => {
+    const backend = getBackend()
+    const item: MediaItem = {
+      id: 'hidden-1',
+      title: '隐藏条目',
+      source: 'web',
+      sourceUrl: 'https://example.com/hidden-1',
+      performers: [],
+      tags: [],
+      addedAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    }
+    const expected = '浏览器预览不支持隐藏空间，请使用桌面端'
+    const calls = [
+      () => backend.hiddenVaultStatus(),
+      () => backend.hiddenVaultSetup('secret-1', 'secret-1'),
+      () => backend.hiddenVaultUnlock('secret-1'),
+      () => backend.hiddenVaultList(),
+      () => backend.hiddenVaultLock(),
+      () => backend.hiddenVaultAdd(item),
+      () => backend.hiddenVaultRemove('hidden-1'),
+      () => backend.hiddenVaultRecover('aaaa-bbbb', 'new-secret', 'new-secret'),
+    ]
+    for (const call of calls) {
+      await expect(call()).rejects.toThrow(expected)
+    }
   })
 })

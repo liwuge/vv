@@ -146,6 +146,16 @@ export const useLibraryStore = defineStore('library', () => {
     return true
   }
 
+  /** Put a hidden item back into the library. Replaces an existing entry with the same id. */
+  function restoreItem(item: MediaItem): MediaItem {
+    const restored: MediaItem = { ...item }
+    const index = items.value.findIndex((existing) => existing.id === item.id)
+    if (index >= 0) items.value.splice(index, 1, restored)
+    else items.value.unshift(restored)
+    void persist()
+    return restored
+  }
+
   function markDownloaded(itemId: string, destPath: string | undefined, suggestedName?: string): void {
     const target = getItem(itemId)
     if (!target || !destPath) return
@@ -217,6 +227,7 @@ export const useLibraryStore = defineStore('library', () => {
     importResolved,
     updateItem,
     removeItem,
+    restoreItem,
     markDownloaded,
     clearDownloaded,
     markViewed,

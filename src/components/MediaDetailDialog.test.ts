@@ -24,6 +24,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
+import { useViewerStore } from '@/stores/viewer'
 
 const mounted: Array<{ unmount: () => void; host: HTMLElement }> = []
 
@@ -130,7 +131,7 @@ describe('MediaDetailDialog gallery', () => {
     const section = document.querySelector('[data-vv-gallery]')
     expect(section).not.toBeNull()
     expect(section?.querySelector('h3')?.textContent).toBe('作品图集')
-    expect(section?.textContent).toContain('共 3 张 · 可逐张下载原图')
+    expect(section?.textContent).toContain('共 3 张 · 点击放大，左右滑动查看，可逐张下载原图')
     expect(section?.querySelector('.grid')?.className).toContain('grid-cols-2')
     expect(section?.querySelector('.grid')?.className).toContain('sm:grid-cols-3')
     const images = section!.querySelectorAll('img')
@@ -161,6 +162,24 @@ describe('MediaDetailDialog gallery', () => {
     expect(useToastStore().messages.at(-1)?.message).toBe(
       '已开始下载第 1 张原图，可在下载队列查看进度',
     )
+  })
+
+  it('opens the full-screen viewer at the clicked gallery image', async () => {
+    const gallery = makeGalleryItem()
+    await mountDialog([gallery])
+    useUiStore().openDetail(gallery.id)
+    await settle()
+
+    const openers = document.querySelectorAll<HTMLButtonElement>('[data-vv-gallery-open]')
+    expect(openers).toHaveLength(3)
+    expect(openers[1]?.getAttribute('aria-label')).toBe('放大查看第 2 张图片')
+    click(openers[1]!)
+
+    const viewer = useViewerStore()
+    expect(viewer.open).toBe(true)
+    expect(viewer.item?.id).toBe(gallery.id)
+    expect(viewer.images).toEqual(galleryImages)
+    expect(viewer.index).toBe(1)
   })
 
   it('starts every gallery image without an itemId and reports the batch', async () => {
@@ -220,6 +239,7 @@ describe('MediaDetailDialog inline video', () => {
     const section = document.querySelector('[data-vv-inline-video]')
     expect(section).not.toBeNull()
     expect(section?.querySelector('h3')?.textContent).toContain('内嵌播放')
+    expect(section?.querySelector('[data-vv-inline-fullscreen]')?.textContent).toContain('全屏播放')
     const element = section?.querySelector('video')
     expect(element).not.toBeNull()
     expect(element?.getAttribute('src')).toBe('https://cdn.example/clip.mp4')

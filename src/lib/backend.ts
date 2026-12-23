@@ -2,6 +2,9 @@ import type {
   AppSettings,
   DownloadJob,
   DownloadRequest,
+  HiddenVaultSetupResult,
+  HiddenVaultStatus,
+  HiddenVaultView,
   InstagramCookieStatus,
   LoginSite,
   LoginStateEvent,
@@ -49,6 +52,14 @@ export interface VvBackend {
   setupAccess(password: string): Promise<void>
   unlockAccess(password: string): Promise<void>
   changeAccessPassword(currentPassword: string, newPassword: string): Promise<void>
+  hiddenVaultStatus(): Promise<HiddenVaultStatus>
+  hiddenVaultSetup(password: string, confirmation: string): Promise<HiddenVaultSetupResult>
+  hiddenVaultUnlock(password: string): Promise<HiddenVaultView>
+  hiddenVaultList(): Promise<HiddenVaultView>
+  hiddenVaultLock(): Promise<HiddenVaultStatus>
+  hiddenVaultAdd(item: MediaItem): Promise<HiddenVaultView>
+  hiddenVaultRemove(id: string): Promise<HiddenVaultView>
+  hiddenVaultRecover(recoveryCode: string, newPassword: string, confirmation: string): Promise<HiddenVaultView>
   pickDirectory(defaultPath?: string): Promise<string | null>
   listDownloads(): Promise<DownloadJob[]>
   getNetworkInfo(source: SourceId): Promise<NetworkInfo>
@@ -340,6 +351,38 @@ function createWebBackend(): VvBackend {
       writeStorage(ACCESS_KEY, JSON.stringify(next))
     },
 
+    async hiddenVaultStatus() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultSetup() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultUnlock() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultList() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultLock() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultAdd() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultRemove() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
+    async hiddenVaultRecover() {
+      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+    },
+
     async pickDirectory() {
       throw new Error('浏览器预览无法打开文件夹选择器，请直接填写绝对路径')
     },
@@ -559,6 +602,38 @@ function createTauriBackend(): VvBackend {
 
     async changeAccessPassword(currentPassword, newPassword) {
       await invoke('access_change_password', { currentPassword, newPassword })
+    },
+
+    async hiddenVaultStatus() {
+      return invoke<HiddenVaultStatus>('hidden_vault_status')
+    },
+
+    async hiddenVaultSetup(password, confirmation) {
+      return invoke<HiddenVaultSetupResult>('hidden_vault_setup', { password, confirmation })
+    },
+
+    async hiddenVaultUnlock(password) {
+      return invoke<HiddenVaultView>('hidden_vault_unlock', { password })
+    },
+
+    async hiddenVaultList() {
+      return invoke<HiddenVaultView>('hidden_vault_list')
+    },
+
+    async hiddenVaultLock() {
+      return invoke<HiddenVaultStatus>('hidden_vault_lock')
+    },
+
+    async hiddenVaultAdd(item) {
+      return invoke<HiddenVaultView>('hidden_vault_add', { item })
+    },
+
+    async hiddenVaultRemove(id) {
+      return invoke<HiddenVaultView>('hidden_vault_remove', { id })
+    },
+
+    async hiddenVaultRecover(recoveryCode, newPassword, confirmation) {
+      return invoke<HiddenVaultView>('hidden_vault_recover', { recoveryCode, newPassword, confirmation })
     },
 
     async pickDirectory(defaultPath) {

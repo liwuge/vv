@@ -3,10 +3,12 @@ import { computed, reactive, type Component } from 'vue'
 import {
   ArrowDownToLine,
   ChevronRight,
+  EyeOff,
   Heart,
   History,
   HardDrive,
   LayoutGrid,
+  Lock,
   Play,
   Tag,
   User,
@@ -20,12 +22,15 @@ import { useUiStore } from '@/stores/ui'
 import { useLibraryStore } from '@/stores/library'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useSettingsStore } from '@/stores/settings'
+import { useHiddenStore } from '@/stores/hidden'
+import { DEMO_MODE } from '@/lib/demo'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const ui = useUiStore()
 const library = useLibraryStore()
 const downloads = useDownloadsStore()
 const settings = useSettingsStore()
+const hidden = useHiddenStore()
 
 interface QuickEntry {
   id: QuickView
@@ -46,6 +51,16 @@ const quickEntries: QuickEntry[] = [
 function quickCount(id: QuickView): number {
   if (id === 'downloading') return ui.quickCounts.downloading
   return ui.quickCounts[id]
+}
+
+function isQuickActive(id: QuickView): boolean {
+  return !hidden.browsing && ui.filters.quick === id
+}
+
+function openHidden(): void {
+  if (hidden.busy) return
+  ui.closeMobileSidebar()
+  void hidden.open()
 }
 
 interface Row {
@@ -121,29 +136,57 @@ function toggleFold(key: FoldKey): void {
             type="button"
             class="group flex h-8 w-full items-center gap-2.5 rounded-[5px] px-2 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             :class="
-              ui.filters.quick === entry.id
+              isQuickActive(entry.id)
                 ? 'bg-sidebar-accent text-sidebar-accent-foreground'
                 : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground'
             "
-            :aria-current="ui.filters.quick === entry.id ? 'page' : undefined"
+            :aria-current="isQuickActive(entry.id) ? 'page' : undefined"
             @click="ui.setQuick(entry.id)"
           >
             <component
               :is="entry.icon"
               class="size-4 shrink-0 stroke-[1.7]"
-              :class="ui.filters.quick === entry.id ? 'text-primary' : 'text-muted-foreground'"
+              :class="isQuickActive(entry.id) ? 'text-primary' : 'text-muted-foreground'"
             />
             <span class="flex-1 truncate text-left">{{ entry.label }}</span>
             <span
               class="rounded-[4px] px-1 text-[10.5px] font-medium tabular-nums"
               :class="
-                ui.filters.quick === entry.id
+                isQuickActive(entry.id)
                   ? 'bg-background/80 text-foreground'
                   : 'text-muted-foreground'
               "
             >
               {{ quickCount(entry.id) }}
             </span>
+          </button>
+        </div>
+        <div v-if="!DEMO_MODE" class="mt-1.5 border-t border-sidebar-border/70 pt-1.5">
+          <button
+            type="button"
+            class="group flex h-8 w-full items-center gap-2.5 rounded-[5px] px-2 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            :class="
+              hidden.browsing
+                ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground'
+            "
+            :aria-current="hidden.browsing ? 'page' : undefined"
+            data-vv-hidden-entry
+            @click="openHidden()"
+          >
+            <EyeOff
+              class="size-4 shrink-0 stroke-[1.7]"
+              :class="hidden.browsing ? 'text-primary' : 'text-muted-foreground'"
+            />
+            <span class="flex-1 truncate text-left">隐藏</span>
+            <span
+              v-if="hidden.unlocked"
+              class="rounded-[4px] px-1 text-[10.5px] font-medium tabular-nums"
+              :class="hidden.browsing ? 'bg-background/80 text-foreground' : 'text-muted-foreground'"
+            >
+              {{ hidden.itemCount }}
+            </span>
+            <Lock v-else class="size-3.5 shrink-0 text-muted-foreground/70" />
           </button>
         </div>
       </section>

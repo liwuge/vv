@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   Clock,
   Download,
+  EyeOff,
   Film,
   Folder,
   HardDrive,
@@ -17,6 +18,7 @@ import {
 import type { MediaItem } from '@/lib/types'
 import { SOURCE_META, isImageOnlyMedia, playableMediaUrl } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
+import { DEMO_MODE } from '@/lib/demo'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
@@ -37,6 +39,7 @@ const emit = defineEmits<{
   reveal: []
   favorite: []
   delete: []
+  hide: []
 }>()
 
 const coverFailed = ref(false)
@@ -217,6 +220,19 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           @click="emit('favorite')"
         >
           <Heart class="size-3.5" :class="{ 'fill-current': item.favorite }" />
+        </UiButton>
+
+        <UiButton
+          v-if="!DEMO_MODE"
+          variant="ghost"
+          size="icon-sm"
+          class="size-7 text-muted-foreground"
+          :aria-label="`隐藏 ${item.title}`"
+          title="隐藏（移入隐藏空间）"
+          data-vv-hide-card
+          @click="emit('hide')"
+        >
+          <EyeOff class="size-3.5" />
         </UiButton>
 
         <UiButton

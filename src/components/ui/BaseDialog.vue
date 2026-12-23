@@ -18,17 +18,22 @@ const props = withDefaults(
     open: boolean
     title: string
     description?: string
-    size?: 'sm' | 'md' | 'lg' | 'xl' | 'video'
+    size?: 'sm' | 'md' | 'lg' | 'xl' | 'video' | 'fullscreen'
     icon?: Component
     padded?: boolean
     bodyClass?: string
     hideHeader?: boolean
+    preventOutsideDismiss?: boolean
+    /** When false the dialog stays visually on top of the page but no longer traps focus (used while a full-screen viewer sits above it). */
+    modal?: boolean
   }>(),
   {
     size: 'md',
     padded: true,
     bodyClass: '',
     hideHeader: false,
+    preventOutsideDismiss: false,
+    modal: true,
   },
 )
 
@@ -46,28 +51,49 @@ const widthClass = computed(() => {
       return 'max-w-[980px]'
     case 'video':
       return 'max-w-[1120px]'
+    case 'fullscreen':
+      return 'max-w-none'
     default:
       return 'max-w-[560px]'
   }
 })
+
+const isFullscreen = computed(() => props.size === 'fullscreen')
+
+function onPointerDownOutside(event: Event): void {
+  if (props.preventOutsideDismiss) event.preventDefault()
+}
+
+function onFocusOutside(event: Event): void {
+  if (props.preventOutsideDismiss) event.preventDefault()
+}
 </script>
 
 <template>
-  <DialogRoot :open="props.open" @update:open="emit('update:open', $event)">
+  <DialogRoot :open="props.open" :modal="props.modal" @update:open="emit('update:open', $event)">
     <DialogPortal>
-      <DialogOverlay class="vv-dialog-overlay" />
+      <DialogOverlay v-if="!isFullscreen" class="vv-dialog-overlay" />
       <DialogContent
+        @pointer-down-outside="onPointerDownOutside"
+        @focus-outside="onFocusOutside"
         :class="
           cn(
-            'vv-dialog-content w-[calc(100vw-24px)] overflow-hidden',
-            widthClass,
-            props.hideHeader ? 'max-h-[92vh]' : 'max-h-[min(88vh,900px)]',
+            'vv-dialog-content overflow-hidden',
+            isFullscreen
+              ? 'vv-dialog-fullscreen h-screen w-screen max-w-none max-h-none rounded-none border-0 bg-black p-0 shadow-none'
+              : [
+                  'w-[calc(100vw-24px)]',
+                  widthClass,
+                  props.hideHeader ? 'max-h-[92vh]' : 'max-h-[min(88vh,900px)]',
+                ],
           )
         "
       >
         <DialogDescription :class="props.description ? 'sr-only' : 'sr-only'">
           {{ props.description || props.title }}
         </DialogDescription>
+
+        <DialogTitle v-if="props.hideHeader" class="sr-only">{{ props.title }}</DialogTitle>
 
         <template v-if="!props.hideHeader">
           <header class="flex shrink-0 items-start gap-3 border-b border-border px-5 py-4">

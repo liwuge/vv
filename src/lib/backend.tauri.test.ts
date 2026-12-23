@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MediaItem } from './types'
 
 const invoke = vi.hoisted(() => vi.fn())
 const listen = vi.hoisted(() => vi.fn())
@@ -86,5 +87,78 @@ describe('tauri backend Instagram cookie commands', () => {
     listenCallback({ payload: event })
     expect(handler).toHaveBeenCalledWith(event)
     expect(unsubscribe).toBe(stop)
+  })
+})
+
+describe('tauri backend hidden vault commands', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    invoke.mockReset()
+    listen.mockReset()
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+  })
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  })
+
+  it('invokes every hidden vault command with the exact payloads', async () => {
+    const { getBackend } = await import('./backend')
+    const backend = getBackend()
+    expect(backend.kind).toBe('tauri')
+    const item: MediaItem = {
+      id: 'hidden-1',
+      title: '隐藏条目',
+      source: 'web',
+      sourceUrl: 'https://example.com/hidden-1',
+      performers: [],
+      tags: [],
+      addedAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    }
+    const view = { items: [item], status: { configured: true, unlocked: true } }
+
+    invoke.mockResolvedValueOnce({ configured: true, unlocked: false })
+    await expect(backend.hiddenVaultStatus()).resolves.toEqual({ configured: true, unlocked: false })
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_status', undefined)
+
+    invoke.mockResolvedValueOnce({
+      recoveryCode: 'aaaa-bbbb',
+      status: { configured: true, unlocked: true },
+    })
+    await backend.hiddenVaultSetup('secret-1', 'secret-1')
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_setup', {
+      password: 'secret-1',
+      confirmation: 'secret-1',
+    })
+
+    invoke.mockResolvedValueOnce(view)
+    await backend.hiddenVaultUnlock('secret-1')
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_unlock', { password: 'secret-1' })
+
+    invoke.mockResolvedValueOnce(view)
+    await backend.hiddenVaultList()
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_list', undefined)
+
+    invoke.mockResolvedValueOnce({ configured: true, unlocked: false })
+    await backend.hiddenVaultLock()
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_lock', undefined)
+
+    invoke.mockResolvedValueOnce(view)
+    await backend.hiddenVaultAdd(item)
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_add', { item })
+
+    invoke.mockResolvedValueOnce({ items: [], status: { configured: true, unlocked: true } })
+    await backend.hiddenVaultRemove('hidden-1')
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_remove', { id: 'hidden-1' })
+
+    invoke.mockResolvedValueOnce(view)
+    await backend.hiddenVaultRecover('aaaa-bbbb', 'new-secret', 'new-secret')
+    expect(invoke).toHaveBeenLastCalledWith('hidden_vault_recover', {
+      recoveryCode: 'aaaa-bbbb',
+      newPassword: 'new-secret',
+      confirmation: 'new-secret',
+    })
+    expect(invoke).toHaveBeenCalledTimes(8)
   })
 })
