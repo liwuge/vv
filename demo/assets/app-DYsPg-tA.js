@@ -1,0 +1,1 @@
+import{invoke as e}from"./core-CwBWH9_g.js";var t;{let e=t||={};e.Nsis=`nsis`,e.Msi=`msi`,e.Deb=`deb`,e.Rpm=`rpm`,e.AppImage=`appimage`,e.Pacman=`pacman`,e.App=`app`}async function n(){return e(`plugin:app|version`)}export{n as getVersion};

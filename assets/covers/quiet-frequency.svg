@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071d38"/>
+      <stop offset=".52" stop-color="#0b4471"/>
+      <stop offset="1" stop-color="#4aa5ca"/>
+    </linearGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="64"/></filter>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="12" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  
+  <g filter="url(#soft)" opacity=".7">
+    <circle cx="960" cy="180" r="240" fill="#8fe4ff" opacity=".55"/>
+    <circle cx="130" cy="620" r="290" fill="#052447" opacity=".7"/>
+  </g>
+  <g fill="none" stroke="#e8f8ff">
+    <circle cx="960" cy="170" r="150" stroke-opacity=".24" stroke-width="2"/>
+    <circle cx="960" cy="170" r="245" stroke-opacity=".16" stroke-width="1.5"/>
+    <circle cx="960" cy="170" r="345" stroke-opacity=".12" stroke-width="1.5"/>
+    <circle cx="960" cy="170" r="455" stroke-opacity=".08" stroke-width="1.5"/>
+  </g>
+  <g fill="#e2f6ff">
+    <rect x="112" y="410" width="12" height="120" rx="6" opacity=".25"/>
+    <rect x="142" y="356" width="12" height="174" rx="6" opacity=".35"/>
+    <rect x="172" y="446" width="12" height="84" rx="6" opacity=".22"/>
+    <rect x="202" y="330" width="12" height="200" rx="6" opacity=".4"/>
+    <rect x="232" y="388" width="12" height="142" rx="6" opacity=".28"/>
+    <rect x="262" y="362" width="12" height="168" rx="6" opacity=".32"/>
+    <rect x="292" y="420" width="12" height="110" rx="6" opacity=".22"/>
+    <rect x="322" y="308" width="12" height="222" rx="6" opacity=".38"/>
+    <rect x="352" y="380" width="12" height="150" rx="6" opacity=".26"/>
+  </g>
+  <g fill="none" stroke="#dcf4ff">
+    <path d="M0 590 C 180 550 300 640 480 600 S 780 556 960 596 S 1150 636 1280 594" stroke-opacity=".36" stroke-width="2"/>
+    <path d="M0 632 C 190 596 310 680 500 636 S 800 592 980 630 S 1160 672 1280 630" stroke-opacity=".2" stroke-width="1.5"/>
+  </g>
+
+  <rect width="1280" height="720" filter="url(#grain)" opacity=".15" style="mix-blend-mode:soft-light"/>
+</svg>

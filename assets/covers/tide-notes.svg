@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#061829"/>
+      <stop offset=".52" stop-color="#0d4a62"/>
+      <stop offset="1" stop-color="#42a9aa"/>
+    </linearGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="64"/></filter>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="28" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  
+  <g filter="url(#soft)" opacity=".7">
+    <circle cx="990" cy="140" r="180" fill="#d9f5cf" opacity=".55"/>
+    <circle cx="150" cy="620" r="290" fill="#061d36" opacity=".7"/>
+  </g>
+  <circle cx="990" cy="160" r="92" fill="#e3f4cd" opacity=".85"/>
+  <g fill="none" stroke="#dcf6f0">
+    <circle cx="990" cy="160" r="150" stroke-opacity=".18" stroke-width="2"/>
+    <circle cx="990" cy="160" r="230" stroke-opacity=".1" stroke-width="1.5"/>
+    <path d="M0 470 C 160 430 280 510 460 470 S 780 428 960 468 S 1150 510 1280 470" stroke-opacity=".34" stroke-width="2"/>
+    <path d="M0 536 C 180 496 310 576 490 532 S 800 494 980 534 S 1160 574 1280 536" stroke-opacity=".22" stroke-width="1.5"/>
+    <path d="M0 602 C 200 560 330 642 520 598 S 820 558 1000 598 S 1170 638 1280 602" stroke-opacity=".14" stroke-width="1.5"/>
+  </g>
+  <g fill="#e2f5e0">
+    <rect x="978" y="290" width="24" height="5" rx="2.5" opacity=".35"/>
+    <rect x="972" y="330" width="36" height="5" rx="2.5" opacity=".25"/>
+    <rect x="984" y="370" width="12" height="5" rx="2.5" opacity=".2"/>
+  </g>
+  <g stroke="#e9fff4" stroke-opacity=".16" stroke-width="1"><path d="M110 100 H200 M110 100 V190 M1170 620 H1080 M1170 620 V530"/></g>
+
+  <rect width="1280" height="720" filter="url(#grain)" opacity=".15" style="mix-blend-mode:soft-light"/>
+</svg>
