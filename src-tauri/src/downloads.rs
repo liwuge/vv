@@ -568,6 +568,16 @@ async fn run_ytdlp_task(
     let cookie_jar = crate::x::cookie_jars(app)
         .for_source(source)
         .map(Path::to_path_buf);
+    // MissAV pages are not handled by any yt-dlp extractor. Resolve the page
+    // to its HLS URL first and pass the page as Referer so yt-dlp can fetch the
+    // CDN playlist and segments directly.
+    let mut target = url.to_string();
+    let mut referer: Option<String> = None;
+    if source == "missav" {
+        let hls = crate::missav::hls_for_download(url, settings).await?;
+        target = hls.url;
+        referer = Some(hls.referer);
+    }
     let temp_dir = ytdlp_temp_dir(destination, id);
     if temp_dir.exists() {
         let _ = fs::remove_dir_all(&temp_dir).await;
@@ -583,7 +593,8 @@ async fn run_ytdlp_task(
         settings,
         source,
         cookie_jar.as_deref(),
-        url,
+        &target,
+        referer.as_deref(),
         destination,
         &temp_dir,
         has_ffmpeg,
@@ -602,6 +613,7 @@ async fn run_ytdlp_download(
     source: &str,
     cookie_jar: Option<&Path>,
     url: &str,
+    referer: Option<&str>,
     destination: &Path,
     temp_dir: &Path,
     has_ffmpeg: bool,
@@ -619,7 +631,7 @@ async fn run_ytdlp_download(
     .await;
 
     let mut command = crate::x::build_download_command(
-        exe, settings, cookie_jar, url, temp_dir, has_ffmpeg, source,
+        exe, settings, cookie_jar, url, temp_dir, has_ffmpeg, source, referer,
     );
     let mut child = command
         .spawn()

@@ -36,6 +36,29 @@ describe('tauri backend Instagram cookie commands', () => {
     expect(invoke).toHaveBeenCalledTimes(3)
   })
 
+  it('requests the local HLS proxy URL with the exact arguments', async () => {
+    const { getBackend } = await import('./backend')
+    const backend = getBackend()
+    invoke.mockResolvedValueOnce('http://127.0.0.1:5000/hls/token/master.m3u8')
+
+    await expect(
+      backend.getHlsProxyUrl('https://cdn.example/master.m3u8', 'missav', 'https://missav.ws/en/demo'),
+    ).resolves.toBe('http://127.0.0.1:5000/hls/token/master.m3u8')
+    expect(invoke).toHaveBeenLastCalledWith('hls_proxy_url', {
+      url: 'https://cdn.example/master.m3u8',
+      source: 'missav',
+      referer: 'https://missav.ws/en/demo',
+    })
+
+    invoke.mockResolvedValueOnce('http://127.0.0.1:5000/hls/token/second.m3u8')
+    await backend.getHlsProxyUrl('https://cdn.example/second.m3u8', 'web')
+    expect(invoke).toHaveBeenLastCalledWith('hls_proxy_url', {
+      url: 'https://cdn.example/second.m3u8',
+      source: 'web',
+      referer: null,
+    })
+  })
+
   it('opens the in-app login window and forwards login-state events', async () => {
     const { getBackend } = await import('./backend')
     const backend = getBackend()

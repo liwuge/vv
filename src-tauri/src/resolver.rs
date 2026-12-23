@@ -469,6 +469,17 @@ pub async fn resolve(
         }
     }
 
+    if source == "missav" {
+        match crate::missav::resolve(&url, input, settings).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                warnings.push(format!("MissAV 解析失败（{error}）"));
+                fallback.warnings = warnings;
+                return Ok(fallback);
+            }
+        }
+    }
+
     match build_client(settings, source, Some(Duration::from_secs(25))) {
         Ok(client) => match fetch_html(&client, input).await {
             Ok(html) => {
@@ -808,6 +819,7 @@ fn parse_instagram_media_info(
     let mut has_video = false;
     let mut cover: Option<String> = None;
     let mut video_url: Option<String> = None;
+    let mut images: Vec<String> = Vec::new();
     for node in nodes {
         let is_video = node.get("media_type").and_then(serde_json::Value::as_i64) == Some(2)
             || node
@@ -833,6 +845,11 @@ fn parse_instagram_media_info(
             }
         } else if image.is_some() {
             has_image = true;
+            if let Some(image_url) = &image {
+                if !images.contains(image_url) {
+                    images.push(image_url.clone());
+                }
+            }
         }
         if cover.is_none() {
             cover = image;
@@ -864,6 +881,7 @@ fn parse_instagram_media_info(
         description: (!cleaned_description.is_empty())
             .then(|| truncate_chars(&cleaned_description, 2000)),
         cover_url: cover,
+        images,
         duration_sec: item
             .get("video_duration")
             .and_then(serde_json::Value::as_f64)
@@ -910,6 +928,9 @@ async fn resolve_instagram(
                     }
                     if resolved.duration_sec.is_none() {
                         resolved.duration_sec = fallback.duration_sec;
+                    }
+                    if resolved.images.is_empty() {
+                        resolved.images = fallback.images;
                     }
                     for tag in fallback.tags {
                         push_unique_tag(&mut resolved.tags, &tag);
@@ -1626,7 +1647,7 @@ fn parse_attributes(tag: &str) -> HashMap<String, String> {
     attrs
 }
 
-fn extract_meta(html: &str) -> HashMap<String, String> {
+pub(crate) fn extract_meta(html: &str) -> HashMap<String, String> {
     let re = Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid");
     let mut meta = HashMap::new();
     for tag in re.find_iter(html) {
@@ -1650,7 +1671,7 @@ fn extract_meta(html: &str) -> HashMap<String, String> {
     meta
 }
 
-fn pick<'a>(meta: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+pub(crate) fn pick<'a>(meta: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| meta.get(*key).map(|value| value.as_str()))
 }
@@ -2670,6 +2691,13 @@ mod instagram_media_tests {
         );
         assert_eq!(result.description.as_deref(), Some("#Hsin #WutheingWaves"));
         assert_eq!(result.tags, vec!["Hsin", "WutheingWaves", "图片"]);
+        assert_eq!(
+            result.images,
+            vec![
+                "https://cdn.example/big.jpg".to_string(),
+                "https://cdn.example/second.jpg".to_string()
+            ]
+        );
         assert_eq!(result.year, Some(2026));
         assert!(result.playback_url.is_none());
         assert!(result.download_url.is_none());

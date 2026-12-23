@@ -1,0 +1,291 @@
+import { createApp, nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DownloadJob, DownloadRequest, MediaItem } from '@/lib/types'
+import { createMediaItem } from '@/lib/sources'
+
+const backend = vi.hoisted(() => ({
+  kind: 'tauri' as const,
+  loadLibrary: vi.fn(),
+  saveLibrary: vi.fn(),
+  loadSettings: vi.fn(),
+  saveSettings: vi.fn(),
+  resolveUrl: vi.fn(),
+  getHlsProxyUrl: vi.fn(),
+  startDownload: vi.fn(),
+  listDownloads: vi.fn(),
+  subscribeDownloads: vi.fn(),
+}))
+
+vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
+
+import MediaDetailDialog from './MediaDetailDialog.vue'
+import { useLibraryStore } from '@/stores/library'
+import { useSettingsStore } from '@/stores/settings'
+import { useToastStore } from '@/stores/toast'
+import { useUiStore } from '@/stores/ui'
+
+const mounted: Array<{ unmount: () => void; host: HTMLElement }> = []
+
+const galleryImages = [
+  'https://cdn.example/gallery/one.jpg',
+  'https://cdn.example/gallery/two.png',
+  'https://cdn.example/gallery/three.webp',
+]
+
+function makeItem(overrides: Partial<MediaItem> = {}): MediaItem {
+  return createMediaItem({
+    id: 'item-video',
+    title: 'Clip',
+    source: 'web',
+    sourceUrl: 'https://example.com/watch',
+    updatedAt: '2026-12-23T00:00:00.000Z',
+    ...overrides,
+  })
+}
+
+function makeGalleryItem(): MediaItem {
+  return makeItem({
+    id: 'gallery-item',
+    title: 'Post by yasal_170',
+    source: 'instagram',
+    sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+    tags: ['图片'],
+    coverUrl: 'https://cdn.example/gallery/cover.jpg',
+    images: galleryImages,
+  })
+}
+
+function makeJob(request: DownloadRequest): DownloadJob {
+  return {
+    id: `job-${request.suggestedName}`,
+    ...request,
+    status: 'queued',
+    bytesDownloaded: 0,
+    speedBps: 0,
+    createdAt: '2026-12-23T00:00:00.000Z',
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  }
+}
+
+async function settle(rounds = 6): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+async function mountDialog(items: MediaItem[]): Promise<void> {
+  backend.loadLibrary.mockResolvedValue(items)
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  await useLibraryStore().init()
+  await useSettingsStore().init()
+  const app = createApp(MediaDetailDialog)
+  app.use(pinia)
+  app.mount(host)
+  mounted.push({ unmount: () => app.unmount(), host })
+}
+
+function click(target: Element): void {
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+}
+
+function buttonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+    button.textContent?.includes(text),
+  )
+}
+
+beforeEach(() => {
+  backend.loadLibrary.mockReset().mockResolvedValue([])
+  backend.saveLibrary.mockReset().mockResolvedValue(undefined)
+  backend.loadSettings.mockReset().mockResolvedValue(null)
+  backend.saveSettings.mockReset().mockResolvedValue(undefined)
+  backend.resolveUrl.mockReset()
+  backend.getHlsProxyUrl.mockReset().mockImplementation(async (url: string) => url)
+  backend.startDownload.mockReset().mockImplementation(async (request: DownloadRequest) => makeJob(request))
+  backend.listDownloads.mockReset().mockResolvedValue([])
+  backend.subscribeDownloads.mockReset().mockResolvedValue(() => {})
+})
+
+afterEach(() => {
+  for (const { unmount, host } of mounted.splice(0)) {
+    unmount()
+    host.remove()
+  }
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+describe('MediaDetailDialog gallery', () => {
+  it('renders the numbered gallery and downloads one image without an itemId', async () => {
+    const gallery = makeGalleryItem()
+    await mountDialog([gallery])
+    useUiStore().openDetail(gallery.id)
+    await settle()
+
+    const section = document.querySelector('[data-vv-gallery]')
+    expect(section).not.toBeNull()
+    expect(section?.querySelector('h3')?.textContent).toBe('作品图集')
+    expect(section?.textContent).toContain('共 3 张 · 可逐张下载原图')
+    expect(section?.querySelector('.grid')?.className).toContain('grid-cols-2')
+    expect(section?.querySelector('.grid')?.className).toContain('sm:grid-cols-3')
+    const images = section!.querySelectorAll('img')
+    expect(images).toHaveLength(3)
+    expect(images[0]?.getAttribute('src')).toBe(galleryImages[0])
+    expect(images[0]?.getAttribute('loading')).toBe('lazy')
+    expect(section?.textContent).toContain('1 / 3')
+
+    const buttons = section!.querySelectorAll<HTMLButtonElement>('[data-vv-gallery-download]')
+    expect(buttons).toHaveLength(3)
+    expect(buttons[0]?.textContent).toContain('下载第 1 张原图')
+    expect(document.querySelector('[data-vv-image-only-note]')?.textContent).toContain(
+      '可在下方逐张下载原图',
+    )
+
+    click(buttons[0]!)
+    await settle()
+
+    expect(backend.startDownload).toHaveBeenCalledTimes(1)
+    const request = backend.startDownload.mock.calls[0]?.[0] as DownloadRequest
+    expect(request).toEqual({
+      url: galleryImages[0],
+      suggestedName: 'gallery-demo-01.jpg',
+      source: 'instagram',
+      kind: 'http',
+    })
+    expect(request.itemId).toBeUndefined()
+    expect(useToastStore().messages.at(-1)?.message).toBe(
+      '已开始下载第 1 张原图，可在下载队列查看进度',
+    )
+  })
+
+  it('starts every gallery image without an itemId and reports the batch', async () => {
+    const gallery = makeGalleryItem()
+    await mountDialog([gallery])
+    useUiStore().openDetail(gallery.id)
+    await settle()
+
+    const all = document.querySelector<HTMLButtonElement>('[data-vv-gallery-download-all]')
+    expect(all).not.toBeNull()
+    click(all!)
+    await settle(30)
+
+    expect(backend.startDownload).toHaveBeenCalledTimes(3)
+    const requests = backend.startDownload.mock.calls.map((call) => call[0] as DownloadRequest)
+    expect(requests.map((request) => request.url)).toEqual(galleryImages)
+    expect(requests.map((request) => request.suggestedName)).toEqual([
+      'gallery-demo-01.jpg',
+      'gallery-demo-02.jpg',
+      'gallery-demo-03.jpg',
+    ])
+    expect(requests.every((request) => request.itemId === undefined && request.kind === 'http')).toBe(true)
+    expect(useToastStore().messages.at(-1)?.message).toBe(
+      '已开始下载全部 3 张原图，可在下载队列查看进度',
+    )
+  })
+
+  it('shows the download error when a gallery image cannot be queued', async () => {
+    backend.startDownload.mockRejectedValueOnce(new Error('磁盘已满'))
+    const gallery = makeGalleryItem()
+    await mountDialog([gallery])
+    useUiStore().openDetail(gallery.id)
+    await settle()
+
+    click(document.querySelector('[data-vv-gallery-download]')!)
+    await settle()
+
+    expect(useToastStore().messages.at(-1)?.message).toBe('磁盘已满')
+    expect(useToastStore().messages.at(-1)?.tone).toBe('error')
+  })
+})
+
+describe('MediaDetailDialog inline video', () => {
+  it('renders a direct video source with controls and without autoplay', async () => {
+    const video = makeItem({
+      id: 'video-item',
+      title: 'Inline clip',
+      source: 'x',
+      sourceUrl: 'https://x.com/demo/status/123',
+      playbackUrl: 'https://cdn.example/clip.mp4',
+      coverUrl: 'https://cdn.example/cover.jpg',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+
+    const section = document.querySelector('[data-vv-inline-video]')
+    expect(section).not.toBeNull()
+    expect(section?.querySelector('h3')?.textContent).toContain('内嵌播放')
+    const element = section?.querySelector('video')
+    expect(element).not.toBeNull()
+    expect(element?.getAttribute('src')).toBe('https://cdn.example/clip.mp4')
+    expect(element?.hasAttribute('controls')).toBe(true)
+    expect(element?.hasAttribute('playsinline')).toBe(true)
+    expect(element?.hasAttribute('autoplay')).toBe(false)
+    expect(element?.getAttribute('preload')).toBe('metadata')
+    expect(element?.getAttribute('poster')).toBe('https://cdn.example/cover.jpg')
+  })
+
+  it('routes HLS playback through the backend proxy before attaching the source', async () => {
+    const proxyUrl = 'http://127.0.0.1:5000/hls/token/master.m3u8'
+    backend.getHlsProxyUrl.mockResolvedValue(proxyUrl)
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type: string) =>
+      type === 'application/vnd.apple.mpegurl' ? 'maybe' : '',
+    )
+    const video = makeItem({
+      id: 'hls-item',
+      title: 'MissAV clip',
+      source: 'missav',
+      sourceUrl: 'https://missav.ws/en/abc-123',
+      playbackUrl: 'https://cdn.example/master.m3u8',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+
+    expect(backend.getHlsProxyUrl).toHaveBeenCalledWith(
+      'https://cdn.example/master.m3u8',
+      'missav',
+      'https://missav.ws/en/abc-123',
+    )
+    const element = document.querySelector('[data-vv-inline-video] video')
+    expect(element?.getAttribute('src')).toBe(proxyUrl)
+  })
+
+  it('shows a proxy error and retries HLS setup from the retry button', async () => {
+    backend.getHlsProxyUrl.mockRejectedValueOnce(new Error('代理启动失败'))
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type: string) =>
+      type === 'application/vnd.apple.mpegurl' ? 'maybe' : '',
+    )
+    const video = makeItem({
+      id: 'hls-retry-item',
+      title: 'MissAV clip',
+      source: 'missav',
+      sourceUrl: 'https://missav.ws/en/retry-123',
+      playbackUrl: 'https://cdn.example/retry.m3u8',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+
+    const section = document.querySelector('[data-vv-inline-video]')
+    expect(section?.textContent).toContain('无法获取 HLS 代理地址：代理启动失败')
+    expect(section?.querySelector('video')).toBeNull()
+
+    backend.getHlsProxyUrl.mockResolvedValueOnce('http://127.0.0.1:5000/hls/retry/master.m3u8')
+    const retry = buttonByText(section!, '重试')
+    expect(retry).toBeDefined()
+    click(retry!)
+    await settle()
+
+    expect(backend.getHlsProxyUrl).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-vv-inline-video] video')?.getAttribute('src')).toBe(
+      'http://127.0.0.1:5000/hls/retry/master.m3u8',
+    )
+  })
+})
+

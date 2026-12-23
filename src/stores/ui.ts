@@ -23,6 +23,7 @@ import {
   isHttpUrl,
   isImageOnlyMedia,
   isInstagramSourceUrl,
+  isMissavSourceUrl,
   isYtDlpSourceUrl,
   isXStatusUrl,
   normalizeLinkInput,
@@ -313,6 +314,7 @@ export const useUiStore = defineStore('ui', () => {
         result.playbackUrl ||
           result.downloadUrl ||
           result.coverUrl ||
+          result.images?.length ||
           result.description?.trim() ||
           result.tags?.length ||
           result.performers?.length ||
@@ -337,6 +339,7 @@ export const useUiStore = defineStore('ui', () => {
         tags: mergedTags,
         description: result.description || current.description,
         coverUrl: result.coverUrl || current.coverUrl,
+        images: result.images?.length ? result.images : current.images,
         playbackUrl: result.playbackUrl || current.playbackUrl,
         downloadUrl: result.downloadUrl || current.downloadUrl,
         durationSec: result.durationSec ?? current.durationSec,
@@ -395,8 +398,10 @@ export const useUiStore = defineStore('ui', () => {
       isXStatusUrl(item.sourceUrl) ||
       isInstagramSourceUrl(item.sourceUrl) ||
       isYtDlpSourceUrl(item.sourceUrl) ||
+      isMissavSourceUrl(item.sourceUrl) ||
       item.source === 'instagram' ||
-      item.source === 'ytdlp'
+      item.source === 'ytdlp' ||
+      item.source === 'missav'
     if (wantsYtDlp && isImageOnlyMedia(item)) {
       throw new Error('该帖子是纯图片内容，已保存封面与元数据，暂不支持下载')
     }

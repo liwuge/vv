@@ -33,6 +33,8 @@ export interface VvBackend {
   loadSettings(): Promise<AppSettings | null>
   saveSettings(settings: AppSettings): Promise<void>
   resolveUrl(input: string): Promise<ResolveResult>
+  /** 把受 Referer / CORS 限制的 HLS 地址换成本地代理地址。 */
+  getHlsProxyUrl(url: string, source: SourceId, referer?: string): Promise<string>
   getXStatus(): Promise<XStatus>
   saveXCookies(input: string): Promise<XStatus>
   clearXCookies(): Promise<XStatus>
@@ -250,6 +252,10 @@ function createWebBackend(): VvBackend {
     async resolveUrl(input) {
       await delay(220)
       return resolveLinkLocally(normalizeLinkInput(input))
+    },
+
+    async getHlsProxyUrl(url) {
+      return url
     },
 
     async getXStatus() {
@@ -491,6 +497,10 @@ function createTauriBackend(): VvBackend {
 
     async resolveUrl(input) {
       return invoke<ResolveResult>('resolve_url', { input: normalizeLinkInput(input) })
+    },
+
+    async getHlsProxyUrl(url, source, referer) {
+      return invoke<string>('hls_proxy_url', { url, source, referer: referer ?? null })
     },
 
     async getXStatus() {

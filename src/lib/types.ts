@@ -16,6 +16,8 @@ export interface MediaItem {
   playbackUrl?: string
   downloadUrl?: string
   coverUrl?: string
+  /** 图片帖的全部原图地址（按帖子顺序）。 */
+  images?: string[]
   /** 作者 / 发布者 / 创作者。 */
   author?: string
   /** 出演者，名称均为独立字符串。 */
@@ -139,6 +141,7 @@ export interface ResolveResult {
   tags?: string[]
   description?: string
   coverUrl?: string
+  images?: string[]
   playbackUrl?: string
   downloadUrl?: string
   durationSec?: number

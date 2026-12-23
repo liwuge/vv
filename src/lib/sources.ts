@@ -246,6 +246,11 @@ export function isInstagramSourceUrl(raw: string): boolean {
   return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'instagram'
 }
 
+/** HTTP(S) 的 MissAV 链接（含镜像域名）。 */
+export function isMissavSourceUrl(raw: string): boolean {
+  return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'missav'
+}
+
 /** HTTP(S) 的 yt-dlp 白名单站点链接。 */
 export function isYtDlpSourceUrl(raw: string): boolean {
   return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'ytdlp'
@@ -257,6 +262,7 @@ export interface MediaTypeHintInput {
   localPath?: string
   fileName?: string
   sourceUrl?: string
+  images?: string[]
 }
 
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'flv', 'ogv', 'm3u8'])
@@ -294,7 +300,14 @@ export function inferMediaTypeTags(input: MediaTypeHintInput): string[] {
   const add = (tag: string) => {
     if (!tags.includes(tag)) tags.push(tag)
   }
-  const fields = [input.playbackUrl, input.downloadUrl, input.localPath, input.fileName, input.sourceUrl]
+  const fields = [
+    input.playbackUrl,
+    input.downloadUrl,
+    input.localPath,
+    input.fileName,
+    input.sourceUrl,
+    ...(Array.isArray(input.images) ? input.images : []),
+  ]
   for (const raw of fields) {
     if (typeof raw !== 'string' || !raw.trim()) continue
     const type = mediaTypeForExtension(mediaExtension(raw))
@@ -346,9 +359,10 @@ export function playableMediaUrl(
  * button. A post tagged 视频/GIF is not considered image-only.
  */
 export function isImageOnlyMedia(
-  item: Pick<MediaItem, 'tags' | 'playbackUrl' | 'downloadUrl' | 'localPath'>,
+  item: Pick<MediaItem, 'tags' | 'playbackUrl' | 'downloadUrl' | 'localPath'> & { images?: string[] },
 ): boolean {
   if (item.localPath || item.playbackUrl || item.downloadUrl) return false
+  if (item.images?.length) return true
   const tags = item.tags.map((tag) => tag.trim().toLowerCase())
   return tags.includes('图片') && !tags.includes('视频') && !tags.includes('gif')
 }
@@ -489,6 +503,7 @@ export interface ItemDraft {
   playbackUrl?: string
   downloadUrl?: string
   coverUrl?: string
+  images?: string[]
   author?: string
   performers?: string[]
   tags?: string[]
@@ -527,8 +542,9 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
   const localPath = cleanString(draft.localPath)
   const fileName = cleanString(draft.fileName)
   const sourceUrl = cleanString(draft.sourceUrl) || ''
+  const images = cleanStringList(draft.images).filter((value) => isHttpUrl(value))
   const normalizedTags = cleanStringList(draft.tags)
-  const inferredTags = inferMediaTypeTags({ playbackUrl, downloadUrl, localPath, fileName, sourceUrl })
+  const inferredTags = inferMediaTypeTags({ playbackUrl, downloadUrl, localPath, fileName, sourceUrl, images })
   return {
     // Persisted JSON is untrusted runtime input. Coerce fields here so an
     // older or hand-edited record cannot crash rendering or facet matching.
@@ -539,6 +555,7 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
     playbackUrl,
     downloadUrl,
     coverUrl: cleanString(draft.coverUrl),
+    images: images.length ? images : undefined,
     author: cleanString(draft.author),
     performers: cleanStringList(draft.performers),
     tags: [...new Set([...normalizedTags, ...inferredTags])],

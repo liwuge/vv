@@ -1,6 +1,8 @@
 mod access;
 mod downloads;
+mod hls_proxy;
 mod login_window;
+mod missav;
 mod models;
 mod network;
 mod resolver;
@@ -354,6 +356,16 @@ async fn network_status(app: AppHandle, source: String) -> Result<NetworkInfo, S
 }
 
 #[tauri::command]
+async fn hls_proxy_url(
+    app: AppHandle,
+    url: String,
+    source: String,
+    referer: Option<String>,
+) -> Result<String, String> {
+    hls_proxy::proxy_url(&app, &url, &source, referer.as_deref()).await
+}
+
+#[tauri::command]
 async fn x_open_login_window(app: AppHandle, site: String) -> Result<(), String> {
     login_window::open_login_window(&app, &site).await
 }
@@ -564,6 +576,7 @@ pub fn run() {
             x_open_login_window,
             x_download_tool,
             network_status,
+            hls_proxy_url,
             list_downloads,
             start_download,
             cancel_download,

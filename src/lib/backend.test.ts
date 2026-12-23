@@ -76,6 +76,15 @@ describe('browser preview download simulation', () => {
   })
 })
 
+describe('browser preview HLS proxy', () => {
+  it('returns the original HLS URL without invoking a desktop proxy', async () => {
+    const backend = getBackend()
+    expect(backend.kind).toBe('web')
+    const url = 'https://cdn.example.com/live/index.m3u8?token=1'
+    await expect(backend.getHlsProxyUrl(url, 'missav', 'https://missav.ws/en/demo')).resolves.toBe(url)
+  })
+})
+
 describe('browser preview storage integrity', () => {
   it('surfaces malformed library JSON instead of treating it as a fresh library', async () => {
     const backend = getBackend()

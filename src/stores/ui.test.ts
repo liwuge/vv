@@ -119,6 +119,28 @@ describe('refreshing existing media metadata', () => {
     expect(useToastStore().messages.at(-1)?.message).toBe('来源信息已刷新')
   })
 
+  it('stores gallery images from a refresh and keeps them when a later result omits images', async () => {
+    const images = ['https://cdn.example/gallery/one.jpg', 'https://cdn.example/gallery/two.jpg']
+    mockBackend.resolveUrl.mockResolvedValue(placeholder({ images }))
+    const library = useLibraryStore()
+    const ui = useUiStore()
+
+    const first = await ui.refreshItem(item.id)
+    await library.flush()
+    expect(first?.images).toEqual(images)
+
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'x',
+      sourceUrl: item.sourceUrl,
+      title: 'X 帖子 #123',
+      tags: ['新标签'],
+      warnings: [],
+    })
+    const second = await ui.refreshItem(item.id)
+    await library.flush()
+    expect(second?.images).toEqual(images)
+  })
+
   it('retains existing metadata when the lookup itself rejects', async () => {
     mockBackend.resolveUrl.mockRejectedValue(new Error('解析服务超时'))
     const ui = useUiStore()
@@ -271,6 +293,29 @@ describe('preparing download requests', () => {
     }))).toThrow('该来源没有直接的下载地址')
   })
 
+  it('routes MissAV pages through yt-dlp using the page URL', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({
+      source: 'missav',
+      sourceUrl: 'https://missav.ws/en/abc-123?foo=1',
+      title: 'ABC-123',
+      fileName: undefined,
+    }))).toEqual({
+      url: 'https://missav.ws/en/abc-123?foo=1',
+      kind: 'ytdlp',
+      suggestedName: 'ABC-123.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'web',
+      sourceUrl: 'https://missav.example/en/abc-123',
+      title: 'MissAV 镜像',
+    }))).toEqual({
+      url: 'https://missav.example/en/abc-123',
+      kind: 'ytdlp',
+      suggestedName: 'MissAV 镜像.mp4',
+    })
+  })
+
   it('uses generic yt-dlp success copy when starting an Instagram download', async () => {
     const ui = useUiStore()
     mockBackend.startDownload.mockResolvedValueOnce({
@@ -362,5 +407,34 @@ describe('importing an image-only Instagram carousel', () => {
       coverUrl: liveResult.coverUrl,
     })
     expect(useToastStore().messages.at(-1)?.message).toContain('已添加到资料库')
+  })
+
+  it('keeps every carousel image URL on the imported item', async () => {
+    const images = [
+      'https://cdn.example/gallery/one.jpg',
+      'https://cdn.example/gallery/two.jpg',
+      'https://cdn.example/gallery/three.jpg',
+    ]
+    const liveResult: ResolveResult = {
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+      title: 'Post by yasal_170',
+      images,
+      coverUrl: images[0],
+      warnings: [],
+    }
+    mockBackend.resolveUrl.mockResolvedValue(liveResult)
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mockBackend.saveLibrary.mockClear()
+
+    const result = await ui.importLink(liveResult.sourceUrl)
+    await library.flush()
+
+    expect(result.images).toEqual(images)
+    expect(result.tags).toContain('图片')
+    expect(library.items.find((entry) => entry.id === result.id)?.images).toEqual(images)
+    const saved = mockBackend.saveLibrary.mock.calls[0]?.[0] as MediaItem[]
+    expect(saved.find((entry) => entry.id === result.id)?.images).toEqual(images)
   })
 })

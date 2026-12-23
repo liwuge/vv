@@ -95,6 +95,7 @@ export const useLibraryStore = defineStore('library', () => {
     playbackUrl?: string
     downloadUrl?: string
     coverUrl?: string
+    images?: string[]
     author?: string
     performers?: string[]
     tags?: string[]
@@ -109,6 +110,7 @@ export const useLibraryStore = defineStore('library', () => {
       playbackUrl: resolved.playbackUrl,
       downloadUrl: resolved.downloadUrl,
       coverUrl: resolved.coverUrl,
+      images: resolved.images,
       author: resolved.author,
       performers: resolved.performers || [],
       tags: resolved.tags || [],

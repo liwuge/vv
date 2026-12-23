@@ -831,6 +831,7 @@ pub(crate) fn build_download_command(
     work_dir: &Path,
     has_ffmpeg: bool,
     source: &str,
+    referer: Option<&str>,
 ) -> Command {
     let mut command = Command::new(exe);
     command.args([
@@ -861,6 +862,9 @@ pub(crate) fn build_download_command(
         }
     }
     append_proxy_args(&mut command, settings, source);
+    if let Some(referer) = referer {
+        command.arg("--referer").arg(referer);
+    }
     command.arg(target);
     command
         .current_dir(work_dir)

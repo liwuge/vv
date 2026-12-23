@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   CircleAlert,
   CircleCheck,
@@ -16,9 +16,21 @@ import {
   Trash2,
   Users,
 } from '@lucide/vue'
+import Hls from 'hls.js'
 import type { DownloadJob, MediaItem } from '@/lib/types'
-import { SOURCE_META, downloadableVideoUrl, isImageOnlyMedia, isInstagramSourceUrl, isXStatusUrl, isYtDlpSourceUrl, parseMagnet } from '@/lib/sources'
-import { clampPercent, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
+import {
+  SOURCE_META,
+  downloadableVideoUrl,
+  isHlsUrl,
+  isImageOnlyMedia,
+  isInstagramSourceUrl,
+  isMissavSourceUrl,
+  isXStatusUrl,
+  isYtDlpSourceUrl,
+  parseMagnet,
+} from '@/lib/sources'
+import { clampPercent, errorMessage, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
+import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useLibraryStore } from '@/stores/library'
@@ -31,8 +43,10 @@ const ui = useUiStore()
 const downloads = useDownloadsStore()
 const library = useLibraryStore()
 const toast = useToastStore()
+const backend = getBackend()
 
 const item = computed(() => ui.selectedItem)
+const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
 const coverFailed = ref(false)
 const deleting = ref(false)
 const deleteStage = ref(false)
@@ -43,6 +57,12 @@ const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.v
 const latestJob = computed(() => (item.value ? downloads.jobs.find((job) => job.itemId === item.value?.id) : undefined))
 const progressJob = computed(() => activeJob.value ?? latestJob.value)
 const imageOnly = computed(() => (item.value ? isImageOnlyMedia(item.value) : false))
+const galleryImages = computed<string[]>(() => {
+  const current = item.value
+  if (!current) return []
+  if (current.images?.length) return current.images
+  return imageOnly.value && current.coverUrl ? [current.coverUrl] : []
+})
 const canDownload = computed(() => {
   const current = item.value
   if (!current) return false
@@ -50,7 +70,8 @@ const canDownload = computed(() => {
     isXStatusUrl(current.sourceUrl) ||
     isInstagramSourceUrl(current.sourceUrl) ||
     isYtDlpSourceUrl(current.sourceUrl) ||
-    ['instagram', 'ytdlp'].includes(current.source)
+    isMissavSourceUrl(current.sourceUrl) ||
+    ['instagram', 'ytdlp', 'missav'].includes(current.source)
   return Boolean(
     parseMagnet(current.sourceUrl) ||
       parseMagnet(current.downloadUrl || '') ||
@@ -125,6 +146,231 @@ function editFromDetail(): void {
   ui.openEditor(id)
 }
 
+const GALLERY_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif'])
+
+function galleryStem(target: MediaItem): string {
+  let segment = ''
+  try {
+    const parts = new URL(target.sourceUrl).pathname.split('/').filter(Boolean)
+    segment = decodeURIComponent(parts[parts.length - 1] || '')
+  } catch {
+    segment = ''
+  }
+  const safe = (segment || target.title || 'gallery')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\.+$/, '')
+    .trim()
+  return (safe || 'gallery').slice(0, 80)
+}
+
+function galleryDownloadName(target: MediaItem, url: string, index: number): string {
+  let extension = 'jpg'
+  // Instagram 的 CDN 地址常以 .heic 结尾，但返回的其实是 JPEG。
+  if (target.source !== 'instagram') {
+    try {
+      const candidate = new URL(url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+      if (candidate && GALLERY_IMAGE_EXTENSIONS.has(candidate)) extension = candidate
+    } catch {
+      // 无法解析 URL 时沿用 jpg。
+    }
+  }
+  const number = String(index + 1).padStart(2, '0')
+  return `${galleryStem(target)}-${number}.${extension}`
+}
+
+const galleryDownloadingIndex = ref<number | null>(null)
+const galleryDownloadingAll = ref(false)
+
+async function downloadGalleryImage(imageUrl: string, index: number): Promise<void> {
+  const current = item.value
+  if (!current || galleryDownloadingAll.value) return
+  galleryDownloadingIndex.value = index
+  try {
+    // 不带 itemId：下载单张原图不能把图片地址写进条目的 localPath。
+    await downloads.start({
+      url: imageUrl,
+      suggestedName: galleryDownloadName(current, imageUrl, index),
+      source: current.source,
+      kind: 'http',
+    })
+    toast.success(`已开始下载第 ${index + 1} 张原图，可在下载队列查看进度`)
+  } catch (error) {
+    toast.error(errorMessage(error))
+  } finally {
+    if (galleryDownloadingIndex.value === index) galleryDownloadingIndex.value = null
+  }
+}
+
+async function downloadAllGalleryImages(): Promise<void> {
+  const current = item.value
+  if (!current || galleryDownloadingAll.value) return
+  const images = galleryImages.value
+  if (!images.length) return
+  galleryDownloadingAll.value = true
+  let started = 0
+  let firstError = ''
+  for (let index = 0; index < images.length; index += 1) {
+    try {
+      await downloads.start({
+        url: images[index],
+        suggestedName: galleryDownloadName(current, images[index], index),
+        source: current.source,
+        kind: 'http',
+      })
+      started += 1
+    } catch (error) {
+      if (!firstError) firstError = errorMessage(error)
+    }
+  }
+  galleryDownloadingAll.value = false
+  if (started === images.length) {
+    toast.success(`已开始下载全部 ${started} 张原图，可在下载队列查看进度`)
+  } else if (started > 0) {
+    toast.info(`已开始下载 ${started} 张原图，${images.length - started} 张未能加入队列${firstError ? `：${firstError}` : ''}`)
+  } else {
+    toast.error(firstError || '无法开始下载原图')
+  }
+}
+
+const inlineVideoEl = ref<HTMLVideoElement | null>(null)
+const inlineLoading = ref(false)
+const inlineError = ref('')
+let inlineHls: Hls | null = null
+let inlineSetupToken = 0
+
+const inlineRawUrl = computed(() => {
+  const current = item.value
+  if (!current || !playable.value || imageOnly.value) return ''
+  if (isTauri.value && current.localPath) return current.localPath
+  return ui.playableUrlFor(current) || ''
+})
+
+function inlineIsLocalSource(url: string): boolean {
+  return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(url)
+}
+
+function teardownInlineVideo(): void {
+  if (inlineHls) {
+    inlineHls.destroy()
+    inlineHls = null
+  }
+  const video = inlineVideoEl.value
+  if (video) {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+  }
+}
+
+function resetInlineState(): void {
+  inlineLoading.value = false
+  inlineError.value = ''
+}
+
+async function setupInlineVideo(): Promise<void> {
+  const token = ++inlineSetupToken
+  teardownInlineVideo()
+  resetInlineState()
+
+  const current = item.value
+  if (!ui.detailOpen || !current) return
+  const raw = inlineRawUrl.value
+  if (!raw) return
+
+  const hlsKind = isHlsUrl(raw)
+  const local = inlineIsLocalSource(raw)
+  if (local && !isTauri.value) {
+    inlineError.value = '这是保存在本机的文件，浏览器预览无法直接读取。'
+    return
+  }
+
+  await nextTick()
+  if (token !== inlineSetupToken) return
+  const video = inlineVideoEl.value
+  if (!video) return
+
+  inlineLoading.value = true
+  try {
+    if (hlsKind) {
+      let proxied = raw
+      try {
+        proxied = await backend.getHlsProxyUrl(raw, current.source, current.sourceUrl)
+      } catch (cause) {
+        if (token !== inlineSetupToken) return
+        inlineLoading.value = false
+        inlineError.value = `无法获取 HLS 代理地址：${errorMessage(cause)}`
+        return
+      }
+      if (token !== inlineSetupToken) return
+      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
+      if (!nativeHls && Hls.isSupported()) {
+        const instance = new Hls({ enableWorker: true, capLevelToPlayerSize: true })
+        inlineHls = instance
+        instance.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || token !== inlineSetupToken) return
+          inlineLoading.value = false
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            inlineError.value = '网络错误：无法加载 HLS 视频流。地址可能已失效或不允许跨域访问。'
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            inlineError.value = 'HLS 视频解码失败。可以重试，或改用内置播放器打开。'
+          } else {
+            inlineError.value = 'HLS 播放器无法继续读取该视频流。'
+          }
+          inlineHls?.destroy()
+          inlineHls = null
+        })
+        instance.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (token === inlineSetupToken) inlineLoading.value = false
+        })
+        instance.loadSource(proxied)
+        instance.attachMedia(video)
+        return
+      }
+      if (nativeHls) {
+        video.src = proxied
+        video.load()
+        return
+      }
+      inlineLoading.value = false
+      inlineError.value = '当前 WebView 不支持 HLS 播放，请在支持 HLS 的浏览器或桌面端中打开。'
+      return
+    }
+
+    let src = raw
+    if (local && isTauri.value) {
+      const { convertFileSrc } = await import('@tauri-apps/api/core')
+      if (token !== inlineSetupToken) return
+      const localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+      src = convertFileSrc(localPath)
+    }
+    if (token !== inlineSetupToken) return
+    video.src = src
+    video.load()
+  } catch (cause) {
+    if (token !== inlineSetupToken) return
+    inlineLoading.value = false
+    inlineError.value = `视频初始化失败：${errorMessage(cause)}`
+  }
+}
+
+function onInlineVideoError(): void {
+  if (!item.value || inlineError.value) return
+  inlineLoading.value = false
+  const code = inlineVideoEl.value?.error?.code
+  if (code === 2) inlineError.value = '网络错误：视频地址无法访问，或服务器拒绝了跨域读取。'
+  else if (code === 3) inlineError.value = '视频解码失败：文件可能损坏，或编码格式不受当前环境支持。'
+  else if (code === 4) inlineError.value = '无法播放：这个地址不是可播放的视频，或该格式不受支持。'
+  else inlineError.value = '视频加载失败，请检查地址是否仍然有效。'
+  if (inlineHls) {
+    inlineHls.destroy()
+    inlineHls = null
+  }
+}
+
+function retryInlineVideo(): void {
+  void setupInlineVideo()
+}
+
 async function viewQueue(): Promise<void> {
   resetDialogState()
   ui.closeDetail()
@@ -146,6 +392,26 @@ async function remove(): Promise<void> {
     deleting.value = false
   }
 }
+
+watch(
+  () => [ui.detailOpen, item.value?.id, item.value?.sourceUrl, item.value?.source, inlineRawUrl.value] as const,
+  async ([open]) => {
+    if (open) {
+      await nextTick()
+      await setupInlineVideo()
+    } else {
+      inlineSetupToken += 1
+      teardownInlineVideo()
+      resetInlineState()
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  inlineSetupToken += 1
+  teardownInlineVideo()
+})
 </script>
 
 <template>
@@ -250,7 +516,7 @@ async function remove(): Promise<void> {
           </UiButton>
         </div>
         <p v-if="!playable && imageOnly" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground" data-vv-image-only-note>
-          这是图片帖：已保存封面与元数据；当前版本不支持图片下载或浏览相册。
+          这是图片帖：已保存封面与元数据，可在下方逐张下载原图。
         </p>
         <p v-else-if="!playable" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground">
           该条目还没有可用的媒体地址。可尝试“刷新来源”，或先把文件下载到本地。
@@ -296,6 +562,93 @@ async function remove(): Promise<void> {
           </UiButton>
         </div>
       </div>
+
+      <section v-if="galleryImages.length" data-vv-gallery class="overflow-hidden rounded-[6px] border border-border">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2.5">
+          <div class="min-w-0">
+            <h3 class="text-[12px] font-semibold text-foreground">作品图集</h3>
+            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ galleryImages.length }} 张 · 可逐张下载原图</p>
+          </div>
+          <UiButton
+            variant="outline"
+            size="sm"
+            data-vv-gallery-download-all
+            :disabled="galleryDownloadingAll"
+            @click="downloadAllGalleryImages()"
+          >
+            <LoaderCircle v-if="galleryDownloadingAll" class="size-3 animate-spin" />
+            <Download v-else class="size-3" />
+            下载全部原图
+          </UiButton>
+        </div>
+        <div class="grid grid-cols-2 gap-3 p-3 sm:grid-cols-3">
+          <div
+            v-for="(imageUrl, index) in galleryImages"
+            :key="`${index}-${imageUrl}`"
+            class="overflow-hidden rounded-[6px] border border-border bg-muted/40"
+          >
+            <div class="relative aspect-[3/4] w-full overflow-hidden bg-muted">
+              <img
+                :src="imageUrl"
+                :alt="`${item.title} 第 ${index + 1} 张`"
+                loading="lazy"
+                class="size-full object-cover"
+              />
+              <span class="absolute left-1.5 top-1.5 rounded-[4px] bg-black/60 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-white backdrop-blur-sm">
+                {{ index + 1 }} / {{ galleryImages.length }}
+              </span>
+            </div>
+            <div class="p-2">
+              <UiButton
+                variant="outline"
+                size="sm"
+                class="w-full"
+                data-vv-gallery-download
+                :disabled="galleryDownloadingAll || galleryDownloadingIndex === index"
+                @click="downloadGalleryImage(imageUrl, index)"
+              >
+                <LoaderCircle v-if="galleryDownloadingIndex === index" class="size-3 animate-spin" />
+                <Download v-else class="size-3" />
+                下载第 {{ index + 1 }} 张原图
+              </UiButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="inlineRawUrl" data-vv-inline-video class="overflow-hidden rounded-[6px] border border-border">
+        <div class="flex items-center justify-between border-b border-border/70 px-3 py-2">
+          <h3 class="text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">内嵌播放</h3>
+          <span v-if="inlineLoading" class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <LoaderCircle class="size-3 animate-spin" />
+            正在准备视频…
+          </span>
+        </div>
+        <div class="relative bg-black">
+          <video
+            v-if="!inlineError"
+            ref="inlineVideoEl"
+            class="aspect-video w-full bg-black object-contain outline-none"
+            controls
+            playsinline
+            preload="metadata"
+            :poster="item.coverUrl || undefined"
+            :aria-label="`${item.title} 内嵌播放`"
+            @loadedmetadata="inlineLoading = false"
+            @canplay="inlineLoading = false"
+            @playing="inlineLoading = false"
+            @waiting="inlineLoading = true"
+            @error="onInlineVideoError"
+          ></video>
+          <div v-else class="flex flex-col items-center gap-2 px-4 py-8 text-center">
+            <p class="text-[12px] leading-[18px] text-destructive">{{ inlineError }}</p>
+            <UiButton variant="outline" size="sm" @click="retryInlineVideo()">
+              <RefreshCw class="size-3" />
+              重试
+            </UiButton>
+          </div>
+        </div>
+      </section>
 
       <div class="rounded-[6px] border border-border">
         <div class="flex items-center justify-between border-b border-border/70 px-3 py-2">

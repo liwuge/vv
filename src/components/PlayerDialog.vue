@@ -129,6 +129,16 @@ async function setupSource(): Promise<void> {
   loading.value = true
   try {
     if (hlsKind) {
+      let proxied = raw
+      try {
+        proxied = await backend.getHlsProxyUrl(raw, current.source, current.sourceUrl)
+      } catch (cause) {
+        if (token !== setupToken) return
+        loading.value = false
+        error.value = cause instanceof Error ? `无法获取 HLS 代理地址：${cause.message}` : '无法获取 HLS 代理地址'
+        return
+      }
+      if (token !== setupToken) return
       const mod = await import('hls.js')
       if (token !== setupToken) return
       const Hls = mod.default
@@ -136,7 +146,7 @@ async function setupSource(): Promise<void> {
       if (!nativeHls && Hls.isSupported()) {
         const instance = new Hls({ enableWorker: true, capLevelToPlayerSize: true })
         hls = instance
-        resolvedUrl.value = raw
+        resolvedUrl.value = proxied
         instance.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal || token !== setupToken) return
           loading.value = false
@@ -153,13 +163,13 @@ async function setupSource(): Promise<void> {
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
           if (token === setupToken) loading.value = false
         })
-        instance.loadSource(raw)
+        instance.loadSource(proxied)
         instance.attachMedia(video)
         return
       }
       if (nativeHls) {
-        resolvedUrl.value = raw
-        video.src = raw
+        resolvedUrl.value = proxied
+        video.src = proxied
         video.load()
         return
       }

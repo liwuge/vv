@@ -17,6 +17,7 @@ import {
   isHttpUrl,
   isImageOnlyMedia,
   isInstagramSourceUrl,
+  isMissavSourceUrl,
   isXStatusUrl,
   isYtDlpSourceUrl,
   normalizeLinkInput,
@@ -78,6 +79,13 @@ describe('link normalization and source detection', () => {
     expect(isYtDlpSourceUrl('ftp://youtube.com/watch?v=demo')).toBe(false)
     expect(isInstagramSourceUrl('javascript:alert(1)')).toBe(false)
     expect(isYtDlpSourceUrl('https://example.com/watch')).toBe(false)
+  })
+
+  it('recognises MissAV source URLs without treating other hosts as MissAV', () => {
+    expect(isMissavSourceUrl('https://missav.ws/en/demo')).toBe(true)
+    expect(isMissavSourceUrl('missav.example/video/demo')).toBe(true)
+    expect(isMissavSourceUrl('https://example.com/missav')).toBe(false)
+    expect(isMissavSourceUrl('ftp://missav.ws/demo')).toBe(false)
   })
 
   it('recognizes direct video and HLS URLs even with query strings', () => {
@@ -167,6 +175,27 @@ describe('automatic media type tags', () => {
     expect(isImageOnlyMedia({ ...image, downloadUrl: 'https://cdn.example/video.mp4' })).toBe(false)
     expect(isImageOnlyMedia({ ...image, localPath: '/tmp/photo.jpg' })).toBe(false)
     expect(isImageOnlyMedia({ ...image, tags: ['视频'] })).toBe(false)
+  })
+
+  it('cleans gallery image lists and treats posts with images as image-only', () => {
+    const gallery = createMediaItem({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+      title: 'Gallery',
+      tags: ['收藏'],
+      images: [
+        ' https://cdn.example/one.jpg ',
+        'https://cdn.example/one.jpg',
+        'https://cdn.example/two.webp',
+        'javascript:alert(1)',
+        'not a url',
+        '',
+      ],
+    })
+    expect(gallery.images).toEqual(['https://cdn.example/one.jpg', 'https://cdn.example/two.webp'])
+    expect(gallery.tags).toEqual(['收藏', '图片'])
+    expect(isImageOnlyMedia(gallery)).toBe(true)
+    expect(createMediaItem({ source: 'instagram', title: 'No images', tags: ['图片'] }).images).toBeUndefined()
   })
 })
 
