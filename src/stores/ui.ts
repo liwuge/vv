@@ -21,6 +21,7 @@ import {
 import {
   downloadableVideoUrl,
   isHttpUrl,
+  isImageOnlyMedia,
   isInstagramSourceUrl,
   isYtDlpSourceUrl,
   isXStatusUrl,
@@ -396,6 +397,9 @@ export const useUiStore = defineStore('ui', () => {
       isYtDlpSourceUrl(item.sourceUrl) ||
       item.source === 'instagram' ||
       item.source === 'ytdlp'
+    if (wantsYtDlp && isImageOnlyMedia(item)) {
+      throw new Error('该帖子是纯图片内容，已保存封面与元数据，暂不支持下载')
+    }
     if (wantsYtDlp && isHttpUrl(normalizedSourceUrl)) {
       const stem = (item.fileName?.trim() || item.title.trim() || 'video')
         .replace(/\.(mp4|webm|mov|m4v|ogv|mkv)$/i, '')

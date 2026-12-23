@@ -1,7 +1,7 @@
 import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { InstagramCookieStatus, XStatus, XToolProgressEvent } from '@/lib/types'
+import type { InstagramCookieStatus, LoginStateEvent, XStatus, XToolProgressEvent } from '@/lib/types'
 
 const backend = vi.hoisted(() => ({
   kind: 'tauri',
@@ -10,11 +10,11 @@ const backend = vi.hoisted(() => ({
   downloadXTool: vi.fn(),
   saveXCookies: vi.fn(),
   clearXCookies: vi.fn(),
-  importXCookiesFromBrowser: vi.fn(),
   getInstagramCookieStatus: vi.fn(),
   saveInstagramCookies: vi.fn(),
   clearInstagramCookies: vi.fn(),
-  importInstagramCookiesFromBrowser: vi.fn(),
+  openLoginWindow: vi.fn(),
+  subscribeLoginState: vi.fn(),
   saveSettings: vi.fn(),
   loadSettings: vi.fn(),
 }))
@@ -84,13 +84,13 @@ beforeEach(() => {
   backend.downloadXTool.mockReset()
   backend.saveXCookies.mockReset().mockResolvedValue(makeXStatus({ cookieSaved: true, cookieCount: 1, hasAuthToken: true, hasCt0: true }))
   backend.clearXCookies.mockReset().mockResolvedValue(makeXStatus())
-  backend.importXCookiesFromBrowser.mockReset()
+  backend.openLoginWindow.mockReset().mockResolvedValue(undefined)
+  backend.subscribeLoginState.mockReset().mockResolvedValue(() => {})
   backend.getInstagramCookieStatus.mockReset().mockResolvedValue(makeInstagramStatus())
   backend.saveInstagramCookies.mockReset().mockResolvedValue(
     makeInstagramStatus({ cookieSaved: true, cookieCount: 3, hasSessionId: true, hasCsrftoken: true }),
   )
   backend.clearInstagramCookies.mockReset().mockResolvedValue(makeInstagramStatus())
-  backend.importInstagramCookiesFromBrowser.mockReset()
   backend.saveSettings.mockReset().mockResolvedValue(undefined)
   backend.loadSettings.mockReset().mockResolvedValue(null)
 })
@@ -276,36 +276,75 @@ describe('SettingsDialog X tool downloads', () => {
     expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain('X Cookie 已清除。')
   })
 
-  it('imports X cookies from Chrome, disables the browser buttons while waiting, and reports failures', async () => {
-    let resolveImport!: (value: XStatus) => void
-    backend.importXCookiesFromBrowser.mockImplementation(
-      () => new Promise<XStatus>((resolve) => { resolveImport = resolve }),
+  it('opens the X login window, waits for login, and saves cookies from the done event', async () => {
+    let resolveOpen!: () => void
+    backend.openLoginWindow.mockImplementation(
+      () => new Promise<void>((resolve) => { resolveOpen = resolve }),
     )
     mountDialog()
     const ui = useUiStore()
     ui.openSettings('x')
     await settle()
+    const handler = backend.subscribeLoginState.mock.calls[0]?.[0] as (event: LoginStateEvent) => void
+    expect(typeof handler).toBe('function')
 
-    click('[data-vv-x-import-chrome]')
+    click('[data-vv-x-open-login]')
     await settle()
-    expect(backend.importXCookiesFromBrowser).toHaveBeenCalledWith('chrome')
-    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-chrome]')?.disabled).toBe(true)
-    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-edge]')?.disabled).toBe(true)
+    expect(backend.openLoginWindow).toHaveBeenCalledWith('x')
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-open-login]')?.disabled).toBe(true)
+
+    handler({ site: 'x', state: 'opened', message: null })
+    await nextTick()
+    expect(document.querySelector('[data-vv-x-login-pending]')).not.toBeNull()
+
+    resolveOpen()
+    await settle(8)
+    expect(document.querySelector('[data-vv-x-login-pending]')?.textContent).toContain('X 登录窗口已打开')
+    expect(document.querySelector<HTMLTextAreaElement>('#vv-settings-x-cookies')?.disabled).toBe(true)
     expect(document.querySelector<HTMLButtonElement>('[data-vv-x-save-cookies]')?.disabled).toBe(true)
 
-    resolveImport(makeXStatus({ cookieSaved: true, cookieCount: 11, hasAuthToken: true, hasCt0: true }))
+    backend.getXStatus.mockResolvedValueOnce(
+      makeXStatus({ cookieSaved: true, cookieCount: 11, hasAuthToken: true, hasCt0: true }),
+    )
+    handler({
+      site: 'x',
+      state: 'done',
+      message: '已从 X 登录窗口获取并保存 11 条 Cookie（含 auth_token 与 ct0）。',
+    })
     await settle(8)
     expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain(
-      '已从 Chrome 读取并保存 X Cookie（11 条，含 auth_token 与 ct0）。',
+      '已从 X 登录窗口获取并保存 11 条 Cookie（含 auth_token 与 ct0）。',
     )
-    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-chrome]')?.disabled).toBe(false)
+    expect(document.querySelector('[data-vv-x-login-pending]')).toBeNull()
+    expect(backend.getXStatus).toHaveBeenCalledTimes(2)
+    expect(document.querySelector<HTMLTextAreaElement>('#vv-settings-x-cookies')?.disabled).toBe(false)
+  })
 
-    backend.importXCookiesFromBrowser.mockRejectedValueOnce('无法读取 Chrome Cookie：钥匙串授权被拒绝')
-    click('[data-vv-x-import-edge]')
+  it('shows detailed X login-window failures and clears pending state on cancel and error events', async () => {
+    backend.openLoginWindow.mockRejectedValueOnce('无法创建登录窗口：窗口管理器不可用')
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    click('[data-vv-x-open-login]')
     await settle(8)
-    expect(backend.importXCookiesFromBrowser).toHaveBeenLastCalledWith('edge')
-    expect(document.body.textContent).toContain('无法读取 Chrome Cookie：钥匙串授权被拒绝')
-    expect(document.body.textContent).not.toContain('从 Edge 读取 X Cookie 失败')
+    expect(document.body.textContent).toContain('无法创建登录窗口：窗口管理器不可用')
+    expect(document.body.textContent).not.toContain('打开 X 登录窗口失败')
+
+    backend.openLoginWindow.mockResolvedValueOnce(undefined)
+    click('[data-vv-x-open-login]')
+    await settle()
+    expect(document.querySelector('[data-vv-x-login-pending]')).not.toBeNull()
+
+    const handler = backend.subscribeLoginState.mock.calls[0]?.[0] as (event: LoginStateEvent) => void
+    handler({ site: 'x', state: 'cancelled', message: '已关闭 X 登录窗口，未保存 Cookie。' })
+    await settle(4)
+    expect(document.querySelector('[data-vv-x-login-pending]')).toBeNull()
+
+    handler({ site: 'x', state: 'error', message: '无法读取登录窗口的 Cookie：读取失败' })
+    await settle(4)
+    expect(document.body.textContent).toContain('无法读取登录窗口的 Cookie：读取失败')
+    expect(document.querySelector('[data-vv-x-login-pending]')).toBeNull()
   })
 })
 
@@ -373,33 +412,52 @@ describe('SettingsDialog Instagram cookies', () => {
     expect(document.body.textContent).toContain('Cookie 格式无法识别')
   })
 
-  it('imports Instagram cookies from Edge and shows a persistent notice', async () => {
-    backend.importInstagramCookiesFromBrowser.mockResolvedValue(
+  it('opens the Instagram login window and saves cookies from the done event', async () => {
+    let resolveOpen!: () => void
+    backend.openLoginWindow.mockImplementation(
+      () => new Promise<void>((resolve) => { resolveOpen = resolve }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+
+    const handler = backend.subscribeLoginState.mock.calls[0]?.[0] as (event: LoginStateEvent) => void
+    click('[data-vv-instagram-open-login]')
+    await settle()
+    expect(backend.openLoginWindow).toHaveBeenCalledWith('instagram')
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-instagram-open-login]')?.disabled).toBe(true)
+
+    resolveOpen()
+    await settle(8)
+    expect(document.querySelector('[data-vv-instagram-login-pending]')?.textContent).toContain('Instagram 登录窗口已打开')
+    expect(document.querySelector<HTMLTextAreaElement>('#vv-settings-instagram-cookies')?.disabled).toBe(true)
+
+    backend.getInstagramCookieStatus.mockResolvedValueOnce(
       makeInstagramStatus({ cookieSaved: true, cookieCount: 10, hasSessionId: true, hasCsrftoken: true }),
     )
-    mountDialog()
-    const ui = useUiStore()
-    ui.openSettings('x')
-    await settle()
-
-    click('[data-vv-instagram-import-edge]')
+    handler({
+      site: 'instagram',
+      state: 'done',
+      message: '已从 Instagram 登录窗口获取并保存 10 条 Cookie（含 sessionid）。',
+    })
     await settle(8)
-    expect(backend.importInstagramCookiesFromBrowser).toHaveBeenCalledWith('edge')
     expect(document.querySelector('[data-vv-instagram-cookie-notice]')?.textContent).toContain(
-      '已从 Edge 读取并保存 Instagram Cookie（10 条，含 sessionid 与 csrftoken）。',
+      '已从 Instagram 登录窗口获取并保存 10 条 Cookie（含 sessionid）。',
     )
+    expect(document.querySelector('[data-vv-instagram-login-pending]')).toBeNull()
+    expect(backend.getInstagramCookieStatus).toHaveBeenCalledTimes(2)
   })
 
-  it('shows a detailed string error when browser Instagram cookie import fails', async () => {
-    backend.importInstagramCookiesFromBrowser.mockRejectedValueOnce('未找到 Chrome 的 Cookies 数据库')
+  it('shows a detailed string error when opening the Instagram login window fails', async () => {
+    backend.openLoginWindow.mockRejectedValueOnce('无法打开登录窗口：系统拒绝')
     mountDialog()
     const ui = useUiStore()
     ui.openSettings('x')
     await settle()
-
-    click('[data-vv-instagram-import-chrome]')
+    click('[data-vv-instagram-open-login]')
     await settle(8)
-    expect(document.body.textContent).toContain('未找到 Chrome 的 Cookies 数据库')
-    expect(document.body.textContent).not.toContain('从 Chrome 读取 Instagram Cookie 失败')
+    expect(document.body.textContent).toContain('无法打开登录窗口：系统拒绝')
+    expect(document.body.textContent).not.toContain('打开 Instagram 登录窗口失败')
   })
 })

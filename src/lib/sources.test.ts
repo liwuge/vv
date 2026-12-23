@@ -15,6 +15,7 @@ import {
   isDirectVideoUrl,
   isHlsUrl,
   isHttpUrl,
+  isImageOnlyMedia,
   isInstagramSourceUrl,
   isXStatusUrl,
   isYtDlpSourceUrl,
@@ -151,6 +152,21 @@ describe('automatic media type tags', () => {
   it('adds media type tags to local direct-link resolution results', () => {
     expect(resolveLinkLocally('https://cdn.example.com/my-video.mp4').tags).toEqual(['视频'])
     expect(resolveLinkLocally('https://cdn.example.com/photo.png').tags).toEqual(['图片'])
+  })
+
+  it('recognises image-only posts that have no downloadable media URL', () => {
+    const image = createMediaItem({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/Dg1SNuvEmhA/',
+      tags: ['图片'],
+      coverUrl: 'https://cdn.example/cover.jpg',
+    })
+    expect(isImageOnlyMedia(image)).toBe(true)
+    expect(isImageOnlyMedia({ ...image, tags: ['图片', '视频'] })).toBe(false)
+    expect(isImageOnlyMedia({ ...image, tags: ['GIF'] })).toBe(false)
+    expect(isImageOnlyMedia({ ...image, downloadUrl: 'https://cdn.example/video.mp4' })).toBe(false)
+    expect(isImageOnlyMedia({ ...image, localPath: '/tmp/photo.jpg' })).toBe(false)
+    expect(isImageOnlyMedia({ ...image, tags: ['视频'] })).toBe(false)
   })
 })
 

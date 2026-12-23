@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use chrono::Datelike;
 use regex::Regex;
 use reqwest::Client;
 use url::form_urlencoded;
@@ -438,7 +439,18 @@ pub async fn resolve(
         return Ok(fallback);
     }
 
-    if source == "instagram" || source == "ytdlp" {
+    if source == "instagram" {
+        match resolve_instagram(&url, input, settings, cookie_jars.for_source("instagram")).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                warnings.push(format!("Instagram 解析失败（{error}）"));
+                fallback.warnings = warnings;
+                return Ok(fallback);
+            }
+        }
+    }
+
+    if source == "ytdlp" {
         match crate::x::resolve_with_ytdlp(
             &url,
             input,
@@ -593,6 +605,332 @@ async fn fetch_json_limited(client: &Client, endpoint: &str) -> Result<serde_jso
         }
     }
     serde_json::from_slice(&body).map_err(|error| format!("返回内容不是有效 JSON：{error}"))
+}
+
+const INSTAGRAM_WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+const MAX_INSTAGRAM_JSON_BYTES: usize = 8 * 1024 * 1024;
+
+fn instagram_shortcode(url: &Url) -> Option<String> {
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let index = segments
+        .iter()
+        .position(|segment| matches!(*segment, "p" | "reel" | "reels" | "tv"))?;
+    let code = *segments.get(index + 1)?;
+    if (4..=24).contains(&code.len())
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(code.to_string())
+    } else {
+        None
+    }
+}
+
+fn instagram_shortcode_to_pk(code: &str) -> Option<u64> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut value: u64 = 0;
+    for byte in code.bytes() {
+        let index = ALPHABET.iter().position(|candidate| *candidate == byte)? as u64;
+        value = value.checked_mul(64)?.checked_add(index)?;
+    }
+    Some(value)
+}
+
+fn instagram_best_candidate(candidates: Option<&Vec<serde_json::Value>>) -> Option<String> {
+    let mut best: Option<(u64, &str)> = None;
+    for candidate in candidates? {
+        let Some(url) = candidate
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            continue;
+        };
+        let width = candidate
+            .get("width")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let height = candidate
+            .get("height")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let area = width.saturating_mul(height);
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, url));
+        }
+    }
+    best.map(|(_, url)| url.to_string())
+}
+
+fn instagram_api_error(value: &serde_json::Value, status: Option<u16>) -> String {
+    let message = value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let require_login = value
+        .get("require_login")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if require_login {
+        return "需要登录 Instagram（请到 设置 → X / Instagram 打开 Instagram 登录窗口）"
+            .to_string();
+    }
+    match status {
+        Some(code) if message.is_empty() => format!("Instagram 媒体接口返回 HTTP {code}"),
+        Some(code) => format!("Instagram 媒体接口返回 HTTP {code}：{message}"),
+        None if message.is_empty() => "Instagram 媒体接口返回失败".to_string(),
+        None => message.to_string(),
+    }
+}
+
+/// Read an Instagram post through the same web endpoint yt-dlp uses. The
+/// extractor drops image-only carousel items, so this fallback supplies their
+/// cover image, caption, author, tags and year.
+async fn fetch_instagram_media(
+    url: &Url,
+    input: &str,
+    settings: &AppSettings,
+    cookie_jar: Option<&Path>,
+) -> Result<ResolveResult, String> {
+    let shortcode = instagram_shortcode(url)
+        .ok_or_else(|| "链接中没有可识别的 Instagram 帖子代码".to_string())?;
+    let pk = instagram_shortcode_to_pk(&shortcode)
+        .ok_or_else(|| "无法解析 Instagram 帖子编号".to_string())?;
+    let endpoint = format!("https://www.instagram.com/api/v1/media/{pk}/info/");
+    let client = build_client(settings, "instagram", Some(Duration::from_secs(20)))?;
+    let mut request = client
+        .get(&endpoint)
+        .header("User-Agent", INSTAGRAM_WEB_USER_AGENT)
+        .header("Accept", "*/*")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header(
+            "sec-ch-ua",
+            r#""Chromium";v="152", "Not?A_Brand";v="24", "Google Chrome";v="152""#,
+        )
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"Windows\"")
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-user", "?1")
+        .header("sec-fetch-dest", "document")
+        .header("upgrade-insecure-requests", "1")
+        .header("priority", "u=0, i")
+        .header("cache-control", "max-age=0")
+        .header("x-ig-app-id", "936619743392459")
+        .header("x-asbd-id", "359341")
+        .header("x-ig-www-claim", "0")
+        .header("origin", "https://www.instagram.com")
+        .header("referer", "https://www.instagram.com/");
+    if let Some(cookie) =
+        cookie_jar.and_then(|jar| crate::x::cookie_header(jar, &crate::x::INSTAGRAM_COOKIE_SITE))
+    {
+        request = request.header("Cookie", cookie);
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|error| format!("网络请求失败：{error}"))?;
+    let status = response.status();
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("读取响应失败：{error}"))?
+    {
+        let remaining = MAX_INSTAGRAM_JSON_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            return Err("响应内容超过大小限制".into());
+        }
+        let take = chunk.len().min(remaining);
+        body.extend_from_slice(&chunk[..take]);
+        if chunk.len() > remaining || body.len() >= MAX_INSTAGRAM_JSON_BYTES {
+            return Err("响应内容超过大小限制".into());
+        }
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| {
+        "Instagram 媒体接口返回的内容不是有效 JSON（可能需要登录或验证）".to_string()
+    })?;
+    if !status.is_success() {
+        return Err(instagram_api_error(&value, Some(status.as_u16())));
+    }
+    let fallback_title = local_title(url, "instagram").0;
+    parse_instagram_media_info(&value, input, &fallback_title)
+}
+
+fn parse_instagram_media_info(
+    value: &serde_json::Value,
+    input: &str,
+    fallback_title: &str,
+) -> Result<ResolveResult, String> {
+    if value.get("status").and_then(serde_json::Value::as_str) != Some("ok") {
+        return Err(instagram_api_error(value, None));
+    }
+    let item = value
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| items.first())
+        .ok_or_else(|| "Instagram 媒体接口没有返回帖子内容".to_string())?;
+    let caption = item
+        .pointer("/caption/text")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| item.get("caption").and_then(serde_json::Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let username = item
+        .pointer("/user/username")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let full_name = item
+        .pointer("/user/full_name")
+        .and_then(serde_json::Value::as_str)
+        .map(clean_text)
+        .filter(|name| !name.is_empty());
+    let author =
+        full_name.or_else(|| username.map(|name| format!("@{}", name.trim_start_matches('@'))));
+    let title_text = username
+        .map(|name| format!("Post by {}", name.trim_start_matches('@')))
+        .unwrap_or_else(|| fallback_title.to_string());
+
+    let carousel = item
+        .get("carousel_media")
+        .and_then(serde_json::Value::as_array)
+        .filter(|items| !items.is_empty());
+    let nodes: Vec<&serde_json::Value> = carousel
+        .map(|items| items.iter().collect())
+        .unwrap_or_else(|| vec![item]);
+
+    let mut has_image = false;
+    let mut has_video = false;
+    let mut cover: Option<String> = None;
+    let mut video_url: Option<String> = None;
+    for node in nodes {
+        let is_video = node.get("media_type").and_then(serde_json::Value::as_i64) == Some(2)
+            || node
+                .get("video_versions")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|versions| !versions.is_empty());
+        let image = instagram_best_candidate(
+            node.pointer("/image_versions2/candidates")
+                .and_then(serde_json::Value::as_array),
+        )
+        .or_else(|| {
+            node.get("thumbnail_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        });
+        if is_video {
+            has_video = true;
+            if video_url.is_none() {
+                video_url = instagram_best_candidate(
+                    node.get("video_versions")
+                        .and_then(serde_json::Value::as_array),
+                );
+            }
+        } else if image.is_some() {
+            has_image = true;
+        }
+        if cover.is_none() {
+            cover = image;
+        }
+    }
+    if !has_image && !has_video {
+        return Err("Instagram 媒体接口没有返回可用的图片或视频".to_string());
+    }
+
+    let cleaned_description = clean_text(&caption);
+    let mut tags = extract_hashtags(&caption);
+    if has_image {
+        push_unique_tag(&mut tags, "图片");
+    }
+    if has_video {
+        push_unique_tag(&mut tags, "视频");
+    }
+    let year = item
+        .get("taken_at")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|seconds| chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0))
+        .map(|date| date.year() as i64);
+    let mut result = ResolveResult {
+        source: "instagram".to_string(),
+        source_url: input.to_string(),
+        title: x_title(&title_text, fallback_title),
+        author,
+        tags,
+        description: (!cleaned_description.is_empty())
+            .then(|| truncate_chars(&cleaned_description, 2000)),
+        cover_url: cover,
+        duration_sec: item
+            .get("video_duration")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|duration| *duration > 0.0),
+        year,
+        ..Default::default()
+    };
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(url) = video_url {
+        set_media_urls(&mut result, &url);
+    }
+    Ok(result)
+}
+
+async fn resolve_instagram(
+    url: &Url,
+    input: &str,
+    settings: &AppSettings,
+    cookie_jar: Option<&Path>,
+) -> Result<ResolveResult, String> {
+    match crate::x::resolve_with_ytdlp(url, input, settings, cookie_jar, "instagram").await {
+        Ok(mut resolved) => {
+            if resolved.playback_url.is_some() || resolved.download_url.is_some() {
+                return Ok(resolved);
+            }
+            match fetch_instagram_media(url, input, settings, cookie_jar).await {
+                Ok(fallback) => {
+                    if resolved.title.trim().is_empty() {
+                        resolved.title = fallback.title;
+                    }
+                    if resolved.author.is_none() {
+                        resolved.author = fallback.author;
+                    }
+                    if resolved.cover_url.is_none() {
+                        resolved.cover_url = fallback.cover_url;
+                    }
+                    if resolved.description.is_none() {
+                        resolved.description = fallback.description;
+                    }
+                    if resolved.year.is_none() {
+                        resolved.year = fallback.year;
+                    }
+                    if resolved.duration_sec.is_none() {
+                        resolved.duration_sec = fallback.duration_sec;
+                    }
+                    for tag in fallback.tags {
+                        push_unique_tag(&mut resolved.tags, &tag);
+                    }
+                    Ok(resolved)
+                }
+                Err(error) => {
+                    resolved
+                        .warnings
+                        .push(format!("Instagram 媒体接口读取失败（{error}）"));
+                    Ok(resolved)
+                }
+            }
+        }
+        Err(ytdlp_error) => match fetch_instagram_media(url, input, settings, cookie_jar).await {
+            Ok(resolved) => Ok(resolved),
+            Err(api_error) => Err(format!(
+                "yt-dlp：{ytdlp_error}；Instagram 媒体接口：{api_error}"
+            )),
+        },
+    }
 }
 
 fn truncate_chars(text: &str, limit: usize) -> String {
@@ -2267,6 +2605,134 @@ mod tests {
         assert_eq!(
             result.cover_url.as_deref(),
             Some("https://cdn.example.org/cover/trailer.jpg")
+        );
+    }
+}
+
+#[cfg(test)]
+mod instagram_media_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_instagram_shortcodes_and_extracts_codes_from_urls() {
+        assert_eq!(
+            instagram_shortcode_to_pk("Dg1SNuvEmhA"),
+            Some(4_050_223_548_261_886_016)
+        );
+        assert_eq!(instagram_shortcode_to_pk("bad!"), None);
+        for raw in [
+            "https://www.instagram.com/p/Dg1SNuvEmhA/?utm_source=ig_web_copy_link",
+            "https://instagram.com/reel/Dg1SNuvEmhA/",
+            "https://www.instagram.com/tv/Dg1SNuvEmhA",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(instagram_shortcode(&url).as_deref(), Some("Dg1SNuvEmhA"));
+        }
+        let profile = Url::parse("https://www.instagram.com/yasal_170/").unwrap();
+        assert_eq!(instagram_shortcode(&profile), None);
+    }
+
+    #[test]
+    fn parses_image_carousel_metadata_and_picks_the_largest_cover() {
+        let json = r##"{
+          "status": "ok",
+          "items": [{
+            "media_type": 8,
+            "product_type": "carousel_container",
+            "carousel_media_count": 2,
+            "taken_at": 1797044293,
+            "caption": {"text": "#Hsin #WutheingWaves"},
+            "user": {"username": "yasal_170", "full_name": "야살"},
+            "carousel_media": [
+              {"media_type": 1, "image_versions2": {"candidates": [
+                {"url": "https://cdn.example/small.jpg", "width": 720, "height": 960},
+                {"url": "https://cdn.example/big.jpg", "width": 1440, "height": 1920}
+              ]}},
+              {"media_type": 1, "image_versions2": {"candidates": [
+                {"url": "https://cdn.example/second.jpg", "width": 1440, "height": 960}
+              ]}}
+            ]
+          }]
+        }"##;
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let result = parse_instagram_media_info(
+            &value,
+            "https://www.instagram.com/p/Dg1SNuvEmhA/",
+            "Instagram 帖子 #Dg1SNuvEmhA",
+        )
+        .unwrap();
+        assert_eq!(result.source, "instagram");
+        assert_eq!(result.title, "Post by yasal_170");
+        assert_eq!(result.author.as_deref(), Some("야살"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example/big.jpg")
+        );
+        assert_eq!(result.description.as_deref(), Some("#Hsin #WutheingWaves"));
+        assert_eq!(result.tags, vec!["Hsin", "WutheingWaves", "图片"]);
+        assert_eq!(result.year, Some(2026));
+        assert!(result.playback_url.is_none());
+        assert!(result.download_url.is_none());
+        assert!(result.warnings.is_empty());
+    }
+
+    #[test]
+    fn parses_video_posts_with_a_poster_and_largest_video_version() {
+        let json = r##"{
+          "status": "ok",
+          "items": [{
+            "media_type": 2,
+            "taken_at": 1700000000,
+            "caption": {"text": "A clip #demo"},
+            "user": {"username": "reel_user"},
+            "image_versions2": {"candidates": [
+              {"url": "https://cdn.example/poster.jpg", "width": 720, "height": 1280}
+            ]},
+            "video_versions": [
+              {"url": "https://cdn.example/small.mp4", "width": 640, "height": 360},
+              {"url": "https://cdn.example/big.mp4", "width": 1280, "height": 720}
+            ]
+          }]
+        }"##;
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let result =
+            parse_instagram_media_info(&value, "https://www.instagram.com/reel/demo/", "fallback")
+                .unwrap();
+        assert_eq!(result.title, "Post by reel_user");
+        assert_eq!(result.author.as_deref(), Some("@reel_user"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example/poster.jpg")
+        );
+        assert_eq!(result.tags, vec!["demo", "视频"]);
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example/big.mp4")
+        );
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://cdn.example/big.mp4")
+        );
+    }
+
+    #[test]
+    fn reports_instagram_login_requirement_and_missing_media() {
+        let login: serde_json::Value = serde_json::from_str(
+            r#"{"status":"fail","message":"Please wait a few minutes before you try again.","require_login":true}"#,
+        )
+        .unwrap();
+        let error =
+            parse_instagram_media_info(&login, "https://www.instagram.com/p/x/", "fallback")
+                .unwrap_err();
+        assert!(error.contains("需要登录 Instagram"));
+        assert!(error.contains("设置 → X / Instagram"));
+
+        let empty: serde_json::Value =
+            serde_json::from_str(r#"{"status":"ok","items":[]}"#).unwrap();
+        assert!(
+            parse_instagram_media_info(&empty, "https://www.instagram.com/p/x/", "fallback")
+                .unwrap_err()
+                .contains("没有返回帖子内容")
         );
     }
 }

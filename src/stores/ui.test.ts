@@ -301,4 +301,66 @@ describe('preparing download requests', () => {
     }))
     expect(useToastStore().messages.at(-1)?.message).toBe('已开始通过 yt-dlp 下载，可在下载队列查看进度')
   })
+
+  it('refuses to queue an image-only post through yt-dlp', async () => {
+    const ui = useUiStore()
+    const imagePost = media({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/Dg1SNuvEmhA/',
+      title: 'Post by yasal_170',
+      tags: ['图片'],
+      coverUrl: 'https://cdn.example/cover.jpg',
+    })
+    expect(() => ui.getDownloadRequest(imagePost)).toThrow('纯图片内容')
+    await ui.downloadItem(imagePost)
+    expect(mockBackend.startDownload).not.toHaveBeenCalled()
+    expect(useToastStore().messages.at(-1)?.message).toContain('纯图片内容')
+  })
+})
+
+describe('importing an image-only Instagram carousel', () => {
+  it('adds the post with its cover and metadata and saves the library', async () => {
+    const liveResult: ResolveResult = {
+      source: 'instagram',
+      sourceUrl:
+        'https://www.instagram.com/p/Dg1SNuvEmhA/?utm_source=ig_web_copy_link&dmpr=NTc4MTIwNjQ2YQ==',
+      title: 'Post by yasal_170',
+      author: '야살',
+      performers: [],
+      tags: ['Hsin', 'WutheingWaves', '图片'],
+      description: '#Hsin #WutheingWaves',
+      coverUrl: 'https://scontent-nrt1-3.cdninstagram.com/v/t51.82787-15/example.heic?stp=dst-jpg_e35_tt6',
+      year: 2026,
+      warnings: [],
+    }
+    mockBackend.resolveUrl.mockResolvedValue(liveResult)
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mockBackend.saveLibrary.mockClear()
+
+    const result = await ui.importLink(liveResult.sourceUrl)
+    await library.flush()
+
+    expect(result).toMatchObject({
+      source: 'instagram',
+      sourceUrl: liveResult.sourceUrl,
+      title: 'Post by yasal_170',
+      author: '야살',
+      coverUrl: liveResult.coverUrl,
+      tags: ['Hsin', 'WutheingWaves', '图片'],
+      year: 2026,
+    })
+    expect(result.playbackUrl).toBeUndefined()
+    expect(result.downloadUrl).toBeUndefined()
+    expect(library.items[0]?.id).toBe(result.id)
+    expect(mockBackend.saveLibrary).toHaveBeenCalledTimes(1)
+    const saved = mockBackend.saveLibrary.mock.calls[0]?.[0] as MediaItem[]
+    expect(saved).toHaveLength(2)
+    expect(saved.find((entry) => entry.id === result.id)).toMatchObject({
+      title: 'Post by yasal_170',
+      tags: ['Hsin', 'WutheingWaves', '图片'],
+      coverUrl: liveResult.coverUrl,
+    })
+    expect(useToastStore().messages.at(-1)?.message).toContain('已添加到资料库')
+  })
 })

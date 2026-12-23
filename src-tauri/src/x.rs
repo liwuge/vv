@@ -77,21 +77,21 @@ pub fn instagram_cookie_jar_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CookieSite {
+pub(crate) struct CookieSite {
     display_name: &'static str,
     file_label: &'static str,
     domains: &'static [&'static str],
     default_domain: &'static str,
 }
 
-const X_COOKIE_SITE: CookieSite = CookieSite {
+pub(crate) const X_COOKIE_SITE: CookieSite = CookieSite {
     display_name: "X",
     file_label: "X/Twitter",
     domains: &["x.com", "twitter.com"],
     default_domain: ".x.com",
 };
 
-const INSTAGRAM_COOKIE_SITE: CookieSite = CookieSite {
+pub(crate) const INSTAGRAM_COOKIE_SITE: CookieSite = CookieSite {
     display_name: "Instagram",
     file_label: "Instagram",
     domains: &["instagram.com", "instagr.am"],
@@ -99,7 +99,7 @@ const INSTAGRAM_COOKIE_SITE: CookieSite = CookieSite {
 };
 
 impl CookieSite {
-    fn allows(&self, domain: &str) -> bool {
+    pub(crate) fn allows(&self, domain: &str) -> bool {
         let lowered = domain
             .trim()
             .trim_start_matches("#HttpOnly_")
@@ -112,6 +112,10 @@ impl CookieSite {
 
     fn domain_list(&self) -> String {
         self.domains.join(" / ")
+    }
+
+    pub(crate) fn display_name(&self) -> &'static str {
+        self.display_name
     }
 }
 
@@ -487,6 +491,20 @@ pub fn instagram_cookie_info(jar: &Path) -> InstagramCookieStatus {
         has_session_id: has_cookie(&cookies, "sessionid"),
         has_csrftoken: has_cookie(&cookies, "csrftoken"),
     }
+}
+
+/// Build a `Cookie` request header for the given site from a saved Netscape
+/// jar. Used by the Instagram web API fallback, which needs the user's login
+/// cookies to read image-only posts that yt-dlp cannot extract.
+pub(crate) fn cookie_header(jar: &Path, site: &CookieSite) -> Option<String> {
+    let now = chrono::Utc::now().timestamp();
+    let header = read_site_cookies(jar, site)
+        .into_iter()
+        .filter(|cookie| cookie.expires == 0 || cookie.expires > now)
+        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (!header.is_empty()).then_some(header)
 }
 
 /// Cookie jars for the sites that support optional login cookies. Other
@@ -1716,6 +1734,19 @@ mod tests {
         let info = instagram_cookie_info(&jar);
         assert!(!info.has_session_id);
         assert!(info.has_csrftoken);
+    }
+
+    #[test]
+    fn cookie_header_is_built_only_for_the_matching_site() {
+        let dir = env::temp_dir().join(format!("vv-ig-header-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("instagram_cookies.txt");
+        save_instagram_cookies(&jar, "sessionid=abc; csrftoken=def").unwrap();
+        let header = cookie_header(&jar, &INSTAGRAM_COOKIE_SITE).unwrap();
+        assert!(header.contains("sessionid=abc"));
+        assert!(header.contains("csrftoken=def"));
+        assert!(cookie_header(&jar, &X_COOKIE_SITE).is_none());
+        assert!(cookie_header(&dir.join("missing.txt"), &INSTAGRAM_COOKIE_SITE).is_none());
     }
 
     #[test]

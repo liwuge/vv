@@ -17,7 +17,7 @@ import {
   Users,
 } from '@lucide/vue'
 import type { DownloadJob, MediaItem } from '@/lib/types'
-import { SOURCE_META, downloadableVideoUrl, isInstagramSourceUrl, isXStatusUrl, isYtDlpSourceUrl, parseMagnet } from '@/lib/sources'
+import { SOURCE_META, downloadableVideoUrl, isImageOnlyMedia, isInstagramSourceUrl, isXStatusUrl, isYtDlpSourceUrl, parseMagnet } from '@/lib/sources'
 import { clampPercent, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -42,17 +42,20 @@ const playable = computed(() => (item.value ? Boolean(ui.playableUrlFor(item.val
 const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
 const latestJob = computed(() => (item.value ? downloads.jobs.find((job) => job.itemId === item.value?.id) : undefined))
 const progressJob = computed(() => activeJob.value ?? latestJob.value)
+const imageOnly = computed(() => (item.value ? isImageOnlyMedia(item.value) : false))
 const canDownload = computed(() => {
   const current = item.value
   if (!current) return false
+  const ytDlpCapable =
+    isXStatusUrl(current.sourceUrl) ||
+    isInstagramSourceUrl(current.sourceUrl) ||
+    isYtDlpSourceUrl(current.sourceUrl) ||
+    ['instagram', 'ytdlp'].includes(current.source)
   return Boolean(
     parseMagnet(current.sourceUrl) ||
       parseMagnet(current.downloadUrl || '') ||
       downloadableVideoUrl(current) ||
-      isXStatusUrl(current.sourceUrl) ||
-      isInstagramSourceUrl(current.sourceUrl) ||
-      isYtDlpSourceUrl(current.sourceUrl) ||
-      ['instagram', 'ytdlp'].includes(current.source),
+      (ytDlpCapable && !imageOnly.value),
   )
 })
 const magnetOnly = computed(() => {
@@ -246,7 +249,10 @@ async function remove(): Promise<void> {
             刷新来源
           </UiButton>
         </div>
-        <p v-if="!playable" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground">
+        <p v-if="!playable && imageOnly" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground" data-vv-image-only-note>
+          这是图片帖：已保存封面与元数据；当前版本不支持图片下载或浏览相册。
+        </p>
+        <p v-else-if="!playable" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground">
           该条目还没有可用的媒体地址。可尝试“刷新来源”，或先把文件下载到本地。
         </p>
       </div>

@@ -340,6 +340,19 @@ export function playableMediaUrl(
   return undefined
 }
 
+/**
+ * An image-only post has no playable/downloadable media URL. yt-dlp reports
+ * "No video formats found" for these, so the UI must not offer a download
+ * button. A post tagged 视频/GIF is not considered image-only.
+ */
+export function isImageOnlyMedia(
+  item: Pick<MediaItem, 'tags' | 'playbackUrl' | 'downloadUrl' | 'localPath'>,
+): boolean {
+  if (item.localPath || item.playbackUrl || item.downloadUrl) return false
+  const tags = item.tags.map((tag) => tag.trim().toLowerCase())
+  return tags.includes('图片') && !tags.includes('视频') && !tags.includes('gif')
+}
+
 export interface MagnetInfo {
   uri: string
   hash: string

@@ -15,7 +15,7 @@ import {
   Users,
 } from '@lucide/vue'
 import type { MediaItem } from '@/lib/types'
-import { SOURCE_META, playableMediaUrl } from '@/lib/sources'
+import { SOURCE_META, isImageOnlyMedia, playableMediaUrl } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
@@ -54,6 +54,7 @@ const visibleTags = computed(() => props.item.tags.slice(0, 3))
 const moreTagCount = computed(() => Math.max(0, props.item.tags.length - visibleTags.value.length))
 const performersText = computed(() => props.item.performers.join(' / '))
 const canStream = computed(() => Boolean(playableMediaUrl(props.item)))
+const canDownload = computed(() => !isImageOnlyMedia(props.item))
 </script>
 
 <template>
@@ -181,7 +182,7 @@ const canStream = computed(() => Boolean(playableMediaUrl(props.item)))
         </UiButton>
 
         <UiButton
-          v-if="!item.localPath"
+          v-if="!item.localPath && canDownload"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-muted-foreground"
@@ -193,7 +194,7 @@ const canStream = computed(() => Boolean(playableMediaUrl(props.item)))
           <Download v-else class="size-3.5" />
         </UiButton>
         <UiButton
-          v-else
+          v-else-if="item.localPath"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-muted-foreground"
