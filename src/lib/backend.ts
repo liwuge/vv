@@ -1,9 +1,13 @@
 import type {
   AppSettings,
+  BrowserCookieSource,
   DownloadJob,
   DownloadRequest,
+  InstagramCookieStatus,
   MediaItem,
+  NetworkInfo,
   ResolveResult,
+  SourceId,
   UpdateInfo,
   UpdateProgressEvent,
   XStatus,
@@ -31,6 +35,11 @@ export interface VvBackend {
   getXStatus(): Promise<XStatus>
   saveXCookies(input: string): Promise<XStatus>
   clearXCookies(): Promise<XStatus>
+  importXCookiesFromBrowser(browser: BrowserCookieSource): Promise<XStatus>
+  getInstagramCookieStatus(): Promise<InstagramCookieStatus>
+  saveInstagramCookies(input: string): Promise<InstagramCookieStatus>
+  clearInstagramCookies(): Promise<InstagramCookieStatus>
+  importInstagramCookiesFromBrowser(browser: BrowserCookieSource): Promise<InstagramCookieStatus>
   downloadXTool(tool: XToolId): Promise<XStatus>
   subscribeXToolProgress(listener: (event: XToolProgressEvent) => void): Promise<() => void>
   accessConfigured(): Promise<boolean>
@@ -39,6 +48,7 @@ export interface VvBackend {
   changeAccessPassword(currentPassword: string, newPassword: string): Promise<void>
   pickDirectory(defaultPath?: string): Promise<string | null>
   listDownloads(): Promise<DownloadJob[]>
+  getNetworkInfo(source: SourceId): Promise<NetworkInfo>
   startDownload(request: DownloadRequest): Promise<DownloadJob>
   cancelDownload(id: string): Promise<void>
   removeDownload(id: string, deleteFile: boolean): Promise<void>
@@ -264,6 +274,31 @@ function createWebBackend(): VvBackend {
       throw new Error('浏览器预览不支持清除 X Cookie，请使用桌面端')
     },
 
+    async importXCookiesFromBrowser(_browser) {
+      throw new Error('浏览器预览不支持从浏览器读取 X Cookie，请使用桌面端')
+    },
+
+    async getInstagramCookieStatus() {
+      return {
+        cookieSaved: false,
+        cookieCount: 0,
+        hasSessionId: false,
+        hasCsrftoken: false,
+      }
+    },
+
+    async saveInstagramCookies(_input) {
+      throw new Error('浏览器预览不支持保存 Instagram Cookie，请使用桌面端')
+    },
+
+    async clearInstagramCookies() {
+      throw new Error('浏览器预览不支持清除 Instagram Cookie，请使用桌面端')
+    },
+
+    async importInstagramCookiesFromBrowser(_browser) {
+      throw new Error('浏览器预览不支持从浏览器读取 Instagram Cookie，请使用桌面端')
+    },
+
     async downloadXTool(_tool) {
       throw new Error('浏览器预览不支持下载 X 工具，请使用桌面端')
     },
@@ -300,6 +335,19 @@ function createWebBackend(): VvBackend {
 
     async pickDirectory() {
       throw new Error('浏览器预览无法打开文件夹选择器，请直接填写绝对路径')
+    },
+
+    async getNetworkInfo(source) {
+      await delay(160)
+      return {
+        reachable: true,
+        ip: '203.0.113.42',
+        region: '中国 广东 深圳 电信',
+        latencyMs: 28,
+        route: 'system',
+        source,
+        error: null,
+      }
     },
 
     async listDownloads() {
@@ -456,6 +504,26 @@ function createTauriBackend(): VvBackend {
       return invoke<XStatus>('x_clear_cookies')
     },
 
+    async importXCookiesFromBrowser(browser) {
+      return invoke<XStatus>('x_import_browser_cookies', { browser })
+    },
+
+    async getInstagramCookieStatus() {
+      return invoke<InstagramCookieStatus>('instagram_cookie_status')
+    },
+
+    async saveInstagramCookies(input) {
+      return invoke<InstagramCookieStatus>('instagram_save_cookies', { input })
+    },
+
+    async clearInstagramCookies() {
+      return invoke<InstagramCookieStatus>('instagram_clear_cookies')
+    },
+
+    async importInstagramCookiesFromBrowser(browser) {
+      return invoke<InstagramCookieStatus>('instagram_import_browser_cookies', { browser })
+    },
+
     async downloadXTool(tool) {
       return invoke<XStatus>('x_download_tool', { tool })
     },
@@ -483,6 +551,10 @@ function createTauriBackend(): VvBackend {
 
     async pickDirectory(defaultPath) {
       return invoke<string | null>('pick_directory', { defaultPath: defaultPath || null })
+    },
+
+    async getNetworkInfo(source) {
+      return invoke<NetworkInfo>('network_status', { source })
     },
 
     async listDownloads() {

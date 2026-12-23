@@ -1,4 +1,5 @@
 mod access;
+mod browser_cookies;
 mod downloads;
 mod models;
 mod network;
@@ -16,6 +17,9 @@ use tauri::{AppHandle, Manager};
 use crate::downloads::DownloadState;
 use crate::models::{AppSettings, DownloadJob, DownloadRequest, MediaItem, ResolveResult};
 use crate::storage::{data_dir, read_json, write_json};
+
+pub use network::NetworkInfo;
+pub use x::InstagramCookieStatus;
 
 const LIBRARY_FILE: &str = "library.json";
 const SETTINGS_FILE: &str = "settings.json";
@@ -264,8 +268,8 @@ fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
 #[tauri::command]
 async fn resolve_url(app: AppHandle, input: String) -> Result<ResolveResult, String> {
     let settings = read_settings(&app).await?;
-    let cookie_jar = x::cookie_jar_path(&app).ok();
-    resolver::resolve(&input, &settings, cookie_jar.as_deref()).await
+    let cookie_jars = x::cookie_jars(&app);
+    resolver::resolve(&input, &settings, &cookie_jars).await
 }
 
 #[tauri::command]
@@ -303,6 +307,19 @@ async fn x_save_cookies(app: AppHandle, input: String) -> Result<x::XStatus, Str
     x::status(&app, &settings).await
 }
 
+/// Serialize keychain-backed browser cookie imports so two prompts cannot overlap.
+static BROWSER_COOKIE_IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tauri::command]
+async fn x_import_browser_cookies(app: AppHandle, browser: String) -> Result<x::XStatus, String> {
+    let _guard = BROWSER_COOKIE_IMPORT_LOCK.lock().await;
+    let json = browser_cookies::import_x_cookies(&browser).await?;
+    let jar = x::cookie_jar_path(&app)?;
+    x::save_cookies(&jar, &json)?;
+    let settings = read_settings(&app).await?;
+    x::status(&app, &settings).await
+}
+
 #[tauri::command]
 async fn x_clear_cookies(app: AppHandle) -> Result<x::XStatus, String> {
     let settings = read_settings(&app).await?;
@@ -312,12 +329,53 @@ async fn x_clear_cookies(app: AppHandle) -> Result<x::XStatus, String> {
 }
 
 #[tauri::command]
+async fn instagram_cookie_status(app: AppHandle) -> Result<InstagramCookieStatus, String> {
+    let jar = x::instagram_cookie_jar_path(&app)?;
+    Ok(x::instagram_cookie_info(&jar))
+}
+
+#[tauri::command]
+async fn instagram_save_cookies(
+    app: AppHandle,
+    input: String,
+) -> Result<InstagramCookieStatus, String> {
+    let jar = x::instagram_cookie_jar_path(&app)?;
+    x::save_instagram_cookies(&jar, &input)?;
+    Ok(x::instagram_cookie_info(&jar))
+}
+
+#[tauri::command]
+async fn instagram_import_browser_cookies(
+    app: AppHandle,
+    browser: String,
+) -> Result<InstagramCookieStatus, String> {
+    let _guard = BROWSER_COOKIE_IMPORT_LOCK.lock().await;
+    let json = browser_cookies::import_instagram_cookies(&browser).await?;
+    let jar = x::instagram_cookie_jar_path(&app)?;
+    x::save_instagram_cookies(&jar, &json)?;
+    Ok(x::instagram_cookie_info(&jar))
+}
+
+#[tauri::command]
+async fn instagram_clear_cookies(app: AppHandle) -> Result<InstagramCookieStatus, String> {
+    let jar = x::instagram_cookie_jar_path(&app)?;
+    x::clear_instagram_cookies(&jar)?;
+    Ok(x::instagram_cookie_info(&jar))
+}
+
+#[tauri::command]
 async fn x_download_tool(
     app: AppHandle,
     state: tauri::State<'_, x_tools::XToolsState>,
     tool: String,
 ) -> Result<x::XStatus, String> {
     x_tools::download_tool(&app, state.inner(), &tool).await
+}
+
+#[tauri::command]
+async fn network_status(app: AppHandle, source: String) -> Result<NetworkInfo, String> {
+    let settings = read_settings(&app).await?;
+    network::probe_network(&settings, &source).await
 }
 
 #[tauri::command]
@@ -519,8 +577,14 @@ pub fn run() {
             resolve_url,
             x_status,
             x_save_cookies,
+            x_import_browser_cookies,
             x_clear_cookies,
+            instagram_cookie_status,
+            instagram_save_cookies,
+            instagram_import_browser_cookies,
+            instagram_clear_cookies,
             x_download_tool,
+            network_status,
             list_downloads,
             start_download,
             cancel_download,

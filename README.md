@@ -1,6 +1,6 @@
 # VV · 本地优先的媒体资料库
 
-VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁力链接和普通网页里的媒体入口收进同一处，集中整理、收藏、在线播放、下载和保存磁力文件。不需要账号或云同步，资料库、设置和下载队列都保存在本机。
+VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTok / Bilibili 等 yt-dlp 站点、Telegram、missav.ai、磁力链接和普通网页里的媒体入口收进同一处，集中整理、收藏、在线播放、下载和保存磁力文件。不需要账号或云同步，资料库、设置和下载队列都保存在本机。
 
 项目有两套运行形态：**Tauri 2 原生桌面应用**使用 Rust 后端完成真实联网解析、代理、下载与本地文件管理；**浏览器预览**用于快速查看界面与交互，数据放在 localStorage，解析和下载是本地演示，不会写入真实文件。
 
@@ -15,12 +15,13 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 - **资料库工作台**：自适应海报卡片网格、可折叠侧栏、浅色 / 深色 / 跟随系统主题。卡片上可直接播放、收藏、下载、编辑或删除。
 - **浏览、收藏与筛选**：全部、最近浏览、我的收藏、可在线播放、本地已下载、下载中、未加标签。来源、作者、出演、标签分组可单独展开或折叠并记住状态；「浏览」分组和整个侧栏保持可折叠。标题、作者、出演、标签即时搜索，多个条件可叠加。
 - **排序**：最近添加、最近浏览、标题、年份、时长五个维度，旁边可切换升序 / 降序；标题默认升序，其余默认降序。
-- **导入链接**：一次导入一个链接，自动识别 X / Twitter、Telegram、missav.ai、普通网页、视频直链和磁力链接。支持解析预览、导入时自动解析开关；失败时保留占位记录和原始链接。
-- **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取。
+- **导入链接**：一次导入一个链接，自动识别 X / Twitter、Instagram、YouTube / TikTok / Bilibili 等 yt-dlp 站点、Telegram、missav.ai、普通网页、视频直链和磁力链接。支持解析预览、导入时自动解析开关；失败时保留占位记录和原始链接。
+- **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取，并按媒体内容自动补上「图片」「视频」「GIF」「音频」等类型标签。
 - **删除条目**：卡片和详情均可删除。确认后只移除资料库记录，**不会删除硬盘上已经下载的文件**；该条目仍在进行的下载会先被取消。
 - **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`，浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。
-- **下载队列**：原生端支持 HTTP(S) 单文件下载和 X 帖子视频下载（通过本机 yt-dlp，可使用已保存的 X Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。X 视频下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → X / Twitter」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。队列状态持久化在 `downloads.json`。
-- **下载 X 工具**：打开「设置 → X / Twitter」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
+- **下载队列**：原生端支持 HTTP(S) 单文件下载，以及 X、Instagram 与其它 yt-dlp 站点的视频下载（通过本机 yt-dlp，可使用按来源保存的 X / Instagram Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。yt-dlp 下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → X / Instagram」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。有活跃任务时，队列顶部还会显示合计下载速度、当前网络状态（连通性、延迟与线路类型）以及出口 IP 的归属地区；状态来自对 `myip.ipip.net` 的探测，不参与实际传输。队列状态持久化在 `downloads.json`。
+- **下载 yt-dlp / ffmpeg**：打开「设置 → X / Instagram」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
+- **从已登录浏览器读取 Cookie**：在「设置 → X / Instagram」点击「从 Chrome 读取」或「从 Edge 读取」，可从本机已登录的 Chrome / Edge 读取 X 或 Instagram Cookie 并保存；仅支持 macOS，首次可能需要在系统钥匙串弹窗中点「允许」，只读取对应站点 Cookie，不会上传。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
 - **在线更新**：已安装的原生桌面端可在「设置 → 在线更新」检查、下载并校验新版本，随后自动打开系统安装器；安装完成会自动重启到新版本。下载的安装包与安装器临时副本会自动清理。浏览器预览和 WebStorm 开发模式不会替换正在运行的程序。
 
@@ -33,7 +34,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Telegram、missav.ai、磁�
 | 桌面壳 | Tauri 2 |
 | 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
-| 测试 | Vitest + happy-dom（115 个前端用例）、Rust `cargo test --lib`（65 个后端用例） |
+| 测试 | Vitest + happy-dom（156 个前端用例）、Rust `cargo test --lib`（92 个后端用例） |
 
 ## 用 WebStorm 启动
 
@@ -128,7 +129,7 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 - **推送到 `main` 自动构建**：每次 push 都会运行测试并构建三个平台的普通安装包，完成后在该次运行的 **Artifacts** 下载，不会创建 Release 或修改线上更新信息。快照使用 `src-tauri/tauri.unsigned.conf.json` 关闭更新包签名，因此不配置签名密钥也能构建。
 - 在 GitHub 仓库的 **Actions → Package desktop apps → Run workflow** 手动触发；与 `main` 快照相同，只构建并上传 Artifacts，不创建 Release。
-- 推送 `v*` 标签（例如 `git tag v0.1.3 && git push origin v0.1.3`）会构建并签名更新包，由 `tauri-action` 创建或更新一个 **draft** GitHub Release，上传各平台安装包、更新用 `.app.tar.gz`、`.sig` 与合并后的 `latest.json`。三个平台全部成功且检查完资产后，再在 Releases 页面或使用 `gh release edit v0.1.3 --draft=false --latest` 正式发布；草稿不会被 `releases/latest` 暴露。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（以及 `Cargo.lock`）中的版本号，安装包版本取自 `tauri.conf.json`。
+- 推送 `v*` 标签（例如 `git tag v0.1.3 && git push origin v0.1.3`）会构建并签名更新包，由 `tauri-action` 创建或更新一个 **draft** GitHub Release，上传各平台安装包、更新用 `.app.tar.gz`、`.sig` 与合并后的 `latest.json`。三个平台全部成功后，[`publish-release.yml`](.github/workflows/publish-release.yml) 会自动校验资产并把草稿正式发布、设为 latest；任一平台失败时草稿保持未发布。草稿不会被 `releases/latest` 暴露。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（以及 `Cargo.lock`）中的版本号，安装包版本取自 `tauri.conf.json`。
 - 工作流会先运行 `pnpm check`（类型检查、前端测试、前端构建）和 Rust 库测试，再调用 Tauri 打包；`tauri-action` 的 `retryAttempts: 5` 用于在并行上传时保留其他平台已合并的 `latest.json` 条目，Windows 更新包优先使用支持 `/UPDATE` 的 NSIS `setup.exe`。
 - 发布标签需要在仓库 **Settings → Secrets and variables → Actions** 中配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容，不是路径）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，否则无法生成更新签名。这是 Tauri 更新包的签名密钥，与 Apple 公证 / Windows 代码签名证书是两件事。私钥和密码不要提交到仓库，并请离线备份。
 - 当前产物未配置 Apple 公证和 Windows 代码签名证书，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
@@ -150,7 +151,7 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 1. 当前仓库的 `tauri.conf.json` 已配置更新公钥；请将与之匹配的私钥内容保存到 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，私钥密码保存到 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。如果尚未生成密钥，可运行 `corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key`，再把生成的公钥写入 `plugins.updater.pubkey` 并重新打包。私钥和密码不要提交到仓库。
 2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一起提高（例如 `0.1.3`），提交后推送标签 `v0.1.3`。
-3. 等工作流三个平台全部成功后，在 GitHub Releases 检查安装包、`.sig` 和 `latest.json`，然后**发布这个 Release**（当前正式版 `v0.1.3` 已完成发布）。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
+3. 等工作流三个平台全部成功后，**Publish release** 工作流会自动校验安装包、`.sig` 和 `latest.json` 的资产，并把这个 Release 正式发布、设为 latest，无需手动等待（当前正式版 `v0.1.3` 已完成发布）。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
 4. 已经安装 `v0.1.1` 或之后版本的客户端，会在下一次检查时看到新版本。更早的 `v0.1.0` 预构建包不包含在线更新功能，需要先手动安装一次 `v0.1.1`。签名私钥必须始终匹配安装包内的公钥，否则更新会被拒绝；详细维护流程见 [`docs/release.md`](docs/release.md)。
 
 ## 两种运行模式
@@ -160,10 +161,10 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 | 资料库与设置存储 | 应用数据目录中的 JSON 文件 | localStorage |
 | 访问密码与自动锁 | Argon2id 哈希写入本地 `access.json` | PBKDF2 哈希写入 localStorage |
 | 下载目录选择 | 调用系统文件夹选择器（macOS 为 `choose folder`） | 填写绝对路径，选择按钮提示不可用 |
-| 链接解析 | Rust 请求真实来源页 / X 公开元数据 / 可选外部服务 | 本地规则，不跨域联网 |
+| 链接解析 | Rust 请求真实来源页 / X 公开元数据 / yt-dlp 多站点 / 可选外部服务 | 本地规则，不跨域联网 |
 | HTTP 下载 | 真实写入磁盘、进度、取消、删除 | 约 18 MB 进度的界面模拟，不写磁盘 |
-| X 视频下载 | 经本机 yt-dlp 下载（支持已保存的 X Cookie），进度、取消、删除 | 界面模拟，不写磁盘 |
-| X 工具下载 | 从 GitHub Release 下载 yt-dlp / ffmpeg，校验 SHA-256 并自动保存路径 | 不提供下载入口，仅显示说明 |
+| yt-dlp 视频下载 | 经本机 yt-dlp 下载 X、Instagram 与其它支持站点（按来源使用已保存的 Cookie），进度、取消、删除 | 界面模拟，不写磁盘 |
+| yt-dlp / ffmpeg 下载 | 从 GitHub Release 下载 yt-dlp / ffmpeg，校验 SHA-256 并自动保存路径 | 不提供下载入口，仅显示说明 |
 | 磁力保存 | 写 `.magnet` 文件并定位到磁盘 | 浏览器下载一个 `.magnet` 文本文件 |
 | 在线更新 | 已安装桌面端可检查、签名校验并安装更新 | 不支持，仅显示说明 |
 | 本地文件播放 / 定位 | 通过 Tauri asset 协议与系统文件管理器 | 取决于浏览器策略 |
@@ -172,16 +173,20 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 ## 设置
 
-设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分六个目录。表单设置点「保存设置」生效；X Cookie 的保存/清除和 X 工具下载完成后立即生效，并自动保存工具路径：
+设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分六个目录。表单设置点「保存设置」生效；X / Instagram Cookie 的保存/清除/从浏览器读取和 yt-dlp / ffmpeg 下载完成后立即生效，并自动保存工具路径：
 
 - **外观**：浅色、深色、跟随系统。
 - **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。
-- **X / Twitter**：查看 X Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`），可随时清除；保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。Cookie 保存和清除立即生效，不依赖「保存设置」；公开帖子无需 Cookie，敏感或受限内容才需要。
-- **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的元数据请求、X 工具下载与 yt-dlp 调用也按 `x` 来源规则选代理。
+- **X / Instagram**：查看 X Cookie、Instagram Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。X 区可粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`）；Instagram 区同样支持 Cookie-Editor JSON、Cookie 请求头或 Netscape 格式（需要 `sessionid`，建议同时提供 `csrftoken`）。两者可分别随时清除，保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。也可以点「从 Chrome 读取」或「从 Edge 读取」从已登录的浏览器读取 Cookie（仅 macOS；首次会弹 macOS 钥匙串授权，需点「允许」；只读取对应站点 Cookie，不上传）。Cookie 保存、清除与浏览器读取立即生效，不依赖「保存设置」；公开内容无需 Cookie，敏感或受限内容才需要。
+- **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的公开元数据请求与工具下载按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp`，HTTP 下载按任务来源选代理。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
 - **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
 
-X 视频下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → X / Twitter」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，但视频下载与 yt-dlp 兜底不可用。
+X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → X / Instagram」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，但 Instagram / yt-dlp 多站点解析与视频下载不可用。
+
+「从 Chrome 读取 / 从 Edge 读取」只支持 macOS 上的 Chrome / Edge：会扫描用户数据目录下 Default 与 Profile N 的 Cookie 数据库（以 `sqlite3 -readonly` 读取），经 macOS 钥匙串中的 Chrome Safe Storage / Microsoft Edge Safe Storage 解密 Chromium `v10` Cookie，校验 host hash、过滤过期 Cookie，并优先选择含登录关键字段的 profile（X 需 `auth_token` 与 `ct0`，Instagram 需 `sessionid`）。成功后才替换对应站点的 Cookie jar；仅在本机读取，不上传 Cookie，不保存钥匙串密码。钥匙串授权被拒绝、取消或等待超时不会修改已有 Cookie，可改用手动粘贴。
+
+下载队列有进行中的任务时，顶部会显示一张网络状态卡：合计下载速度取所有活跃任务速度之和；网络状态包含可达性、延迟与当前线路（直连 / 代理 / 系统）；出口 IP 的归属地区来自 `https://myip.ipip.net/` 的纯文本响应。探测按代表任务的来源（优先下载中的任务）套用对应代理规则，打开队列或来源变化时立即请求，并约每 25 秒刷新或可手动刷新；探测失败只影响状态卡，不会中断下载。该状态不写入磁盘。浏览器预览使用模拟网络信息，不会发真实探测请求。
 
 ## 数据、访问密码与下载文件
 
@@ -194,9 +199,10 @@ X 视频下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → X / 
 | `downloads.json` | 下载任务快照；重启时仍处于活动状态的任务会标记为中断并清理临时文件 |
 | `access.json` | 访问密码的版本号与 Argon2id 哈希（不是明文密码） |
 | `x_cookies.txt` | 仅在保存 X Cookie 后存在；Netscape 格式的 X/Twitter Cookie jar（Unix 0600），不写入资料库或设置文件 |
+| `instagram_cookies.txt` | 仅在保存 Instagram Cookie 后存在；Netscape 格式的 Instagram Cookie jar（Unix 0600），不写入资料库或设置文件 |
 | `tools/` | 在设置页下载的 yt-dlp / ffmpeg 可执行文件；未下载时不存在 |
 
-设置页的 X 工具下载会先写入 `tools/` 下的隐藏临时文件，校验 SHA-256 并通过 `--version` 探测后，再替换为最终文件并自动保存路径；失败或校验不通过会删除临时文件，不替换已有工具。下载请求会使用 X 来源的代理规则。
+设置页的 yt-dlp / ffmpeg 下载会先写入 `tools/` 下的隐藏临时文件，校验 SHA-256 并通过 `--version` 探测后，再替换为最终文件并自动保存路径；失败或校验不通过会删除临时文件，不替换已有工具。下载请求会使用 `x` 来源的代理规则。从 Chrome / Edge 导入时只把目标站点 Cookie 写入 `x_cookies.txt` / `instagram_cookies.txt`，不复制浏览器数据库，也不保存钥匙串密码。
 
 macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其他平台遵循 Tauri 约定。JSON 写入采用同目录临时文件 + 原子替换；Unix 上在改名之前将临时文件设为仅当前用户可读写（0600）。如果已有资料文件损坏，应用会显示错误而不是静默覆盖；浏览器预览也会保留损坏的 localStorage 原文，不把无法解析的资料库、设置或访问密码记录当作首次启动。
 
@@ -204,7 +210,7 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 
 - **文件命名**：过滤 `/\:*?"<>|` 与控制字符，限制长度并保留合法扩展名，自动追加 `(1)`、`(2)` 避免覆盖。
 - **HTTP 下载**：流式单文件，进度约 240 ms 更新一次、约 1 秒持久化一次；写入同目录隐藏临时文件，核对声明的长度后完成改名。仅支持 `http(s)`；`.m3u8` 是播放列表而非单个媒体文件，因此只允许在线播放，自动解析、手动编辑和原生下载入口都会拒绝把它当作视频下载；原生入口还检查 HLS MIME 与响应开头的 `#EXTM3U` 清单标记，避免没有后缀的播放列表被另存为视频，也不会把分片自动合并成单文件。磁力保存写出 `.magnet` 指针文本。
-- **X 视频下载**：X 帖子链接在下载队列中走 yt-dlp（需安装 yt-dlp，推荐同时安装 ffmpeg）；下载到下载目录内的隐藏临时目录，完成后把最大成品文件改名移动到预留位置。保存的 X Cookie 会通过 `--cookies` 交给 yt-dlp，代理遵循 `x` 来源规则。取消、失败或移除活动任务会清理临时目录；重试会重新解析帖子链接，因为 X 的视频直链会过期。
+- **yt-dlp 视频下载**：X 帖子、Instagram 与 yt-dlp 白名单站点链接在下载队列中走 yt-dlp（需安装 yt-dlp，推荐同时安装 ffmpeg）；下载到下载目录内的隐藏临时目录，完成后把最大成品文件改名移动到预留位置。X Cookie / Instagram Cookie 会按任务来源通过 `--cookies` 交给 yt-dlp（不会交叉使用），代理遵循对应来源规则。取消、失败或移除活动任务会清理临时目录；重试会重新解析帖子链接，因为媒体直链会过期。下载保留 `--no-playlist`，轮播 / 多条目帖子只保存首个条目。
 - **完成与取消**：取消会终止活动请求并清理本次临时文件，不会把取消的任务重新标为完成，也不会误删同名的既有成品；服务器提前截断响应时任务会失败并允许重试。
 - **重启恢复**：未完成任务不会自动续传，而是变为失败并可重试；已完成文件不受影响。
 - **删除与下载的关系**：卡片删除只移除资料库记录并取消该条目活跃下载，已落盘文件保留；下载队列里的「删除文件」是独立操作，需再次确认，成功后会同时移除任务记录和资料库指向该文件的本地路径。文件删除失败时任务记录保留，便于重试或打开原位置检查。
@@ -213,13 +219,15 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 
 | 输入 | 初识别 | 本地解析行为 |
 | --- | --- | --- |
-| `https://x.com/…`、`twitter.com/…` | `x` | 先尝试可选的外部解析服务；失败或未配置时，用 X 状态 ID 依次请求 fxtwitter v2、fxtwitter v1 与 vxtwitter 的公开元数据（读取标题/正文、作者、日期、封面、照片或视频、标签与年份）；都失败或拿不到媒体时，再用本机 yt-dlp 兜底解析 |
+| `https://x.com/…`、`twitter.com/…` | `x` | 先尝试可选的外部解析服务；失败或未配置时，用 X 状态 ID 依次请求 fxtwitter v2、fxtwitter v1 与 vxtwitter 的公开元数据（读取标题/正文、作者、日期、封面、照片或视频、标签与年份，并自动加「图片 / 视频 / GIF」类型标签）；都失败或拿不到媒体时，再用本机 yt-dlp 兜底解析 |
+| `https://www.instagram.com/reel/…`、`/p/…` 等 | `instagram` | 直接交给本机 yt-dlp 解析，可使用保存的 Instagram Cookie；自动加「视频」等类型标签，失败保留占位与警告 |
+| YouTube、TikTok、Bilibili、Vimeo、Reddit、微博、小红书等 33 个白名单站点 | `ytdlp` | 直接交给本机 yt-dlp 解析，按站点自动加「视频 / 音频 / 图片 / GIF」等类型标签；失败保留占位与警告 |
 | `https://t.me/…`、`telegram.me/…` | `telegram` | 尽力读取公开页面元数据 / JSON-LD，失败保留占位与警告 |
 | `https://missav.ai/…` 及镜像域名 | `missav` | 尽力读取 Open Graph、标题、JSON-LD、封面、HTML5 视频地址；清理站点标题后缀 |
 | 视频扩展名结尾的 HTTP(S) 地址 | 域名判定 | 直接得到播放/下载地址，无需抓取页面；m3u8 仅作在线播放 |
 | `magnet:?xt=urn:btih:…` | `magnet` | 校验 btih、提取可选 `dn` 名称并标准化为磁力记录 |
 
-X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → X / Twitter」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 yt-dlp 调用按 `x` 来源选代理规则。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。
+X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → X / Instagram」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）；Instagram 使用同一设置页的 Instagram Cookie 区（`sessionid`，建议同时带 `csrftoken`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 X 的 yt-dlp 调用按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp` 来源选代理。Instagram 与 YouTube、TikTok、Bilibili 等白名单站点直接交给 yt-dlp 解析，失败会保留占位与警告；自动类型标签根据接口字段、扩展名、编码与尺寸等元数据推断。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。
 
 ## 外部解析服务约定
 
@@ -255,14 +263,14 @@ Accept: application/json
 }
 ```
 
-除 `title` 外字段均可缺失；后端补入原始链接、修正来源标识与默认标题、清洗文本并合并警告。外部服务失败后仍尝试对应来源的本地读取（如 X 公开元数据或普通网页静态解析）。外部服务地址与来源相关网络请求同样遵循代理设置。
+除 `title` 外字段均可缺失；后端补入原始链接、修正来源标识与默认标题、清洗文本并合并警告。外部服务失败后仍尝试对应来源的本地读取（如 X 公开元数据、yt-dlp 多站点解析或普通网页静态解析）。外部服务地址与来源相关网络请求同样遵循代理设置。
 
 ## 代理说明
 
 - **跟随系统**：沿用操作系统当前的代理配置，不覆盖系统代理。
 - **自定义代理**：支持 `http://`、`https://`、`socks5://`、`socks5h://`、`socks4://`、`socks4a://`；分来源规则优先级高于全局规则。
 - **不使用代理**：全局直连，分来源规则仍可单独指定。
-- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、X 工具下载、yt-dlp 的 X 解析与下载、外部解析服务请求、HTTP 下载与在线更新检查/下载，不转发网页播放器或 WebView 自行请求的媒体流；视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定。
+- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、yt-dlp / ffmpeg 下载、yt-dlp 对 X / Instagram / 其它站点的解析与下载、外部解析服务请求、HTTP 下载与在线更新检查/下载、下载队列的网络状态与出口 IP 归属地区探测，不转发网页播放器或 WebView 自行请求的媒体流；视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定。
 
 ## 目录结构
 
@@ -284,7 +292,7 @@ vv/
 │   │   ├── LibraryHeader.vue  # 筛选摘要、排序维度与方向
 │   │   ├── MediaCard.vue      # 卡片操作（含收藏与删除）
 │   │   ├── DeleteConfirmDialog.vue
-│   │   ├── SettingsDialog.vue # 六目录设置（含 X / Twitter 与在线更新）
+│   │   ├── SettingsDialog.vue # 六目录设置（含 X / Instagram 与在线更新）
 │   │   └── 详情、导入、编辑、播放、下载队列等对话框
 │   ├── lib/
 │   │   ├── auth.ts            # 密码规则、空闲判定、Web PBKDF2
@@ -305,11 +313,12 @@ vv/
 │   │   ├── lib.rs             # Tauri 命令注册、系统目录选择
 │   │   ├── access.rs          # Argon2id 访问记录、验证、改密、单测
 │   │   ├── models.rs          # 后端数据结构与默认设置
-│   │   ├── network.rs         # 代理模式、分来源规则、HTTP 客户端
-│   │   ├── resolver.rs        # 静态网页/JSON-LD/X 元数据与 yt-dlp 兜底/磁力
-│   │   ├── downloads.rs       # 队列状态机与 HTTP / X 视频下载
-│   │   ├── x.rs               # X Cookie jar、yt-dlp 定位/解析/下载与进度解析
+│   │   ├── network.rs         # 代理模式、分来源规则、HTTP 客户端与网络/出口 IP 探测
+│   │   ├── resolver.rs        # 静态网页/JSON-LD/X 元数据、Instagram / yt-dlp 多站点与磁力
+│   │   ├── downloads.rs       # 队列状态机与 HTTP / yt-dlp 视频下载
+│   │   ├── x.rs               # X / Instagram Cookie jar、yt-dlp 定位/解析/下载与进度解析
 │   │   ├── x_tools.rs         # 设置页 yt-dlp / ffmpeg 一键下载、SHA-256 校验与进度事件
+│   │   ├── browser_cookies.rs # macOS Chrome / Edge Cookie 数据库读取与钥匙串解密（只取 X / Instagram）
 │   │   ├── update.rs          # 更新检查、签名校验、打开安装器、安装包清理
 │   │   └── storage.rs         # 原子 JSON 读写
 │   ├── capabilities/default.json
@@ -317,6 +326,7 @@ vv/
 │   ├── tauri.conf.json        # devUrl http://127.0.0.1:1420
 │   └── Cargo.toml
 ├── .github/workflows/package.yml # GitHub Actions：测试、三平台打包、草稿 Release 与更新签名
+├── .github/workflows/publish-release.yml # 三平台全部成功后自动发布 Release
 ├── docs/
 │   ├── preview.png
 │   └── release.md             # 发版、在线更新签名与故障排查指南
@@ -331,8 +341,10 @@ vv/
 ## 边界
 
 - 不包含账号系统、云同步、BT 下载引擎、HLS 转封装下载、DRM 移除或来源站点反爬策略。
-- X 能力覆盖元数据解析与视频下载；纯图片帖不提供相册打包下载。X 公开接口与 yt-dlp 提取器可能随平台策略变化而失效，受限内容需要登录 Cookie。
-- 设置页的 X 工具下载需要访问 GitHub；网络受限时可在「网络与代理」设置 X 来源的代理。自动下载使用 GitHub Release 公布的 SHA-256 校验值，校验或探测失败不会替换已有工具；浏览器预览不提供下载入口。
+- X 能力覆盖元数据解析与视频下载；纯图片帖不提供相册打包下载。Instagram 与白名单站点由 yt-dlp 解析，失败时保留占位记录；轮播 / 多条目帖子只解析并下载首个可用条目，不整组下载。X 公开接口与 yt-dlp 提取器可能随平台策略变化而失效，受限内容需要登录 Cookie。
+- 「图片 / 视频 / GIF / 音频」类型标签依据接口字段、扩展名、编码、尺寸等元数据推断（也保留原有 `#标签`），不是对媒体文件的逐字节探测。
+- 设置页的 yt-dlp / ffmpeg 下载需要访问 GitHub；网络受限时可在「网络与代理」设置 `x` 来源的代理。自动下载使用 GitHub Release 公布的 SHA-256 校验值，校验或探测失败不会替换已有工具；浏览器预览不提供下载入口。
+- 从浏览器读取 Cookie 仅支持 macOS 上的 Chrome / Edge，依赖系统钥匙串授权与 Chromium `v10` Cookie 格式；Safari、其它平台或未来加密格式变化需要手动粘贴。浏览器须已登录对应站点，授权失败不会修改已有 Cookie。
 - 浏览器预览没有真实磁盘写入、系统目录选择器、代理、真实后端解析或真实下载能力；需要这些能力请运行 Tauri 桌面应用。
 - 小站 JSON-LD 和静态 `<video>` 只能覆盖页面实际公开的数据；动态渲染、签名 URL、登录或反爬限制仍可能让解析退回占位记录。
 - 访问锁是本地应用层保护，不是资料库或下载文件的加密方案，也不限制同一操作系统账户直接读取应用数据目录。

@@ -11,10 +11,13 @@ import {
   detectSource,
   downloadableVideoUrl,
   extractHashtags,
+  inferMediaTypeTags,
   isDirectVideoUrl,
   isHlsUrl,
   isHttpUrl,
+  isInstagramSourceUrl,
   isXStatusUrl,
+  isYtDlpSourceUrl,
   normalizeLinkInput,
   parseMagnet,
   playableMediaUrl,
@@ -42,9 +45,38 @@ describe('link normalization and source detection', () => {
     ['https://missav.example/video/demo', 'missav'],
     [`magnet:?xt=urn:btih:${HASH}`, 'magnet'],
     ['file:///tmp/demo.mp4', 'local'],
+    ['https://www.instagram.com/reel/CDUMkliABpa/', 'instagram'],
+    ['https://instagr.am/p/demo', 'instagram'],
+    ['https://ddinstagram.com/reel/demo', 'instagram'],
+    ['https://www.youtube.com/watch?v=demo', 'ytdlp'],
+    ['https://youtu.be/demo', 'ytdlp'],
+    ['https://www.tiktok.com/@demo/video/123', 'ytdlp'],
+    ['https://www.bilibili.com/video/BV1demo', 'ytdlp'],
+    ['https://www.douyin.com/video/123', 'ytdlp'],
+    ['https://vimeo.com/12345', 'ytdlp'],
+    ['https://www.twitch.tv/demo', 'ytdlp'],
+    ['https://www.reddit.com/r/demo/comments/123', 'ytdlp'],
+    ['https://www.xiaohongshu.com/explore/123', 'ytdlp'],
     ['https://example.com/watch?id=1', 'web'],
   ])('detects %s as %s', (url, source) => {
     expect(detectSource(url)).toBe(source)
+  })
+
+  it('matches Instagram and yt-dlp hosts case-insensitively including subdomains', () => {
+    expect(detectSource('HTTPS://WWW.YOUTUBE.COM/watch?v=demo')).toBe('ytdlp')
+    expect(detectSource('https://music.youtube.com/watch?v=demo')).toBe('ytdlp')
+    expect(detectSource('https://sub.instagram.com/reel/demo')).toBe('instagram')
+    expect(detectSource('https://notyoutube.com/watch?v=demo')).toBe('web')
+    expect(detectSource('https://youtube.com.evil.example/watch?v=demo')).toBe('web')
+    expect(detectSource('https://example.com/?next=https://youtube.com/watch?v=demo')).toBe('web')
+  })
+
+  it('guards Instagram and yt-dlp URL helpers against non-HTTP inputs', () => {
+    expect(isInstagramSourceUrl('https://www.instagram.com/reel/demo/')).toBe(true)
+    expect(isYtDlpSourceUrl('https://youtu.be/demo')).toBe(true)
+    expect(isYtDlpSourceUrl('ftp://youtube.com/watch?v=demo')).toBe(false)
+    expect(isInstagramSourceUrl('javascript:alert(1)')).toBe(false)
+    expect(isYtDlpSourceUrl('https://example.com/watch')).toBe(false)
   })
 
   it('recognizes direct video and HLS URLs even with query strings', () => {
@@ -86,6 +118,39 @@ describe('link normalization and source detection', () => {
       'https://cdn.example.com/file.pdf',
     )
     expect(downloadableVideoUrl({ sourceUrl: 'file:///tmp/clip.mp4' })).toBeUndefined()
+  })
+})
+
+describe('automatic media type tags', () => {
+  it('infers video, image, GIF and audio tags from extensions and URLs', () => {
+    expect(inferMediaTypeTags({ sourceUrl: 'https://cdn.example/clip.mp4?token=1' })).toEqual(['视频'])
+    expect(inferMediaTypeTags({ fileName: 'cover.JPEG' })).toEqual(['图片'])
+    expect(inferMediaTypeTags({ downloadUrl: 'https://cdn.example/anim.gif' })).toEqual(['GIF'])
+    expect(inferMediaTypeTags({ localPath: '/tmp/night.flac' })).toEqual(['音频'])
+    expect(inferMediaTypeTags({ fileName: 'photo.webp', downloadUrl: 'https://cdn.example/photo.webp' })).toEqual(['图片'])
+    expect(inferMediaTypeTags({ playbackUrl: 'https://cdn.example/audio.opus' })).toEqual(['音频'])
+    expect(inferMediaTypeTags({})).toEqual([])
+  })
+
+  it('treats an unknown playback URL as video without overriding known image or audio types', () => {
+    expect(inferMediaTypeTags({ playbackUrl: 'https://cdn.example/stream?id=1' })).toEqual(['视频'])
+    expect(inferMediaTypeTags({ playbackUrl: 'https://cdn.example/cover.png' })).toEqual(['图片'])
+    expect(inferMediaTypeTags({ playbackUrl: 'https://cdn.example/audio.mp3' })).toEqual(['音频'])
+  })
+
+  it('appends inferred tags after existing user tags and dedupes them', () => {
+    const tagged = createMediaItem({
+      tags: ['我的标签', '视频'],
+      playbackUrl: 'https://cdn.example/clip.mp4',
+    })
+    expect(tagged.tags).toEqual(['我的标签', '视频'])
+    const image = createMediaItem({ tags: ['收藏'], fileName: 'photo.png' })
+    expect(image.tags).toEqual(['收藏', '图片'])
+  })
+
+  it('adds media type tags to local direct-link resolution results', () => {
+    expect(resolveLinkLocally('https://cdn.example.com/my-video.mp4').tags).toEqual(['视频'])
+    expect(resolveLinkLocally('https://cdn.example.com/photo.png').tags).toEqual(['图片'])
   })
 })
 
@@ -223,8 +288,17 @@ describe('library filtering, sorting and counts', () => {
 
     const filtered = { ...defaults, sources: ['x' as const] }
     const facets = computeFacetCounts(items, filtered, new Set())
-    expect(facets.sources).toEqual({ x: 1, telegram: 0, missav: 0, magnet: 1, local: 1, web: 0 })
-    expect(facets.tags).toEqual({ city: 1, film: 1 })
+    expect(facets.sources).toEqual({
+      x: 1,
+      instagram: 0,
+      ytdlp: 0,
+      telegram: 0,
+      missav: 0,
+      magnet: 1,
+      local: 1,
+      web: 0,
+    })
+    expect(facets.tags).toEqual({ city: 1, film: 1, 视频: 1 })
   })
 
   it('filters actively downloading items into the downloading view', () => {

@@ -2,7 +2,7 @@ name: Package desktop apps
 
 # 推送到 main、推送 v* 标签或手动运行时构建。
 # main 构建普通安装包并上传 Actions artifacts；标签构建额外生成签名的更新包，
-# 并创建一个 draft GitHub Release，确认后可手动发布。
+# 并创建一个 draft GitHub Release；三个平台全部成功后由 Publish release 工作流自动发布。
 on:
   workflow_dispatch:
   push:

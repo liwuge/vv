@@ -17,7 +17,7 @@ import {
   Users,
 } from '@lucide/vue'
 import type { DownloadJob, MediaItem } from '@/lib/types'
-import { SOURCE_META, downloadableVideoUrl, isXStatusUrl, parseMagnet } from '@/lib/sources'
+import { SOURCE_META, downloadableVideoUrl, isInstagramSourceUrl, isXStatusUrl, isYtDlpSourceUrl, parseMagnet } from '@/lib/sources'
 import { clampPercent, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -49,7 +49,10 @@ const canDownload = computed(() => {
     parseMagnet(current.sourceUrl) ||
       parseMagnet(current.downloadUrl || '') ||
       downloadableVideoUrl(current) ||
-      isXStatusUrl(current.sourceUrl),
+      isXStatusUrl(current.sourceUrl) ||
+      isInstagramSourceUrl(current.sourceUrl) ||
+      isYtDlpSourceUrl(current.sourceUrl) ||
+      ['instagram', 'ytdlp'].includes(current.source),
   )
 })
 const magnetOnly = computed(() => {

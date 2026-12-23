@@ -149,3 +149,65 @@ describe('browser preview X tools', () => {
     expect(() => unsubscribe()).not.toThrow()
   })
 })
+
+describe('browser preview Instagram cookies', () => {
+  it('reports an empty Instagram cookie status in the browser preview', async () => {
+    const backend = getBackend()
+    await expect(backend.getInstagramCookieStatus()).resolves.toEqual({
+      cookieSaved: false,
+      cookieCount: 0,
+      hasSessionId: false,
+      hasCsrftoken: false,
+    })
+  })
+
+  it('rejects Instagram cookie save and clear in the browser preview', async () => {
+    const backend = getBackend()
+    await expect(backend.saveInstagramCookies('sessionid=abc')).rejects.toThrow(
+      '浏览器预览不支持保存 Instagram Cookie，请使用桌面端',
+    )
+    await expect(backend.clearInstagramCookies()).rejects.toThrow(
+      '浏览器预览不支持清除 Instagram Cookie，请使用桌面端',
+    )
+  })
+})
+
+describe('browser preview browser cookie import', () => {
+  it('rejects Chrome / Edge cookie import in the browser preview', async () => {
+    const backend = getBackend()
+    await expect(backend.importXCookiesFromBrowser('chrome')).rejects.toThrow(
+      '浏览器预览不支持从浏览器读取 X Cookie，请使用桌面端',
+    )
+    await expect(backend.importInstagramCookiesFromBrowser('edge')).rejects.toThrow(
+      '浏览器预览不支持从浏览器读取 Instagram Cookie，请使用桌面端',
+    )
+  })
+})
+
+describe('browser preview network info', () => {
+  it('returns deterministic simulated network info for the requested source', async () => {
+    vi.useFakeTimers()
+    const backend = getBackend()
+
+    const pending = backend.getNetworkInfo('telegram')
+    await vi.advanceTimersByTimeAsync(200)
+    const first = await pending
+    expect(first).toMatchObject({
+      reachable: true,
+      source: 'telegram',
+      route: 'system',
+      error: null,
+    })
+    expect(first.ip).toEqual(expect.any(String))
+    expect(first.region).toContain('中国')
+    expect(first.latencyMs).toEqual(expect.any(Number))
+
+    const again = backend.getNetworkInfo('telegram')
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(again).resolves.toEqual(first)
+
+    const web = backend.getNetworkInfo('web')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(await web).toMatchObject({ ...first, source: 'web' })
+  })
+})

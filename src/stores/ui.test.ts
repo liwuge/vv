@@ -226,4 +226,79 @@ describe('preparing download requests', () => {
       '该来源没有直接的下载地址',
     )
   })
+
+  it('routes Instagram reels and yt-dlp whitelist URLs through yt-dlp', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/reel/CDUMkliABpa/',
+      title: 'Reel',
+    }))).toEqual({
+      url: 'https://www.instagram.com/reel/CDUMkliABpa/',
+      kind: 'ytdlp',
+      suggestedName: 'Reel.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'web',
+      sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      title: 'YouTube Clip',
+    }))).toEqual({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      kind: 'ytdlp',
+      suggestedName: 'YouTube Clip.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'web',
+      sourceUrl: 'www.tiktok.com/@demo/video/123',
+      title: 'TikTok Clip',
+    }))).toEqual({
+      url: 'https://www.tiktok.com/@demo/video/123',
+      kind: 'ytdlp',
+      suggestedName: 'TikTok Clip.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'ytdlp',
+      sourceUrl: 'https://example.com/custom-watch',
+      title: '自定义 yt-dlp 条目',
+    }))).toEqual({
+      url: 'https://example.com/custom-watch',
+      kind: 'ytdlp',
+      suggestedName: '自定义 yt-dlp 条目.mp4',
+    })
+    expect(() => ui.getDownloadRequest(media({
+      source: 'instagram',
+      sourceUrl: 'ftp://www.instagram.com/reel/CDUMkliABpa/',
+    }))).toThrow('该来源没有直接的下载地址')
+  })
+
+  it('uses generic yt-dlp success copy when starting an Instagram download', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockResolvedValueOnce({
+      id: 'instagram-download',
+      itemId: item.id,
+      url: 'https://www.instagram.com/reel/CDUMkliABpa/',
+      suggestedName: 'Reel.mp4',
+      source: 'instagram',
+      kind: 'ytdlp',
+      status: 'queued',
+      bytesDownloaded: 0,
+      speedBps: 0,
+      createdAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    })
+
+    await ui.downloadItem(media({
+      id: item.id,
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/reel/CDUMkliABpa/',
+      title: 'Reel',
+    }))
+
+    expect(mockBackend.startDownload).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'ytdlp',
+      source: 'instagram',
+      suggestedName: 'Reel.mp4',
+    }))
+    expect(useToastStore().messages.at(-1)?.message).toBe('已开始通过 yt-dlp 下载，可在下载队列查看进度')
+  })
 })

@@ -1,14 +1,33 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, Proxy};
+use serde::{Deserialize, Serialize};
 
 use crate::models::AppSettings;
 
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Network reachability and IP geolocation, as shown in the download queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInfo {
+    pub reachable: bool,
+    pub ip: Option<String>,
+    pub region: Option<String>,
+    pub latency_ms: Option<u64>,
+    /// `direct` | `proxy` | `system`
+    pub route: String,
+    pub source: String,
+    pub error: Option<String>,
+}
+
+const IP_LOOKUP_URL: &str = "https://myip.ipip.net/";
+const IP_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyChoice {
@@ -79,6 +98,191 @@ pub fn build_client(
     builder
         .build()
         .map_err(|error| format!("无法初始化网络客户端：{error}"))
+}
+
+/// Probe connectivity and IP geolocation through the route used for `source`.
+///
+/// Configuration problems (for example an invalid proxy URL) are returned as
+/// `Err`. Reachability and response-format problems are reported as an `Ok`
+/// `NetworkInfo` with `reachable` and `error` set accordingly, so the queue
+/// can display them without treating the probe as a command failure.
+pub async fn probe_network(settings: &AppSettings, source: &str) -> Result<NetworkInfo, String> {
+    let source = source.trim();
+    let source = if source.is_empty() { "web" } else { source };
+
+    let route = route_name(&effective_proxy(settings, source)?).to_string();
+    let client = build_client(settings, source, Some(IP_LOOKUP_TIMEOUT))?;
+
+    let started = Instant::now();
+    let response = client
+        .get(IP_LOOKUP_URL)
+        .header(reqwest::header::ACCEPT, "text/plain")
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            return Ok(unreachable_network_info(
+                route,
+                source,
+                request_error_message(&error),
+            ));
+        }
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        return Ok(unreachable_network_info(
+            route,
+            source,
+            format!("IP 归属地服务返回 HTTP {}。", status.as_u16()),
+        ));
+    }
+
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(error) => {
+            return Ok(unreachable_network_info(
+                route,
+                source,
+                format!("读取 IP 归属地服务响应失败：{error}"),
+            ));
+        }
+    };
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    match parse_ip_lookup(&body) {
+        Some((ip, region)) => Ok(NetworkInfo {
+            reachable: true,
+            ip: Some(ip),
+            region: Some(region),
+            latency_ms: Some(latency_ms),
+            route,
+            source: source.to_string(),
+            error: None,
+        }),
+        None => Ok(NetworkInfo {
+            reachable: true,
+            ip: None,
+            region: None,
+            latency_ms: Some(latency_ms),
+            route,
+            source: source.to_string(),
+            error: Some("已连接，但无法解析 IP 归属地服务返回内容。".into()),
+        }),
+    }
+}
+
+fn route_name(choice: &ProxyChoice) -> &'static str {
+    match choice {
+        ProxyChoice::Explicit(_) => "proxy",
+        ProxyChoice::Direct => "direct",
+        ProxyChoice::Default => "system",
+    }
+}
+
+fn unreachable_network_info(route: String, source: &str, error: String) -> NetworkInfo {
+    NetworkInfo {
+        reachable: false,
+        ip: None,
+        region: None,
+        latency_ms: None,
+        route,
+        source: source.to_string(),
+        error: Some(error),
+    }
+}
+
+fn request_error_message(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!("网络请求超时：{error}")
+    } else {
+        format!("网络请求失败：{error}")
+    }
+}
+
+/// Parse the text/plain response from <https://myip.ipip.net/>.
+///
+/// The service returns a single line such as
+/// `当前 IP：101.230.207.252  来自于：中国 上海 上海  电信`. Both the address
+/// and region are required, so an unrecognized response returns `None`.
+fn parse_ip_lookup(body: &str) -> Option<(String, String)> {
+    let text = normalize_ip_lookup(body);
+    let ip = find_ip_address(&text)?;
+    let region = find_region(&text)?;
+    Some((ip, region))
+}
+
+fn normalize_ip_lookup(body: &str) -> String {
+    body.chars()
+        .map(|character| match character {
+            '：' => ':',
+            '\u{3000}' | '\u{00a0}' | '\u{200b}' => ' ',
+            _ => character,
+        })
+        .collect()
+}
+
+fn find_ip_address(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(index) = lower.find("ip") {
+        candidates.push(text[index + 2..].trim_start());
+    }
+    candidates.extend(text.split_whitespace());
+
+    for candidate in candidates {
+        if let Some(ip) = first_ip_token(candidate) {
+            return Some(ip.to_string());
+        }
+    }
+    None
+}
+
+fn first_ip_token(text: &str) -> Option<&str> {
+    let token = text.split_whitespace().next()?;
+    let candidate = trim_ip_token(token);
+    let candidate = candidate
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .unwrap_or(candidate);
+    if candidate.parse::<IpAddr>().is_ok() {
+        return Some(candidate);
+    }
+    // Some responses put a label (for example "IP地址：") before the value.
+    for (index, _) in candidate.match_indices(':') {
+        let tail = trim_ip_token(&candidate[index + 1..]);
+        if tail.parse::<IpAddr>().is_ok() {
+            return Some(tail);
+        }
+    }
+    None
+}
+
+fn trim_ip_token(token: &str) -> &str {
+    token.trim_matches(|character: char| {
+        character.is_whitespace()
+            || matches!(
+                character,
+                '[' | ']' | '(' | ')' | '（' | '）' | ',' | '，' | '。' | ';' | '；' | '"' | '\''
+            )
+    })
+}
+
+fn find_region(text: &str) -> Option<String> {
+    for label in ["来自于", "來自於", "来自", "來自"] {
+        let Some(index) = text.find(label) else {
+            continue;
+        };
+        let after = text[index + label.len()..].trim_start();
+        let after = after.strip_prefix(':').unwrap_or(after).trim_start();
+        let line = after.lines().next().unwrap_or_default();
+        let region = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !region.is_empty() {
+            return Some(region);
+        }
+    }
+    None
 }
 
 fn detect_system_proxy() -> Option<String> {
@@ -190,5 +394,109 @@ mod tests {
             effective_proxy(&settings, "x").unwrap(),
             ProxyChoice::Direct
         );
+    }
+
+    #[test]
+    fn parse_ip_lookup_reads_standard_response() {
+        let body = "当前 IP：101.230.207.252  来自于：中国 上海 上海  电信\n";
+        assert_eq!(
+            parse_ip_lookup(body),
+            Some((
+                "101.230.207.252".to_string(),
+                "中国 上海 上海 电信".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_ip_lookup_tolerates_colon_and_whitespace_variants() {
+        let body = "当前IP:    101.230.207.252\t\t来自:   中国  上海   上海  电信  \n";
+        assert_eq!(
+            parse_ip_lookup(body),
+            Some((
+                "101.230.207.252".to_string(),
+                "中国 上海 上海 电信".to_string()
+            ))
+        );
+
+        let full_width_spaces = "当前 IP\u{3000}: 101.230.207.252　来自于：中国　上海　上海　电信";
+        assert_eq!(
+            parse_ip_lookup(full_width_spaces),
+            Some((
+                "101.230.207.252".to_string(),
+                "中国 上海 上海 电信".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_ip_lookup_accepts_ipv6() {
+        let body =
+            "当前 IP：2409:8a1e:1234:5678:9abc:def0:1234:5678  来自于：中国 广东 深圳  移动\n";
+        assert_eq!(
+            parse_ip_lookup(body),
+            Some((
+                "2409:8a1e:1234:5678:9abc:def0:1234:5678".to_string(),
+                "中国 广东 深圳 移动".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_ip_lookup_returns_none_for_unrecognized_responses() {
+        assert_eq!(parse_ip_lookup(""), None);
+        assert_eq!(parse_ip_lookup("服务暂时不可用，请稍后再试\n"), None);
+        assert_eq!(
+            parse_ip_lookup("当前 IP：not-an-ip  来自于：中国 上海 上海 电信\n"),
+            None
+        );
+        assert_eq!(parse_ip_lookup("当前 IP：101.230.207.252\n"), None);
+    }
+
+    #[test]
+    fn network_routes_use_the_contract_names() {
+        assert_eq!(
+            route_name(&ProxyChoice::Explicit("http://127.0.0.1:7890".into())),
+            "proxy"
+        );
+        assert_eq!(route_name(&ProxyChoice::Direct), "direct");
+        assert_eq!(route_name(&ProxyChoice::Default), "system");
+    }
+
+    #[test]
+    fn network_info_serializes_as_camel_case() {
+        let info = NetworkInfo {
+            reachable: true,
+            ip: Some("101.230.207.252".into()),
+            region: Some("中国 上海 上海 电信".into()),
+            latency_ms: Some(123),
+            route: "proxy".into(),
+            source: "web".into(),
+            error: None,
+        };
+        let value = serde_json::to_value(info).unwrap();
+        assert_eq!(value["reachable"], true);
+        assert_eq!(value["latencyMs"], 123);
+        assert_eq!(value["route"], "proxy");
+        assert!(value.get("latency_ms").is_none());
+        assert!(value["error"].is_null());
+    }
+
+    #[tokio::test]
+    #[ignore = "queries myip.ipip.net over the network"]
+    async fn live_probe_reads_exit_ip_and_region() {
+        let info = probe_network(&AppSettings::default(), "web").await.unwrap();
+        eprintln!("live network probe: {info:?}");
+        assert!(info.reachable, "probe failed: {:?}", info.error);
+        assert!(info
+            .ip
+            .as_deref()
+            .is_some_and(|ip| ip.parse::<IpAddr>().is_ok()));
+        assert!(info
+            .region
+            .as_deref()
+            .is_some_and(|region| !region.is_empty()));
+        assert!(info.latency_ms.is_some());
+        assert!(matches!(info.route.as_str(), "direct" | "proxy" | "system"));
     }
 }

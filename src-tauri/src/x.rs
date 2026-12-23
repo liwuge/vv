@@ -14,6 +14,7 @@ use crate::network::{effective_proxy, ProxyChoice};
 use crate::storage::data_dir;
 
 pub const COOKIE_JAR_FILE: &str = "x_cookies.txt";
+pub const INSTAGRAM_COOKIE_JAR_FILE: &str = "instagram_cookies.txt";
 const YTDLP_PARSE_TIMEOUT: Duration = Duration::from_secs(90);
 // The standalone yt-dlp build is a Python-packed binary; a cold `--version`
 // takes several seconds (6-7s observed inside the app bundle, sometimes more),
@@ -37,9 +38,19 @@ pub struct XStatus {
     pub ffmpeg_version: Option<String>,
 }
 
+/// Summary shown for the Instagram cookie disclosure in the settings dialog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InstagramCookieStatus {
+    pub cookie_saved: bool,
+    pub cookie_count: usize,
+    pub has_session_id: bool,
+    pub has_csrftoken: bool,
+}
+
 /// A parsed cookie in the shape required to write a Netscape cookie jar.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct XCookie {
+struct Cookie {
     domain: String,
     include_subdomains: bool,
     path: String,
@@ -61,19 +72,50 @@ pub fn cookie_jar_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(data_dir(app)?.join(COOKIE_JAR_FILE))
 }
 
-fn x_domain_allowed(domain: &str) -> bool {
-    let lowered = domain
-        .trim()
-        .trim_start_matches("#HttpOnly_")
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    lowered == "x.com"
-        || lowered == "twitter.com"
-        || lowered.ends_with(".x.com")
-        || lowered.ends_with(".twitter.com")
+pub fn instagram_cookie_jar_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(INSTAGRAM_COOKIE_JAR_FILE))
 }
 
-fn cookie_from_json(item: &Value) -> Option<XCookie> {
+#[derive(Debug, Clone, Copy)]
+struct CookieSite {
+    display_name: &'static str,
+    file_label: &'static str,
+    domains: &'static [&'static str],
+    default_domain: &'static str,
+}
+
+const X_COOKIE_SITE: CookieSite = CookieSite {
+    display_name: "X",
+    file_label: "X/Twitter",
+    domains: &["x.com", "twitter.com"],
+    default_domain: ".x.com",
+};
+
+const INSTAGRAM_COOKIE_SITE: CookieSite = CookieSite {
+    display_name: "Instagram",
+    file_label: "Instagram",
+    domains: &["instagram.com", "instagr.am"],
+    default_domain: ".instagram.com",
+};
+
+impl CookieSite {
+    fn allows(&self, domain: &str) -> bool {
+        let lowered = domain
+            .trim()
+            .trim_start_matches("#HttpOnly_")
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        self.domains
+            .iter()
+            .any(|base| lowered == *base || lowered.ends_with(&format!(".{base}")))
+    }
+
+    fn domain_list(&self) -> String {
+        self.domains.join(" / ")
+    }
+}
+
+fn cookie_from_json(item: &Value, site: &CookieSite) -> Option<Cookie> {
     let name = item.get("name")?.as_str()?.trim().to_string();
     let value = item.get("value")?.as_str()?.trim().to_string();
     if name.is_empty() || value.is_empty() {
@@ -83,8 +125,8 @@ fn cookie_from_json(item: &Value) -> Option<XCookie> {
         .get("domain")
         .and_then(Value::as_str)
         .filter(|domain| !domain.trim().is_empty())
-        .unwrap_or(".x.com");
-    if !x_domain_allowed(domain_raw) {
+        .unwrap_or(site.default_domain);
+    if !site.allows(domain_raw) {
         return None;
     }
     let host_only = item
@@ -118,7 +160,7 @@ fn cookie_from_json(item: &Value) -> Option<XCookie> {
         Some(Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0).max(0.0) as i64,
         _ => 0,
     };
-    Some(XCookie {
+    Some(Cookie {
         domain,
         include_subdomains,
         path,
@@ -130,7 +172,7 @@ fn cookie_from_json(item: &Value) -> Option<XCookie> {
     })
 }
 
-fn parse_netscape_cookies(text: &str) -> Vec<XCookie> {
+fn parse_netscape_cookies(text: &str, site: &CookieSite) -> Vec<Cookie> {
     let mut cookies = Vec::new();
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -151,7 +193,7 @@ fn parse_netscape_cookies(text: &str) -> Vec<XCookie> {
             continue;
         }
         let domain = parts[0].trim();
-        if !x_domain_allowed(domain) {
+        if !site.allows(domain) {
             continue;
         }
         let include_subdomains = parts[1].trim().eq_ignore_ascii_case("TRUE");
@@ -168,7 +210,7 @@ fn parse_netscape_cookies(text: &str) -> Vec<XCookie> {
         } else {
             clean_domain
         };
-        cookies.push(XCookie {
+        cookies.push(Cookie {
             domain: normalized,
             include_subdomains,
             path: path.to_string(),
@@ -182,7 +224,7 @@ fn parse_netscape_cookies(text: &str) -> Vec<XCookie> {
     cookies
 }
 
-fn parse_cookie_header(text: &str) -> Vec<XCookie> {
+fn parse_cookie_header(text: &str, site: &CookieSite) -> Vec<Cookie> {
     let mut cookies = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -203,8 +245,8 @@ fn parse_cookie_header(text: &str) -> Vec<XCookie> {
             if name.is_empty() || value.is_empty() {
                 continue;
             }
-            cookies.push(XCookie {
-                domain: ".x.com".into(),
+            cookies.push(Cookie {
+                domain: site.default_domain.into(),
                 include_subdomains: true,
                 path: "/".into(),
                 secure: true,
@@ -220,13 +262,13 @@ fn parse_cookie_header(text: &str) -> Vec<XCookie> {
 
 /// Parse the supported cookie import formats: Cookie-Editor JSON (array or a
 /// cookies wrapper object), a raw Cookie request header, or a Netscape cookie file.
-fn parse_cookie_input(input: &str) -> Result<Vec<XCookie>, String> {
+fn parse_cookie_input(input: &str, site: &CookieSite) -> Result<Vec<Cookie>, String> {
     let trimmed = input.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
-        return Err(
-            "请粘贴 X Cookie：支持 Cookie-Editor 导出的 JSON、Cookie 请求头，或 Netscape Cookie 文件。"
-                .into(),
-        );
+        return Err(format!(
+            "请粘贴 {} Cookie：支持 Cookie-Editor 导出的 JSON、Cookie 请求头，或 Netscape Cookie 文件。",
+            site.display_name
+        ));
     }
     if trimmed.starts_with('[') || trimmed.starts_with('{') {
         let value: Value = serde_json::from_str(trimmed)
@@ -235,19 +277,22 @@ fn parse_cookie_input(input: &str) -> Result<Vec<XCookie>, String> {
             .as_array()
             .or_else(|| value.get("cookies").and_then(Value::as_array))
             .ok_or_else(|| "Cookie JSON 中缺少 cookies 数组".to_string())?;
-        return Ok(items.iter().filter_map(cookie_from_json).collect());
+        return Ok(items
+            .iter()
+            .filter_map(|item| cookie_from_json(item, site))
+            .collect());
     }
     if trimmed.contains('\t') {
-        let cookies = parse_netscape_cookies(trimmed);
+        let cookies = parse_netscape_cookies(trimmed, site);
         if !cookies.is_empty() {
             return Ok(cookies);
         }
     }
-    Ok(parse_cookie_header(trimmed))
+    Ok(parse_cookie_header(trimmed, site))
 }
 
-fn finalize_cookies(cookies: Vec<XCookie>) -> Result<Vec<XCookie>, String> {
-    let mut result: Vec<XCookie> = Vec::new();
+fn finalize_cookies(cookies: Vec<Cookie>, site: &CookieSite) -> Result<Vec<Cookie>, String> {
+    let mut result: Vec<Cookie> = Vec::new();
     for mut cookie in cookies {
         cookie.name = cookie.name.trim().to_string();
         cookie.value = cookie.value.trim().to_string();
@@ -270,7 +315,7 @@ fn finalize_cookies(cookies: Vec<XCookie>) -> Result<Vec<XCookie>, String> {
             .trim()
             .trim_start_matches('.')
             .to_ascii_lowercase();
-        if !x_domain_allowed(&domain) {
+        if !site.allows(&domain) {
             continue;
         }
         cookie.domain = if cookie.include_subdomains {
@@ -291,16 +336,16 @@ fn finalize_cookies(cookies: Vec<XCookie>) -> Result<Vec<XCookie>, String> {
         result.push(cookie);
     }
     if result.is_empty() {
-        Err(
-            "没有找到有效的 x.com / twitter.com Cookie。请粘贴 Cookie-Editor 导出的 JSON、Cookie 请求头，或 Netscape Cookie 文件。"
-                .into(),
-        )
+        Err(format!(
+            "没有找到有效的 {} Cookie。请粘贴 Cookie-Editor 导出的 JSON、Cookie 请求头，或 Netscape Cookie 文件。",
+            site.domain_list()
+        ))
     } else {
         Ok(result)
     }
 }
 
-fn format_netscape_cookie(cookie: &XCookie) -> String {
+fn format_netscape_cookie(cookie: &Cookie) -> String {
     let domain = if cookie.http_only {
         format!("#HttpOnly_{}", cookie.domain)
     } else {
@@ -322,7 +367,7 @@ fn format_netscape_cookie(cookie: &XCookie) -> String {
     )
 }
 
-fn preserved_cookie_lines(jar: &Path) -> Vec<String> {
+fn preserved_cookie_lines(jar: &Path, site: &CookieSite) -> Vec<String> {
     let Ok(existing) = std::fs::read_to_string(jar) else {
         return Vec::new();
     };
@@ -337,7 +382,7 @@ fn preserved_cookie_lines(jar: &Path) -> Vec<String> {
             }
             let body = trimmed.strip_prefix("#HttpOnly_").unwrap_or(trimmed);
             let domain = body.split('\t').next().unwrap_or("");
-            if x_domain_allowed(domain) {
+            if site.allows(domain) {
                 None
             } else {
                 Some(line.to_string())
@@ -346,14 +391,15 @@ fn preserved_cookie_lines(jar: &Path) -> Vec<String> {
         .collect()
 }
 
-fn write_cookie_jar(jar: &Path, content: &str) -> Result<(), String> {
+fn write_cookie_jar(jar: &Path, content: &str, site: &CookieSite) -> Result<(), String> {
     if let Some(parent) = jar.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
-                .map_err(|error| format!("无法创建 X Cookie 目录：{error}"))?;
+                .map_err(|error| format!("无法创建 {} Cookie 目录：{error}", site.display_name))?;
         }
     }
-    std::fs::write(jar, content).map_err(|error| format!("无法保存 X Cookie：{error}"))?;
+    std::fs::write(jar, content)
+        .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -366,11 +412,12 @@ fn write_cookie_jar(jar: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save_cookies(jar: &Path, input: &str) -> Result<usize, String> {
-    let cookies = finalize_cookies(parse_cookie_input(input)?)?;
-    let preserved = preserved_cookie_lines(jar);
-    let mut content = String::from(
-        "# Netscape HTTP Cookie File\n# Generated by VV for X/Twitter. Keep this file private.\n\n",
+fn save_cookies_for_site(jar: &Path, input: &str, site: &CookieSite) -> Result<usize, String> {
+    let cookies = finalize_cookies(parse_cookie_input(input, site)?, site)?;
+    let preserved = preserved_cookie_lines(jar, site);
+    let mut content = format!(
+        "# Netscape HTTP Cookie File\n# Generated by VV for {}. Keep this file private.\n\n",
+        site.file_label
     );
     for cookie in &cookies {
         content.push_str(&format_netscape_cookie(cookie));
@@ -383,31 +430,87 @@ pub fn save_cookies(jar: &Path, input: &str) -> Result<usize, String> {
             content.push('\n');
         }
     }
-    write_cookie_jar(jar, &content)?;
+    write_cookie_jar(jar, &content, site)?;
     Ok(cookies.len())
 }
 
-pub fn clear_cookies(jar: &Path) -> Result<(), String> {
+fn clear_cookies_for_site(jar: &Path, site: &CookieSite) -> Result<(), String> {
     match std::fs::remove_file(jar) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法清除 X Cookie：{error}")),
+        Err(error) => Err(format!("无法清除 {} Cookie：{error}", site.display_name)),
     }
 }
 
+fn read_site_cookies(jar: &Path, site: &CookieSite) -> Vec<Cookie> {
+    std::fs::read_to_string(jar)
+        .map(|text| parse_netscape_cookies(&text, site))
+        .unwrap_or_default()
+}
+
+fn has_cookie(cookies: &[Cookie], name: &str) -> bool {
+    cookies
+        .iter()
+        .any(|cookie| cookie.name == name && !cookie.value.is_empty())
+}
+
+pub fn save_cookies(jar: &Path, input: &str) -> Result<usize, String> {
+    save_cookies_for_site(jar, input, &X_COOKIE_SITE)
+}
+
+pub fn clear_cookies(jar: &Path) -> Result<(), String> {
+    clear_cookies_for_site(jar, &X_COOKIE_SITE)
+}
+
 pub fn cookie_info(jar: &Path) -> CookieInfo {
-    let Ok(text) = std::fs::read_to_string(jar) else {
-        return CookieInfo::default();
-    };
-    let cookies = parse_netscape_cookies(&text);
+    let cookies = read_site_cookies(jar, &X_COOKIE_SITE);
     CookieInfo {
         count: cookies.len(),
-        has_auth_token: cookies
-            .iter()
-            .any(|cookie| cookie.name == "auth_token" && !cookie.value.is_empty()),
-        has_ct0: cookies
-            .iter()
-            .any(|cookie| cookie.name == "ct0" && !cookie.value.is_empty()),
+        has_auth_token: has_cookie(&cookies, "auth_token"),
+        has_ct0: has_cookie(&cookies, "ct0"),
+    }
+}
+
+pub fn save_instagram_cookies(jar: &Path, input: &str) -> Result<usize, String> {
+    save_cookies_for_site(jar, input, &INSTAGRAM_COOKIE_SITE)
+}
+
+pub fn clear_instagram_cookies(jar: &Path) -> Result<(), String> {
+    clear_cookies_for_site(jar, &INSTAGRAM_COOKIE_SITE)
+}
+
+pub fn instagram_cookie_info(jar: &Path) -> InstagramCookieStatus {
+    let cookies = read_site_cookies(jar, &INSTAGRAM_COOKIE_SITE);
+    InstagramCookieStatus {
+        cookie_saved: !cookies.is_empty(),
+        cookie_count: cookies.len(),
+        has_session_id: has_cookie(&cookies, "sessionid"),
+        has_csrftoken: has_cookie(&cookies, "csrftoken"),
+    }
+}
+
+/// Cookie jars for the sites that support optional login cookies. Other
+/// sources must never receive another site's cookies.
+#[derive(Debug, Clone, Default)]
+pub struct CookieJars {
+    pub x: Option<PathBuf>,
+    pub instagram: Option<PathBuf>,
+}
+
+impl CookieJars {
+    pub fn for_source(&self, source: &str) -> Option<&Path> {
+        match source {
+            "x" => self.x.as_deref(),
+            "instagram" => self.instagram.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+pub fn cookie_jars(app: &AppHandle) -> CookieJars {
+    CookieJars {
+        x: cookie_jar_path(app).ok(),
+        instagram: instagram_cookie_jar_path(app).ok(),
     }
 }
 
@@ -632,6 +735,7 @@ pub fn canonical_x_status_url(raw: &str) -> Option<String> {
 
 /// Whether a link names an individual X/Twitter post. Only links that carry a
 /// usable status id qualify, so a bare profile URL is not accepted.
+#[allow(dead_code)]
 pub fn is_x_status_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw.trim()) else {
         return false;
@@ -655,8 +759,8 @@ pub fn is_x_status_url(raw: &str) -> bool {
     allowed_host && status_id_from_url(&url).is_some()
 }
 
-fn append_proxy_args(command: &mut Command, settings: &AppSettings) {
-    match effective_proxy(settings, "x") {
+fn append_proxy_args(command: &mut Command, settings: &AppSettings, source: &str) {
+    match effective_proxy(settings, source) {
         Ok(ProxyChoice::Explicit(url)) => {
             command.arg("--proxy").arg(url);
         }
@@ -674,6 +778,7 @@ fn build_resolve_command(
     settings: &AppSettings,
     cookie_jar: Option<&Path>,
     target: &str,
+    source: &str,
 ) -> Command {
     let mut command = Command::new(exe);
     command.args([
@@ -690,7 +795,7 @@ fn build_resolve_command(
             command.arg("--cookies").arg(jar);
         }
     }
-    append_proxy_args(&mut command, settings);
+    append_proxy_args(&mut command, settings, source);
     command.arg(target);
     command
         .stdin(Stdio::null())
@@ -707,6 +812,7 @@ pub(crate) fn build_download_command(
     target: &str,
     work_dir: &Path,
     has_ffmpeg: bool,
+    source: &str,
 ) -> Command {
     let mut command = Command::new(exe);
     command.args([
@@ -736,7 +842,7 @@ pub(crate) fn build_download_command(
             command.arg("--cookies").arg(jar);
         }
     }
-    append_proxy_args(&mut command, settings);
+    append_proxy_args(&mut command, settings, source);
     command.arg(target);
     command
         .current_dir(work_dir)
@@ -756,7 +862,7 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     shortened
 }
 
-pub(crate) fn clean_ytdlp_error(stderr: &str) -> String {
+pub(crate) fn clean_ytdlp_error(stderr: &str, source: &str) -> String {
     let lines: Vec<&str> = stderr
         .lines()
         .map(str::trim)
@@ -782,7 +888,11 @@ pub(crate) fn clean_ytdlp_error(stderr: &str) -> String {
         || lower.contains("sign in")
         || lower.contains("private")
     {
-        message = format!("X 可能需要登录 Cookie，或该帖子不可见（{message}）");
+        message = match source {
+            "x" => format!("X 可能需要登录 Cookie，或该帖子不可见（{message}）"),
+            "instagram" => format!("Instagram 可能需要登录 Cookie，或内容不可见（{message}）"),
+            _ => format!("可能需要登录 Cookie，或内容不可见（{message}）"),
+        };
     }
     truncate_chars(&message, 400)
 }
@@ -895,48 +1005,228 @@ fn select_ytdlp_format_urls(info: &Value) -> (Option<String>, Option<String>, Op
     )
 }
 
-/// Convert a yt-dlp JSON dump payload for a tweet into ResolveResult.
+#[derive(Debug, Default, Clone, Copy)]
+struct MediaKinds {
+    video: bool,
+    audio: bool,
+    image: bool,
+    gif: bool,
+}
+
+fn inspect_media_kinds(item: &Value, kinds: &mut MediaKinds) {
+    let ext = item
+        .get("ext")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "heic" | "avif"
+    ) {
+        kinds.image = true;
+    }
+    if ext == "gif" {
+        kinds.gif = true;
+    }
+    let vcodec = item
+        .get("vcodec")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let acodec = item
+        .get("acodec")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_video_codec = !vcodec.is_empty() && !vcodec.eq_ignore_ascii_case("none");
+    let has_audio_codec = !acodec.is_empty() && !acodec.eq_ignore_ascii_case("none");
+    if has_video_codec {
+        kinds.video = true;
+    }
+    if has_audio_codec {
+        kinds.audio = true;
+    }
+    if matches!(
+        ext.as_str(),
+        "mp4" | "webm" | "mov" | "mkv" | "m4v" | "ts" | "3gp" | "flv"
+    ) {
+        kinds.video = true;
+    }
+    if matches!(
+        ext.as_str(),
+        "m4a" | "mp3" | "aac" | "opus" | "ogg" | "oga" | "wav" | "flac" | "wma" | "weba"
+    ) {
+        kinds.audio = true;
+    }
+    let width = number_i64(item.get("width")).unwrap_or(0);
+    let height = number_i64(item.get("height")).unwrap_or(0);
+    if (width > 0 || height > 0) && !kinds.image && !kinds.gif {
+        kinds.video = true;
+    }
+}
+
+fn media_kinds_for_node(node: &Value) -> MediaKinds {
+    let mut kinds = MediaKinds::default();
+    let node_type = node
+        .get("_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if node_type == "image" {
+        kinds.image = true;
+    } else if node_type == "gif" {
+        kinds.gif = true;
+    } else if node_type == "video" {
+        kinds.video = true;
+    }
+    inspect_media_kinds(node, &mut kinds);
+    if let Some(formats) = node.get("formats").and_then(Value::as_array) {
+        for format in formats {
+            inspect_media_kinds(format, &mut kinds);
+        }
+    }
+    kinds
+}
+
+fn media_tags_for_node(node: &Value) -> Vec<&'static str> {
+    let kinds = media_kinds_for_node(node);
+    let mut tags = Vec::new();
+    if kinds.video {
+        tags.push("视频");
+    } else if kinds.audio {
+        tags.push("音频");
+    }
+    if kinds.image {
+        tags.push("图片");
+    }
+    if kinds.gif {
+        tags.push("GIF");
+    }
+    tags
+}
+
+/// Collect media-type tags from the selected entry and every playlist entry.
+fn ytdlp_media_type_tags(value: &Value, info: &Value) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    let mut add = |node: &Value| {
+        for tag in media_tags_for_node(node) {
+            if !tags.iter().any(|existing| existing == tag) {
+                tags.push(tag.to_string());
+            }
+        }
+    };
+    add(info);
+    if let Some(entries) = value.get("entries").and_then(Value::as_array) {
+        for entry in entries {
+            add(entry);
+        }
+    }
+    tags
+}
+
+/// Convert a yt-dlp JSON dump payload for a post into a ResolveResult.
 pub fn parse_ytdlp_info(
     value: &Value,
     input: &str,
     fallback_title: &str,
+    requested_source: &str,
 ) -> Result<ResolveResult, String> {
     let info =
         select_ytdlp_entry(value).ok_or_else(|| "yt-dlp 没有返回可用的帖子内容".to_string())?;
+
+    let extractor = ["extractor_key", "extractor"]
+        .iter()
+        .filter_map(|key| {
+            value
+                .get(*key)
+                .and_then(Value::as_str)
+                .or_else(|| info.get(*key).and_then(Value::as_str))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let source = match requested_source {
+        "x" => "x",
+        "instagram" => "instagram",
+        _ if extractor.contains("instagram") => "instagram",
+        _ if extractor.contains("twitter") => "x",
+        _ => "ytdlp",
+    };
     if let Some(error) = info
         .get("error")
         .and_then(Value::as_str)
         .filter(|error| !error.trim().is_empty())
     {
-        return Err(clean_ytdlp_error(error));
+        return Err(clean_ytdlp_error(error, source));
     }
 
-    let description = info
+    let info_description = info
         .get("description")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let raw_title = info
+    let info_title = info
         .get("title")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let text = description.or(raw_title).unwrap_or_default();
-
-    let author = info
-        .get("uploader")
+    let top_title = value
+        .get("title")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(crate::resolver::clean_text)
-        .filter(|name| !name.is_empty())
+        .filter(|text| !text.is_empty());
+    let top_description = value
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let caption = info
+        .get("caption")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
         .or_else(|| {
-            info.get("uploader_id")
+            value
+                .get("caption")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("@{}", name.trim_start_matches('@')))
+                .filter(|text| !text.is_empty())
         });
+    let is_playlist = value.get("_type").and_then(Value::as_str) == Some("playlist");
+    let (title_text, description_text) = if source == "x" {
+        let text = info_description.or(info_title).unwrap_or_default();
+        (text, text)
+    } else {
+        let description_text = caption
+            .or(info_description)
+            .or(top_description)
+            .unwrap_or_default();
+        let title_text = if is_playlist {
+            top_title.or(info_title)
+        } else {
+            info_title.or(top_title)
+        }
+        .unwrap_or(description_text);
+        (title_text, description_text)
+    };
+
+    let uploader_name = |node: &Value| -> Option<String> {
+        node.get("uploader")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(crate::resolver::clean_text)
+            .filter(|name| !name.is_empty())
+    };
+    let uploader_id = |node: &Value| -> Option<String> {
+        node.get("uploader_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("@{}", name.trim_start_matches('@')))
+    };
+    let author = uploader_name(info)
+        .or_else(|| uploader_id(info))
+        .or_else(|| uploader_name(value))
+        .or_else(|| uploader_id(value));
 
     let cover = info
         .get("thumbnail")
@@ -953,31 +1243,63 @@ pub fn parse_ytdlp_info(
                         .find_map(|item| item.get("url").and_then(Value::as_str))
                 })
                 .map(str::to_string)
+        })
+        .or_else(|| {
+            value
+                .get("thumbnail")
+                .and_then(Value::as_str)
+                .filter(|url| !url.is_empty())
+                .map(str::to_string)
         });
 
     let duration = info
         .get("duration")
         .and_then(Value::as_f64)
-        .filter(|duration| *duration > 0.0);
+        .filter(|duration| *duration > 0.0)
+        .or_else(|| {
+            value
+                .get("duration")
+                .and_then(Value::as_f64)
+                .filter(|duration| *duration > 0.0)
+        });
     let year = number_i64(info.get("timestamp"))
+        .or_else(|| number_i64(value.get("timestamp")))
         .or_else(|| number_i64(info.get("release_timestamp")))
         .and_then(year_from_timestamp)
         .or_else(|| {
             info.get("upload_date")
                 .and_then(Value::as_str)
+                .or_else(|| value.get("upload_date").and_then(Value::as_str))
                 .and_then(|date| date.get(..4))
                 .and_then(|year| year.parse::<i64>().ok())
         });
 
+    let cleaned_description = crate::resolver::clean_text(description_text);
+    let mut hashtags = crate::resolver::extract_hashtags(description_text);
+    if source != "x" {
+        if let Some(title) = info_title {
+            hashtags.extend(crate::resolver::extract_hashtags(title));
+        }
+    }
+    let mut tags = crate::resolver::dedupe_tags(hashtags);
+    for media_tag in ytdlp_media_type_tags(value, info) {
+        if !tags
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&media_tag))
+        {
+            tags.push(media_tag);
+        }
+    }
+
     let mut result = ResolveResult {
-        source: "x".into(),
+        source: source.to_string(),
         source_url: input.to_string(),
-        title: crate::resolver::x_title(text, fallback_title),
+        title: crate::resolver::x_title(title_text, fallback_title),
         author,
-        description: (!crate::resolver::clean_text(text).is_empty())
-            .then(|| truncate_chars(&crate::resolver::clean_text(text), 2000)),
+        description: (!cleaned_description.is_empty())
+            .then(|| truncate_chars(&cleaned_description, 2000)),
         cover_url: cover,
-        tags: crate::resolver::extract_hashtags(text),
+        tags,
         duration_sec: duration,
         year,
         ..Default::default()
@@ -1003,32 +1325,63 @@ pub async fn resolve_with_ytdlp(
     input: &str,
     settings: &AppSettings,
     cookie_jar: Option<&Path>,
+    source: &str,
 ) -> Result<ResolveResult, String> {
-    let target = canonical_x_status_url(url.as_str())
-        .ok_or_else(|| "链接中没有可识别的帖子编号".to_string())?;
-    let Some(exe) = find_ytdlp(settings) else {
-        return Err("未找到 yt-dlp；可安装 yt-dlp，或在 设置 → X 中填写可执行文件路径".into());
+    let source = match source {
+        "x" => "x",
+        "instagram" => "instagram",
+        _ => "ytdlp",
     };
-    let jar = cookie_jar.filter(|path| path.is_file());
-    let mut command = build_resolve_command(&exe, settings, jar, &target);
+    let target = if source == "x" {
+        canonical_x_status_url(url.as_str())
+            .ok_or_else(|| "链接中没有可识别的帖子编号".to_string())?
+    } else {
+        url.as_str().to_string()
+    };
+    let Some(exe) = find_ytdlp(settings) else {
+        return Err("未找到 yt-dlp；可在 设置 → X / Instagram 中下载或填写可执行文件路径".into());
+    };
+    let jar = if matches!(source, "x" | "instagram") {
+        cookie_jar.filter(|path| path.is_file())
+    } else {
+        None
+    };
+    let mut command = build_resolve_command(&exe, settings, jar, &target, source);
     let output = match tokio::time::timeout(YTDLP_PARSE_TIMEOUT, command.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => return Err(format!("无法运行 yt-dlp：{error}")),
         Err(_) => return Err("yt-dlp 解析超时（90 秒）".into()),
     };
     if !output.status.success() {
-        return Err(clean_ytdlp_error(&String::from_utf8_lossy(&output.stderr)));
+        return Err(clean_ytdlp_error(
+            &String::from_utf8_lossy(&output.stderr),
+            source,
+        ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: Value = serde_json::from_str(stdout.trim())
         .map_err(|error| format!("yt-dlp 返回内容不是有效 JSON：{error}"))?;
-    let id = status_id_from_url(url).unwrap_or_default();
-    let fallback = if id.is_empty() {
-        "X 帖子".to_string()
+    let fallback = if source == "x" {
+        let id = status_id_from_url(url).unwrap_or_default();
+        if id.is_empty() {
+            "X 帖子".to_string()
+        } else {
+            format!("X 帖子 #{id}")
+        }
+    } else if source == "instagram" {
+        "Instagram 帖子".to_string()
     } else {
-        format!("X 帖子 #{id}")
+        let host = url
+            .host_str()
+            .unwrap_or_default()
+            .trim_start_matches("www.");
+        if host.is_empty() {
+            "yt-dlp 视频".to_string()
+        } else {
+            format!("{host} 视频")
+        }
     };
-    parse_ytdlp_info(&value, input, &fallback)
+    parse_ytdlp_info(&value, input, &fallback, source)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1070,6 +1423,10 @@ pub fn parse_progress_line(line: &str) -> Option<YtDlpProgress> {
 mod tests {
     use super::*;
 
+    fn parse_cookie_input_site_for_test(input: &str) -> Result<Vec<Cookie>, String> {
+        parse_cookie_input(input, &X_COOKIE_SITE)
+    }
+
     fn temp_jar(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("vv-x-test-{}-{}", name, uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1078,7 +1435,7 @@ mod tests {
 
     #[test]
     fn parses_cookie_header() {
-        let cookies = parse_cookie_input("auth_token=abc; ct0=def; lang=zh").unwrap();
+        let cookies = parse_cookie_input_site_for_test("auth_token=abc; ct0=def; lang=zh").unwrap();
         assert_eq!(cookies.len(), 3);
         assert_eq!(cookies[0].name, "auth_token");
         assert_eq!(cookies[0].domain, ".x.com");
@@ -1093,7 +1450,7 @@ mod tests {
             {"name":"ct0","value":"def","domain":"x.com","path":"/","secure":true,"hostOnly":true},
             {"name":"session","value":"zzz","domain":".example.com","path":"/"}
         ]"#;
-        let cookies = parse_cookie_input(json).unwrap();
+        let cookies = parse_cookie_input_site_for_test(json).unwrap();
         assert_eq!(cookies.len(), 2);
         assert_eq!(cookies[0].domain, ".x.com");
         assert!(cookies[0].http_only);
@@ -1105,7 +1462,7 @@ mod tests {
     #[test]
     fn parses_cookie_editor_wrapper_object() {
         let json = r#"{"cookies":[{"name":"auth_token","value":"abc","domain":".twitter.com"}]}"#;
-        let cookies = parse_cookie_input(json).unwrap();
+        let cookies = parse_cookie_input_site_for_test(json).unwrap();
         assert_eq!(cookies.len(), 1);
     }
 
@@ -1149,7 +1506,7 @@ mod tests {
     #[test]
     fn parses_netscape_cookie_file_input() {
         let text = "# Netscape HTTP Cookie File\n#HttpOnly_.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tabc\n.x.com\tTRUE\t/\tTRUE\t0\tct0\tdef\n";
-        let cookies = parse_cookie_input(text).unwrap();
+        let cookies = parse_cookie_input_site_for_test(text).unwrap();
         assert_eq!(cookies.len(), 2);
         assert!(cookies[0].http_only);
         assert_eq!(cookies[0].domain, ".x.com");
@@ -1157,7 +1514,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_or_foreign_cookies() {
-        assert!(parse_cookie_input("   ").is_err());
+        assert!(parse_cookie_input_site_for_test("   ").is_err());
         let json = r#"[{"name":"a","value":"b","domain":".example.com"}]"#;
         let jar = temp_jar("foreign");
         assert!(save_cookies(&jar, json).is_err());
@@ -1236,6 +1593,7 @@ mod tests {
             &value,
             "https://x.com/NASA/status/2132163081526493577",
             "X 帖子",
+            "x",
         )
         .unwrap();
         assert_eq!(result.source, "x");
@@ -1246,7 +1604,7 @@ mod tests {
         );
         assert!(result.download_url.is_none());
         assert_eq!(result.duration_sec, Some(71.716));
-        assert_eq!(result.tags, vec!["space".to_string()]);
+        assert_eq!(result.tags, vec!["space".to_string(), "视频".to_string()]);
         assert_eq!(
             result.cover_url.as_deref(),
             Some("https://pbs.twimg.com/media/thumb.jpg")
@@ -1257,8 +1615,13 @@ mod tests {
     #[test]
     fn parses_ytdlp_muxed_info_with_download_url() {
         let value = ytdlp_info(false);
-        let result =
-            parse_ytdlp_info(&value, "https://x.com/a/status/123456", "X 帖子 #123456").unwrap();
+        let result = parse_ytdlp_info(
+            &value,
+            "https://x.com/a/status/123456",
+            "X 帖子 #123456",
+            "x",
+        )
+        .unwrap();
         assert_eq!(
             result.download_url.as_deref(),
             Some("https://video.twimg.com/x/1920x1080/b.mp4")
@@ -1273,7 +1636,236 @@ mod tests {
         let mut value: Value =
             serde_json::from_str(r#"{"_type":"playlist","entries":[]}"#).unwrap();
         value["entries"] = serde_json::json!([ytdlp_info(false)]);
-        let result = parse_ytdlp_info(&value, "https://x.com/a/status/123456", "X 帖子").unwrap();
+        let result =
+            parse_ytdlp_info(&value, "https://x.com/a/status/123456", "X 帖子", "x").unwrap();
         assert_eq!(result.title, "A muxed clip");
+    }
+
+    #[test]
+    fn parses_instagram_cookie_header_and_defaults_domain() {
+        let cookies = parse_cookie_input(
+            "sessionid=abc; csrftoken=def; ds_user_id=1",
+            &INSTAGRAM_COOKIE_SITE,
+        )
+        .unwrap();
+        assert_eq!(cookies.len(), 3);
+        assert_eq!(cookies[0].name, "sessionid");
+        assert_eq!(cookies[0].domain, ".instagram.com");
+        assert!(cookies[0].include_subdomains);
+        assert!(cookies[0].secure);
+    }
+
+    #[test]
+    fn instagram_cookie_json_rejects_x_domains_and_subdomains_work() {
+        let json = r#"[
+            {"name":"sessionid","value":"abc","domain":".instagram.com"},
+            {"name":"csrftoken","value":"def","domain":"www.instagram.com"},
+            {"name":"auth_token","value":"nope","domain":".x.com"},
+            {"name":"other","value":"nope","domain":".example.com"}
+        ]"#;
+        let cookies = parse_cookie_input(json, &INSTAGRAM_COOKIE_SITE).unwrap();
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies[0].name, "sessionid");
+        assert_eq!(cookies[1].name, "csrftoken");
+    }
+
+    #[test]
+    fn saves_reads_and_clears_instagram_cookie_status() {
+        let dir = env::temp_dir().join(format!("vv-ig-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join(INSTAGRAM_COOKIE_JAR_FILE);
+        let count = save_instagram_cookies(&jar, "sessionid=abc; csrftoken=def").unwrap();
+        assert_eq!(count, 2);
+        let info = instagram_cookie_info(&jar);
+        assert!(info.cookie_saved);
+        assert_eq!(info.cookie_count, 2);
+        assert!(info.has_session_id);
+        assert!(info.has_csrftoken);
+        let text = std::fs::read_to_string(&jar).unwrap();
+        assert!(text.contains("instagram.com"));
+        assert!(!text.contains("auth_token"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&jar).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // Saving again replaces our own entries but preserves unrelated lines.
+        let mut text = std::fs::read_to_string(&jar).unwrap();
+        text.push_str(".example.com\tTRUE\t/\tFALSE\t0\tkeep\tkeepme\n");
+        std::fs::write(&jar, text).unwrap();
+        save_instagram_cookies(&jar, "sessionid=new; csrftoken=fresh").unwrap();
+        let text = std::fs::read_to_string(&jar).unwrap();
+        assert!(text.contains("sessionid\tnew"));
+        assert!(!text.contains("sessionid\tabc"));
+        assert!(text.contains("keep\tkeepme"));
+        clear_instagram_cookies(&jar).unwrap();
+        let info = instagram_cookie_info(&jar);
+        assert_eq!(info.cookie_count, 0);
+        assert!(!info.cookie_saved);
+        assert!(!info.has_session_id);
+        assert!(!info.has_csrftoken);
+    }
+
+    #[test]
+    fn instagram_cookie_status_requires_nonempty_values() {
+        let dir = env::temp_dir().join(format!("vv-ig-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("instagram_cookies.txt");
+        save_instagram_cookies(&jar, "sessionid=; csrftoken=def").unwrap();
+        let info = instagram_cookie_info(&jar);
+        assert!(!info.has_session_id);
+        assert!(info.has_csrftoken);
+    }
+
+    #[test]
+    fn cookie_jars_route_only_to_the_owning_source() {
+        let jars = CookieJars {
+            x: Some(PathBuf::from("/tmp/x_cookies.txt")),
+            instagram: Some(PathBuf::from("/tmp/instagram_cookies.txt")),
+        };
+        assert_eq!(jars.for_source("x"), Some(Path::new("/tmp/x_cookies.txt")));
+        assert_eq!(
+            jars.for_source("instagram"),
+            Some(Path::new("/tmp/instagram_cookies.txt"))
+        );
+        assert!(jars.for_source("ytdlp").is_none());
+        assert!(jars.for_source("web").is_none());
+        assert!(CookieJars::default().for_source("x").is_none());
+    }
+
+    #[test]
+    fn parses_instagram_carousel_source_and_video_tag() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "_type": "playlist",
+                "id": "BQ0eAlwhDrw",
+                "title": "Post by instagram",
+                "description": "A trip #travel",
+                "uploader": "Instagram",
+                "extractor": "Instagram",
+                "extractor_key": "Instagram",
+                "entries": [
+                    {"id":"1","title":"Video by instagram","description":"A trip #travel","ext":"mp4","vcodec":"avc1","acodec":"none","width":640,"height":640,
+                     "formats":[{"url":"https://cdn.example/1.mp4","ext":"mp4","vcodec":"avc1","acodec":"none","height":640}]},
+                    {"id":"2","title":"Video by instagram","description":"A trip #travel","ext":"mp4","vcodec":"avc1","acodec":"none","width":640,"height":640,
+                     "formats":[{"url":"https://cdn.example/2.mp4","ext":"mp4","vcodec":"avc1","acodec":"none","height":640}]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let result = parse_ytdlp_info(
+            &value,
+            "https://www.instagram.com/p/BQ0eAlwhDrw/",
+            "Instagram 帖子",
+            "ytdlp",
+        )
+        .unwrap();
+        assert_eq!(result.source, "instagram");
+        assert_eq!(result.title, "Post by instagram");
+        assert_eq!(result.description.as_deref(), Some("A trip #travel"));
+        assert_eq!(result.author.as_deref(), Some("Instagram"));
+        assert!(result.playback_url.is_some());
+        assert!(result.tags.iter().any(|tag| tag == "travel"));
+        assert!(result.tags.iter().any(|tag| tag == "视频"));
+    }
+
+    #[test]
+    fn parses_instagram_reel_title_description_and_video_tag() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "_type": "video",
+                "id": "CDUMkliABpa",
+                "title": "Video by clippedinandfree",
+                "description": "A reel\n#reels",
+                "uploader": "Alina",
+                "uploader_id": "alina",
+                "extractor": "Instagram",
+                "duration": 20.0,
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 640,
+                "height": 1136,
+                "formats": [{"url":"https://cdn.example/reel.mp4","ext":"mp4","vcodec":"avc1","acodec":"none","height":1136}]
+            }"#,
+        )
+        .unwrap();
+        let result = parse_ytdlp_info(
+            &value,
+            "https://www.instagram.com/reel/CDUMkliABpa/",
+            "Instagram 帖子",
+            "instagram",
+        )
+        .unwrap();
+        assert_eq!(result.source, "instagram");
+        assert_eq!(result.title, "Video by clippedinandfree");
+        assert_eq!(result.description.as_deref(), Some("A reel #reels"));
+        assert_eq!(result.author.as_deref(), Some("Alina"));
+        assert_eq!(result.duration_sec, Some(20.0));
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example/reel.mp4")
+        );
+        assert!(result.tags.iter().any(|tag| tag == "reels"));
+        assert!(result.tags.iter().any(|tag| tag == "视频"));
+    }
+
+    #[test]
+    fn parses_generic_ytdlp_audio_image_gif_and_video_tags() {
+        let audio: Value = serde_json::from_str(
+            r#"{"id":"a","title":"Song","ext":"m4a","vcodec":"none","acodec":"mp4a","extractor_key":"Soundcloud",
+                "formats":[{"url":"https://cdn.example/song.m4a","ext":"m4a","vcodec":"none","acodec":"mp4a"}]}"#,
+        )
+        .unwrap();
+        let result =
+            parse_ytdlp_info(&audio, "https://soundcloud.com/a/song", "fallback", "ytdlp").unwrap();
+        assert_eq!(result.source, "ytdlp");
+        assert!(result.tags.iter().any(|tag| tag == "音频"));
+        assert!(!result.tags.iter().any(|tag| tag == "视频"));
+
+        let image: Value = serde_json::from_str(
+            r#"{"id":"p","title":"Photo","_type":"image","ext":"jpg","formats":[{"url":"https://cdn.example/p.jpg","ext":"jpg"}]}"#,
+        )
+        .unwrap();
+        let result =
+            parse_ytdlp_info(&image, "https://example.com/p", "fallback", "ytdlp").unwrap();
+        assert!(result.tags.iter().any(|tag| tag == "图片"));
+
+        let gif: Value = serde_json::from_str(
+            r#"{"id":"g","_type":"gif","ext":"gif","formats":[{"url":"https://cdn.example/g.gif","ext":"gif"}]}"#,
+        )
+        .unwrap();
+        let result = parse_ytdlp_info(&gif, "https://example.com/g", "fallback", "ytdlp").unwrap();
+        assert!(result.tags.iter().any(|tag| tag == "GIF"));
+
+        let youtube: Value = serde_json::from_str(
+            r#"{"id":"v","title":"My trip","description":"A caption","uploader":"Someone","ext":"mp4","vcodec":"h264","acodec":"mp4a","extractor_key":"Youtube",
+                "formats":[{"url":"https://cdn.example/video.mp4","ext":"mp4","vcodec":"h264","acodec":"mp4a"}]}"#,
+        )
+        .unwrap();
+        let result = parse_ytdlp_info(
+            &youtube,
+            "https://youtube.com/watch?v=v",
+            "fallback",
+            "ytdlp",
+        )
+        .unwrap();
+        assert_eq!(result.source, "ytdlp");
+        assert_eq!(result.title, "My trip");
+        assert_eq!(result.description.as_deref(), Some("A caption"));
+        assert!(result.tags.iter().any(|tag| tag == "视频"));
+    }
+
+    #[test]
+    fn clean_ytdlp_error_is_site_aware_but_keeps_common_hints() {
+        assert!(clean_ytdlp_error("ERROR: login required", "instagram")
+            .contains("Instagram 可能需要登录 Cookie"));
+        assert!(clean_ytdlp_error("ERROR: login required", "x").contains("X 可能需要登录 Cookie"));
+        assert!(clean_ytdlp_error("ERROR: login required", "ytdlp").contains("可能需要登录 Cookie"));
+        assert!(
+            clean_ytdlp_error("ERROR: no video could be found in this tweet", "x")
+                .contains("没有可下载的视频")
+        );
     }
 }

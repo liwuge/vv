@@ -102,13 +102,13 @@ async function submit() {
           :rows="3"
           :invalid="Boolean(formError)"
           class="font-mono text-[12px] leading-5"
-          placeholder="https://x.com/…   https://t.me/…   https://missav.ai/…   magnet:?xt=urn:btih:…"
+          placeholder="https://x.com/…   https://www.instagram.com/reel/…   https://www.youtube.com/watch?v=…   https://t.me/…"
           spellcheck="false"
           autocomplete="off"
           @keydown.enter.exact.prevent="submit"
         />
         <p class="mt-1.5 text-[11.5px] leading-[17px] text-muted-foreground">
-          支持 X / Twitter、Telegram、missav.ai、普通网页与视频直链，以及带 btih 哈希的磁力链接。一次导入一个链接。
+          支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接。一次导入一个链接。
         </p>
       </div>
 

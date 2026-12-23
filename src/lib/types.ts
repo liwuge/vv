@@ -1,4 +1,4 @@
-export const SOURCE_IDS = ['x', 'telegram', 'missav', 'magnet', 'local', 'web'] as const
+export const SOURCE_IDS = ['x', 'instagram', 'ytdlp', 'telegram', 'missav', 'magnet', 'local', 'web'] as const
 
 export type SourceId = (typeof SOURCE_IDS)[number]
 
@@ -83,6 +83,17 @@ export interface XStatus {
 }
 
 export type XToolId = 'yt-dlp' | 'ffmpeg'
+
+/** 设置页支持一键读取本机 Cookie 的浏览器。 */
+export type BrowserCookieSource = 'chrome' | 'edge'
+
+/** 桌面端 Instagram Cookie 状态（Cookie jar 摘要，不回传 Cookie 原文）。 */
+export interface InstagramCookieStatus {
+  cookieSaved: boolean
+  cookieCount: number
+  hasSessionId: boolean
+  hasCsrftoken: boolean
+}
 
 export type XToolStage = 'starting' | 'downloading' | 'verifying' | 'done' | 'error'
 
@@ -170,4 +181,16 @@ export interface LibraryPersisted {
 
 export interface DownloadUpdateEvent {
   job: DownloadJob
+}
+
+export type NetworkRoute = 'direct' | 'proxy' | 'system'
+
+export interface NetworkInfo {
+  reachable: boolean
+  ip: string | null
+  region: string | null
+  latencyMs: number | null
+  route: NetworkRoute
+  source: SourceId
+  error: string | null
 }

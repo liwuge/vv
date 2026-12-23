@@ -22,6 +22,26 @@ export const SOURCE_META: Record<SourceId, SourceMeta> = {
     softClass: 'bg-zinc-900/8 text-zinc-800 dark:bg-zinc-100/10 dark:text-zinc-200',
     placeholderGradient: 'from-zinc-800 via-zinc-700 to-zinc-500',
   },
+  instagram: {
+    id: 'instagram',
+    label: 'Instagram',
+    shortLabel: 'IG',
+    description: 'instagram.com / instagr.am',
+    dotClass: 'bg-pink-500',
+    iconClass: 'text-pink-500',
+    softClass: 'bg-pink-500/10 text-pink-700 dark:text-pink-300',
+    placeholderGradient: 'from-pink-950 via-rose-700 to-orange-400',
+  },
+  ytdlp: {
+    id: 'ytdlp',
+    label: 'yt-dlp',
+    shortLabel: 'yt-dlp',
+    description: 'YouTube / TikTok / Bilibili 等',
+    dotClass: 'bg-indigo-500',
+    iconClass: 'text-indigo-500',
+    softClass: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300',
+    placeholderGradient: 'from-indigo-950 via-violet-800 to-indigo-500',
+  },
   telegram: {
     id: 'telegram',
     label: 'Telegram',
@@ -98,6 +118,49 @@ function parseHostname(value: string): URL | null {
   }
 }
 
+export const INSTAGRAM_HOSTS = ['instagram.com', 'instagr.am', 'ddinstagram.com'] as const
+
+/** 与 Rust 端 yt-dlp 站点白名单保持一致；匹配时忽略大小写并包含子域。 */
+export const YTDLP_HOSTS = [
+  'youtube.com',
+  'youtu.be',
+  'youtube-nocookie.com',
+  'tiktok.com',
+  'douyin.com',
+  'bilibili.com',
+  'b23.tv',
+  'vimeo.com',
+  'soundcloud.com',
+  'twitch.tv',
+  'reddit.com',
+  'redd.it',
+  'facebook.com',
+  'fb.watch',
+  'dailymotion.com',
+  'dai.ly',
+  'weibo.com',
+  'weibo.cn',
+  'xiaohongshu.com',
+  'xhslink.com',
+  'threads.net',
+  'pinterest.com',
+  'pin.it',
+  'linkedin.com',
+  'streamable.com',
+  'imgur.com',
+  'snapchat.com',
+  'vk.com',
+  'rumble.com',
+  'odysee.com',
+  'nicovideo.jp',
+  'bandcamp.com',
+  'mixcloud.com',
+] as const
+
+function hostMatches(host: string, domains: readonly string[]): boolean {
+  return domains.some((domain) => host === domain || host.endsWith(`.${domain}`))
+}
+
 export function detectSource(raw: string): SourceId {
   const input = raw.trim().toLowerCase()
   if (input.startsWith('magnet:')) return 'magnet'
@@ -117,10 +180,12 @@ export function detectSource(raw: string): SourceId {
   ) {
     return 'x'
   }
+  if (hostMatches(host, INSTAGRAM_HOSTS)) return 'instagram'
   if (host === 't.me' || host === 'telegram.me' || host === 'telegram.dog' || host.endsWith('.t.me')) {
     return 'telegram'
   }
   if (host.includes('missav')) return 'missav'
+  if (hostMatches(host, YTDLP_HOSTS)) return 'ytdlp'
   return 'web'
 }
 
@@ -174,6 +239,70 @@ export function isHlsUrl(raw: string): boolean {
   } catch {
     return false
   }
+}
+
+/** HTTP(S) 的 Instagram 链接（含 Instagram 域名子域）。 */
+export function isInstagramSourceUrl(raw: string): boolean {
+  return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'instagram'
+}
+
+/** HTTP(S) 的 yt-dlp 白名单站点链接。 */
+export function isYtDlpSourceUrl(raw: string): boolean {
+  return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'ytdlp'
+}
+
+export interface MediaTypeHintInput {
+  playbackUrl?: string
+  downloadUrl?: string
+  localPath?: string
+  fileName?: string
+  sourceUrl?: string
+}
+
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'flv', 'ogv', 'm3u8'])
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'heic', 'bmp'])
+const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg', 'opus'])
+
+function mediaExtension(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  let path = trimmed
+  try {
+    path = new URL(trimmed).pathname
+  } catch {
+    path = trimmed.split(/[?#]/, 1)[0] || ''
+  }
+  const base = path.split(/[\\/]/).pop() || ''
+  const match = base.match(/\.([a-z0-9]+)$/i)
+  return match ? match[1].toLowerCase() : ''
+}
+
+function mediaTypeForExtension(extension: string): '视频' | '图片' | 'GIF' | '音频' | null {
+  if (VIDEO_EXTENSIONS.has(extension)) return '视频'
+  if (IMAGE_EXTENSIONS.has(extension)) return '图片'
+  if (extension === 'gif') return 'GIF'
+  if (AUDIO_EXTENSIONS.has(extension)) return '音频'
+  return null
+}
+
+/**
+ * 纯函数：从媒体地址/文件名的扩展名推断自动标签。
+ * 存在 playbackUrl 但无法从扩展名判断时默认视为视频。
+ */
+export function inferMediaTypeTags(input: MediaTypeHintInput): string[] {
+  const tags: string[] = []
+  const add = (tag: string) => {
+    if (!tags.includes(tag)) tags.push(tag)
+  }
+  const fields = [input.playbackUrl, input.downloadUrl, input.localPath, input.fileName, input.sourceUrl]
+  for (const raw of fields) {
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const type = mediaTypeForExtension(mediaExtension(raw))
+    if (type) add(type)
+  }
+  const playback = typeof input.playbackUrl === 'string' ? input.playbackUrl.trim() : ''
+  if (playback && !mediaTypeForExtension(mediaExtension(playback))) add('视频')
+  return tags
 }
 
 /**
@@ -298,7 +427,7 @@ export function resolveLinkLocally(raw: string): ResolveResult {
       // playlist references segments that are not a single downloadable file.
       downloadUrl: isHlsUrl(sourceUrl) ? undefined : sourceUrl,
       performers: [],
-      tags: [],
+      tags: inferMediaTypeTags({ playbackUrl: sourceUrl }),
       warnings: [],
     }
   }
@@ -334,7 +463,7 @@ export function resolveLinkLocally(raw: string): ResolveResult {
     sourceUrl,
     title,
     performers: [],
-    tags: [],
+    tags: inferMediaTypeTags({ downloadUrl: sourceUrl }),
     warnings: [],
   }
 }
@@ -380,19 +509,26 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
   const year = typeof draft.year === 'number' && Number.isInteger(draft.year) && draft.year > 0 && draft.year <= 9999
     ? draft.year
     : undefined
+  const playbackUrl = cleanString(draft.playbackUrl)
+  const downloadUrl = cleanString(draft.downloadUrl)
+  const localPath = cleanString(draft.localPath)
+  const fileName = cleanString(draft.fileName)
+  const sourceUrl = cleanString(draft.sourceUrl) || ''
+  const normalizedTags = cleanStringList(draft.tags)
+  const inferredTags = inferMediaTypeTags({ playbackUrl, downloadUrl, localPath, fileName, sourceUrl })
   return {
     // Persisted JSON is untrusted runtime input. Coerce fields here so an
     // older or hand-edited record cannot crash rendering or facet matching.
     id: cleanString(draft.id) || newId(),
     title: cleanString(draft.title) || '未命名项目',
     source: SOURCE_IDS.includes(draft.source as SourceId) ? (draft.source as SourceId) : 'web',
-    sourceUrl: cleanString(draft.sourceUrl) || '',
-    playbackUrl: cleanString(draft.playbackUrl),
-    downloadUrl: cleanString(draft.downloadUrl),
+    sourceUrl,
+    playbackUrl,
+    downloadUrl,
     coverUrl: cleanString(draft.coverUrl),
     author: cleanString(draft.author),
     performers: cleanStringList(draft.performers),
-    tags: cleanStringList(draft.tags),
+    tags: [...new Set([...normalizedTags, ...inferredTags])],
     description: typeof draft.description === 'string' && draft.description.trim() ? draft.description : undefined,
     durationSec: duration,
     year,
@@ -400,8 +536,8 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
     updatedAt: cleanString(draft.updatedAt) || now,
     favorite: draft.favorite === true ? true : undefined,
     lastViewedAt: cleanString(draft.lastViewedAt),
-    localPath: cleanString(draft.localPath),
-    fileName: cleanString(draft.fileName),
+    localPath,
+    fileName,
   }
 }
 

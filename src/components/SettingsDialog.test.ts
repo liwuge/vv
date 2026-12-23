@@ -1,7 +1,7 @@
 import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { XStatus, XToolProgressEvent } from '@/lib/types'
+import type { InstagramCookieStatus, XStatus, XToolProgressEvent } from '@/lib/types'
 
 const backend = vi.hoisted(() => ({
   kind: 'tauri',
@@ -10,6 +10,11 @@ const backend = vi.hoisted(() => ({
   downloadXTool: vi.fn(),
   saveXCookies: vi.fn(),
   clearXCookies: vi.fn(),
+  importXCookiesFromBrowser: vi.fn(),
+  getInstagramCookieStatus: vi.fn(),
+  saveInstagramCookies: vi.fn(),
+  clearInstagramCookies: vi.fn(),
+  importInstagramCookiesFromBrowser: vi.fn(),
   saveSettings: vi.fn(),
   loadSettings: vi.fn(),
 }))
@@ -44,6 +49,16 @@ async function settle(rounds = 4): Promise<void> {
   }
 }
 
+function makeInstagramStatus(overrides: Partial<InstagramCookieStatus> = {}): InstagramCookieStatus {
+  return {
+    cookieSaved: false,
+    cookieCount: 0,
+    hasSessionId: false,
+    hasCsrftoken: false,
+    ...overrides,
+  }
+}
+
 function mountDialog(): ReturnType<typeof createApp> {
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -69,6 +84,13 @@ beforeEach(() => {
   backend.downloadXTool.mockReset()
   backend.saveXCookies.mockReset().mockResolvedValue(makeXStatus({ cookieSaved: true, cookieCount: 1, hasAuthToken: true, hasCt0: true }))
   backend.clearXCookies.mockReset().mockResolvedValue(makeXStatus())
+  backend.importXCookiesFromBrowser.mockReset()
+  backend.getInstagramCookieStatus.mockReset().mockResolvedValue(makeInstagramStatus())
+  backend.saveInstagramCookies.mockReset().mockResolvedValue(
+    makeInstagramStatus({ cookieSaved: true, cookieCount: 3, hasSessionId: true, hasCsrftoken: true }),
+  )
+  backend.clearInstagramCookies.mockReset().mockResolvedValue(makeInstagramStatus())
+  backend.importInstagramCookiesFromBrowser.mockReset()
   backend.saveSettings.mockReset().mockResolvedValue(undefined)
   backend.loadSettings.mockReset().mockResolvedValue(null)
 })
@@ -252,5 +274,132 @@ describe('SettingsDialog X tool downloads', () => {
     await settle(8)
     expect(backend.clearXCookies).toHaveBeenCalledTimes(1)
     expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain('X Cookie 已清除。')
+  })
+
+  it('imports X cookies from Chrome, disables the browser buttons while waiting, and reports failures', async () => {
+    let resolveImport!: (value: XStatus) => void
+    backend.importXCookiesFromBrowser.mockImplementation(
+      () => new Promise<XStatus>((resolve) => { resolveImport = resolve }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+
+    click('[data-vv-x-import-chrome]')
+    await settle()
+    expect(backend.importXCookiesFromBrowser).toHaveBeenCalledWith('chrome')
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-chrome]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-edge]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-save-cookies]')?.disabled).toBe(true)
+
+    resolveImport(makeXStatus({ cookieSaved: true, cookieCount: 11, hasAuthToken: true, hasCt0: true }))
+    await settle(8)
+    expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain(
+      '已从 Chrome 读取并保存 X Cookie（11 条，含 auth_token 与 ct0）。',
+    )
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-x-import-chrome]')?.disabled).toBe(false)
+
+    backend.importXCookiesFromBrowser.mockRejectedValueOnce('无法读取 Chrome Cookie：钥匙串授权被拒绝')
+    click('[data-vv-x-import-edge]')
+    await settle(8)
+    expect(backend.importXCookiesFromBrowser).toHaveBeenLastCalledWith('edge')
+    expect(document.body.textContent).toContain('无法读取 Chrome Cookie：钥匙串授权被拒绝')
+    expect(document.body.textContent).not.toContain('从 Edge 读取 X Cookie 失败')
+  })
+})
+
+describe('SettingsDialog Instagram cookies', () => {
+  it('refreshes, saves Instagram cookies, and shows a persistent notice', async () => {
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    expect(backend.getInstagramCookieStatus).toHaveBeenCalledTimes(1)
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-instagram-cookies')!
+    expect(textarea).not.toBeNull()
+    textarea.value = '  [{"name":"sessionid","value":"abc"}]  '
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    click('[data-vv-instagram-save-cookies]')
+    await settle(8)
+    expect(backend.saveInstagramCookies).toHaveBeenCalledWith('[{"name":"sessionid","value":"abc"}]')
+    const notice = document.querySelector('[data-vv-instagram-cookie-notice]')
+    expect(notice?.textContent).toContain('Instagram Cookie 已保存到本机（3 条，含 sessionid 与 csrftoken）。')
+    expect(notice?.getAttribute('role')).toBe('status')
+    expect(notice?.getAttribute('aria-live')).toBe('polite')
+    expect(textarea.value).toBe('')
+  })
+
+  it('clears saved Instagram cookies and updates the notice', async () => {
+    backend.getInstagramCookieStatus.mockResolvedValue(
+      makeInstagramStatus({ cookieSaved: true, cookieCount: 2, hasSessionId: true, hasCsrftoken: false }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    expect(document.body.textContent).toContain('Instagram Cookie 已保存（2 条，含 sessionid）')
+
+    click('[data-vv-instagram-clear-cookies]')
+    await settle(8)
+    expect(backend.clearInstagramCookies).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-vv-instagram-cookie-notice]')?.textContent).toContain('Instagram Cookie 已清除。')
+  })
+
+  it('warns about a missing sessionid and shows the Tauri error string on failure', async () => {
+    backend.saveInstagramCookies.mockResolvedValueOnce(
+      makeInstagramStatus({ cookieSaved: true, cookieCount: 1, hasSessionId: false, hasCsrftoken: false }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-instagram-cookies')!
+    textarea.value = 'csrftoken=only'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    click('[data-vv-instagram-save-cookies]')
+    await settle(8)
+    expect(document.querySelector('[data-vv-instagram-cookie-notice]')?.textContent).toContain('但缺少 sessionid')
+
+    backend.saveInstagramCookies.mockRejectedValueOnce('Cookie 格式无法识别')
+    textarea.value = 'bad cookie input'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    click('[data-vv-instagram-save-cookies]')
+    await settle(8)
+    expect(document.body.textContent).toContain('Cookie 格式无法识别')
+  })
+
+  it('imports Instagram cookies from Edge and shows a persistent notice', async () => {
+    backend.importInstagramCookiesFromBrowser.mockResolvedValue(
+      makeInstagramStatus({ cookieSaved: true, cookieCount: 10, hasSessionId: true, hasCsrftoken: true }),
+    )
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+
+    click('[data-vv-instagram-import-edge]')
+    await settle(8)
+    expect(backend.importInstagramCookiesFromBrowser).toHaveBeenCalledWith('edge')
+    expect(document.querySelector('[data-vv-instagram-cookie-notice]')?.textContent).toContain(
+      '已从 Edge 读取并保存 Instagram Cookie（10 条，含 sessionid 与 csrftoken）。',
+    )
+  })
+
+  it('shows a detailed string error when browser Instagram cookie import fails', async () => {
+    backend.importInstagramCookiesFromBrowser.mockRejectedValueOnce('未找到 Chrome 的 Cookies 数据库')
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('x')
+    await settle()
+
+    click('[data-vv-instagram-import-chrome]')
+    await settle(8)
+    expect(document.body.textContent).toContain('未找到 Chrome 的 Cookies 数据库')
+    expect(document.body.textContent).not.toContain('从 Chrome 读取 Instagram Cookie 失败')
   })
 })

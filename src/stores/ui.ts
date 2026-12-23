@@ -9,6 +9,7 @@ import type {
   SortKey,
   SourceId,
 } from '@/lib/types'
+import { SOURCE_IDS } from '@/lib/types'
 import {
   computeFacetCounts,
   computeQuickCounts,
@@ -19,6 +20,9 @@ import {
 } from '@/lib/library'
 import {
   downloadableVideoUrl,
+  isHttpUrl,
+  isInstagramSourceUrl,
+  isYtDlpSourceUrl,
   isXStatusUrl,
   normalizeLinkInput,
   parseMagnet,
@@ -322,7 +326,7 @@ export const useUiStore = defineStore('ui', () => {
         return current
       }
       const mergedPerformers = [...new Set([...(result.performers || []), ...current.performers])]
-      const mergedTags = [...new Set([...(result.tags || []), ...current.tags])]
+      const mergedTags = [...new Set([...current.tags, ...(result.tags || [])])]
       const updated = library.updateItem(id, {
         title: result.title?.trim() || current.title,
         source: isKnownSource(result.source) ? result.source : current.source,
@@ -352,7 +356,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function isKnownSource(value: string): value is SourceId {
-    return ['x', 'telegram', 'missav', 'magnet', 'local', 'web'].includes(value)
+    return SOURCE_IDS.includes(value as SourceId)
   }
 
   function playableUrlFor(item: MediaItem): string | undefined {
@@ -383,14 +387,21 @@ export const useUiStore = defineStore('ui', () => {
         suggestedName: `${base}.magnet`,
       }
     }
-    // X 帖子的视频直链往往带签名、会过期；桌面端统一把帖子链接交给 yt-dlp，
-    // 下载时重新解析并选择音视频合并的最佳格式。
-    if (isXStatusUrl(item.sourceUrl)) {
-      const stem = (item.fileName?.trim() || item.title.trim() || 'x-video')
+    // X 帖子、Instagram 与 yt-dlp 白名单站点的媒体直链往往带签名、会过期；
+    // 桌面端统一把来源链接交给 yt-dlp，下载时重新解析并选择最佳格式。
+    const normalizedSourceUrl = normalizeLinkInput(item.sourceUrl)
+    const wantsYtDlp =
+      isXStatusUrl(item.sourceUrl) ||
+      isInstagramSourceUrl(item.sourceUrl) ||
+      isYtDlpSourceUrl(item.sourceUrl) ||
+      item.source === 'instagram' ||
+      item.source === 'ytdlp'
+    if (wantsYtDlp && isHttpUrl(normalizedSourceUrl)) {
+      const stem = (item.fileName?.trim() || item.title.trim() || 'video')
         .replace(/\.(mp4|webm|mov|m4v|ogv|mkv)$/i, '')
-        .trim() || 'x-video'
+        .trim() || 'video'
       return {
-        url: normalizeLinkInput(item.sourceUrl),
+        url: normalizedSourceUrl,
         kind: 'ytdlp',
         suggestedName: `${stem}.mp4`,
       }
@@ -426,7 +437,7 @@ export const useUiStore = defineStore('ui', () => {
       if (request.kind === 'magnet') {
         toast.success('磁力任务已开始保存')
       } else if (request.kind === 'ytdlp') {
-        toast.success('已开始下载 X 视频，可在下载队列查看进度')
+        toast.success('已开始通过 yt-dlp 下载，可在下载队列查看进度')
       } else {
         toast.success('已开始下载，可在下载队列查看进度')
       }

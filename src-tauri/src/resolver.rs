@@ -11,7 +11,58 @@ use crate::models::{AppSettings, ResolveResult};
 use crate::network::build_client;
 
 const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
-const KNOWN_SOURCES: [&str; 6] = ["x", "telegram", "missav", "magnet", "local", "web"];
+const KNOWN_SOURCES: [&str; 8] = [
+    "x",
+    "instagram",
+    "ytdlp",
+    "telegram",
+    "missav",
+    "magnet",
+    "local",
+    "web",
+];
+
+/// Hosts handled by the generic yt-dlp resolver. Keep this list in sync with
+/// the frontend's supported-site list.
+const YTDLP_HOSTS: [&str; 33] = [
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "tiktok.com",
+    "douyin.com",
+    "bilibili.com",
+    "b23.tv",
+    "vimeo.com",
+    "soundcloud.com",
+    "twitch.tv",
+    "reddit.com",
+    "redd.it",
+    "facebook.com",
+    "fb.watch",
+    "dailymotion.com",
+    "dai.ly",
+    "weibo.com",
+    "weibo.cn",
+    "xiaohongshu.com",
+    "xhslink.com",
+    "threads.net",
+    "pinterest.com",
+    "pin.it",
+    "linkedin.com",
+    "streamable.com",
+    "imgur.com",
+    "snapchat.com",
+    "vk.com",
+    "rumble.com",
+    "odysee.com",
+    "nicovideo.jp",
+    "bandcamp.com",
+    "mixcloud.com",
+];
+
+fn host_matches(host: &str, base: &str) -> bool {
+    host == base || host.ends_with(&format!(".{base}"))
+}
 const X_METADATA_USER_AGENT: &str = concat!("vv/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone)]
@@ -67,16 +118,19 @@ fn detect_source(url: &Url) -> &'static str {
         .unwrap_or_default()
         .trim_start_matches("www.")
         .to_ascii_lowercase();
-    if host == "x.com"
-        || host.ends_with(".x.com")
-        || host == "twitter.com"
-        || host.ends_with(".twitter.com")
-    {
+    if host_matches(&host, "x.com") || host_matches(&host, "twitter.com") {
         "x"
+    } else if ["instagram.com", "instagr.am", "ddinstagram.com"]
+        .iter()
+        .any(|base| host_matches(&host, base))
+    {
+        "instagram"
     } else if host == "t.me" || host == "telegram.me" || host == "telegram.dog" {
         "telegram"
     } else if host.contains("missav.") {
         "missav"
+    } else if YTDLP_HOSTS.iter().any(|base| host_matches(&host, base)) {
+        "ytdlp"
     } else {
         "web"
     }
@@ -210,6 +264,28 @@ fn local_title(url: &Url, source: &str) -> (String, Option<String>) {
             };
             (title, None)
         }
+        "instagram" => {
+            let code = segments
+                .iter()
+                .rev()
+                .find(|segment| {
+                    !segment.is_empty() && !matches!(**segment, "reel" | "reels" | "p" | "tv")
+                })
+                .copied()
+                .unwrap_or_default();
+            if code.is_empty() {
+                ("Instagram 帖子".to_string(), None)
+            } else {
+                (format!("Instagram 帖子 #{code}"), None)
+            }
+        }
+        "ytdlp" => {
+            let host = url
+                .host_str()
+                .unwrap_or("yt-dlp")
+                .trim_start_matches("www.");
+            (format!("{host} 视频"), None)
+        }
         _ => {
             let host = url
                 .host_str()
@@ -261,6 +337,8 @@ fn direct_media_result(input: &str, url: &Url, source: &str, extension: &str) ->
 fn source_label(source: &str) -> &'static str {
     match source {
         "x" => "X",
+        "instagram" => "Instagram",
+        "ytdlp" => "yt-dlp",
         "telegram" => "Telegram",
         "missav" => "MissAV",
         "magnet" => "磁力",
@@ -276,7 +354,7 @@ fn source_label(source: &str) -> &'static str {
 pub async fn resolve(
     input: &str,
     settings: &AppSettings,
-    cookie_jar: Option<&Path>,
+    cookie_jars: &crate::x::CookieJars,
 ) -> Result<ResolveResult, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -342,7 +420,7 @@ pub async fn resolve(
     }
 
     if source == "x" {
-        match fetch_x_public(&url, input, settings, cookie_jar).await {
+        match fetch_x_public(&url, input, settings, cookie_jars.for_source("x")).await {
             Ok(resolved) => return Ok(resolved),
             Err(error) => {
                 warnings.push(format!("公共 X 元数据读取失败（{error}）"));
@@ -360,36 +438,104 @@ pub async fn resolve(
         return Ok(fallback);
     }
 
-    let client = match build_client(settings, source, Some(Duration::from_secs(25))) {
-        Ok(client) => client,
-        Err(error) => {
-            fallback.warnings = warnings;
-            if fallback.warnings.is_empty() {
-                fallback.warnings.push(error);
-            } else {
-                fallback
-                    .warnings
-                    .push(format!("本地读取来源页失败：{error}"));
+    if source == "instagram" || source == "ytdlp" {
+        match crate::x::resolve_with_ytdlp(
+            &url,
+            input,
+            settings,
+            cookie_jars.for_source(source),
+            source,
+        )
+        .await
+        {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                warnings.push(format!("{} 解析失败（{error}）", source_label(source)));
+                fallback.warnings = warnings;
+                return Ok(fallback);
             }
-            return Ok(fallback);
         }
-    };
+    }
 
-    match fetch_html(&client, input).await {
-        Ok(html) => {
-            enrich_from_html(&html, &url, source, &mut fallback);
-            // Warnings from a failed external resolver are useful, but a
-            // successful local scrape means the fallback itself succeeded.
-            fallback.warnings = warnings;
-            Ok(fallback)
-        }
+    match build_client(settings, source, Some(Duration::from_secs(25))) {
+        Ok(client) => match fetch_html(&client, input).await {
+            Ok(html) => {
+                enrich_from_html(&html, &url, source, &mut fallback);
+                // Warnings from a failed external resolver are useful, but a
+                // successful local scrape means the fallback itself succeeded.
+                fallback.warnings = warnings.clone();
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "无法读取来源页（{error}），已保留链接并生成本地占位信息。"
+                ));
+            }
+        },
         Err(error) => {
-            warnings.push(format!(
-                "无法读取来源页（{error}），已保留链接并生成本地占位信息。"
-            ));
-            fallback.warnings = warnings;
-            Ok(fallback)
+            warnings.push(format!("本地读取来源页失败：{error}"));
         }
+    }
+
+    if fallback.playback_url.is_none() && fallback.download_url.is_none() {
+        match crate::x::resolve_with_ytdlp(&url, input, settings, None, "ytdlp").await {
+            Ok(mut resolved) => {
+                // Keep every useful field the HTML pass found when the yt-dlp
+                // result does not provide its own value.
+                if resolved.cover_url.is_none() {
+                    resolved.cover_url = fallback.cover_url.take();
+                }
+                if resolved.description.is_none() {
+                    resolved.description = fallback.description.take();
+                }
+                if resolved.author.is_none() {
+                    resolved.author = fallback.author.take();
+                }
+                if resolved.performers.is_empty() {
+                    resolved.performers = std::mem::take(&mut fallback.performers);
+                }
+                if resolved.duration_sec.is_none() {
+                    resolved.duration_sec = fallback.duration_sec.take();
+                }
+                if resolved.year.is_none() {
+                    resolved.year = fallback.year.take();
+                }
+                for tag in std::mem::take(&mut fallback.tags) {
+                    if !resolved
+                        .tags
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&tag))
+                    {
+                        resolved.tags.push(tag);
+                    }
+                }
+                return Ok(resolved);
+            }
+            Err(error) => {
+                if !is_unsupported_ytdlp_error(&error) {
+                    warnings.push(format!("yt-dlp 兜底解析失败（{error}）"));
+                }
+            }
+        }
+    }
+
+    fallback.warnings = warnings;
+    Ok(fallback)
+}
+
+fn is_unsupported_ytdlp_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unsupported url")
+        || lower.contains("no suitable extractor")
+        || lower.contains("不支持的链接")
+        || lower.contains("不支持该链接")
+}
+
+fn push_unique_tag(tags: &mut Vec<String>, tag: &str) {
+    if !tags
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(tag))
+    {
+        tags.push(tag.to_string());
     }
 }
 
@@ -516,6 +662,12 @@ fn parse_fx_tweet(
         .map(clean_text)
         .filter(|name| !name.is_empty());
     let media = tweet.get("media");
+    let photo_items = media
+        .and_then(|media| media.get("photos"))
+        .and_then(|photos| photos.as_array());
+    let video_items = media
+        .and_then(|media| media.get("videos"))
+        .and_then(|videos| videos.as_array());
     let cover = media
         .and_then(|media| media.get("photos"))
         .and_then(|photos| photos.as_array())
@@ -559,6 +711,13 @@ fn parse_fx_tweet(
         .and_then(|videos| videos.first())
         .and_then(|video| video.get("duration"))
         .and_then(|value| value.as_f64());
+    let mut tags = extract_hashtags(text);
+    if photo_items.is_some_and(|photos| !photos.is_empty()) {
+        push_unique_tag(&mut tags, "图片");
+    }
+    if video_items.is_some_and(|videos| !videos.is_empty()) {
+        push_unique_tag(&mut tags, "视频");
+    }
     let mut result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
@@ -567,7 +726,7 @@ fn parse_fx_tweet(
         description: (!clean_text(text).is_empty())
             .then(|| truncate_chars(&clean_text(text), 2000)),
         cover_url: cover.map(str::to_string),
-        tags: extract_hashtags(text),
+        tags,
         year: year_from_date(tweet.get("created_at").and_then(|value| value.as_str())),
         ..Default::default()
     };
@@ -707,6 +866,13 @@ fn parse_fx_status(
         .and_then(|videos| videos.first())
         .and_then(|video| video.get("duration"))
         .and_then(|value| value.as_f64());
+    let mut tags = extract_hashtags(text);
+    if photos.is_some_and(|photos| !photos.is_empty()) {
+        push_unique_tag(&mut tags, "图片");
+    }
+    if videos.is_some_and(|videos| !videos.is_empty()) {
+        push_unique_tag(&mut tags, "视频");
+    }
     let mut result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
@@ -715,7 +881,7 @@ fn parse_fx_status(
         description: (!clean_text(text).is_empty())
             .then(|| truncate_chars(&clean_text(text), 2000)),
         cover_url: cover.map(str::to_string),
-        tags: extract_hashtags(text),
+        tags,
         year: year_from_date(status.get("created_at").and_then(|value| value.as_str())),
         ..Default::default()
     };
@@ -814,6 +980,33 @@ fn parse_vx_tweet(
             }
         })
     });
+    let mut tags = extract_hashtags(text);
+    if let Some(entries) = media {
+        let mut has_image = false;
+        let mut has_video = false;
+        let mut has_gif = false;
+        for entry in entries {
+            match entry
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+            {
+                "image" => has_image = true,
+                "video" => has_video = true,
+                "gif" => has_gif = true,
+                _ => {}
+            }
+        }
+        if has_image {
+            push_unique_tag(&mut tags, "图片");
+        }
+        if has_video {
+            push_unique_tag(&mut tags, "视频");
+        }
+        if has_gif {
+            push_unique_tag(&mut tags, "GIF");
+        }
+    }
     let mut result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
@@ -823,7 +1016,7 @@ fn parse_vx_tweet(
             .then(|| truncate_chars(&clean_text(text), 2000)),
         cover_url: cover.map(str::to_string),
         duration_sec,
-        tags: extract_hashtags(text),
+        tags,
         year: year_from_date(
             value
                 .get("date")
@@ -884,7 +1077,7 @@ async fn fetch_x_public(
             Err(error) => failures.push(format!("{name}：{error}")),
         }
     }
-    match crate::x::resolve_with_ytdlp(url, input, settings, cookie_jar).await {
+    match crate::x::resolve_with_ytdlp(url, input, settings, cookie_jar, "x").await {
         Ok(result) => return Ok(result),
         Err(error) => failures.push(format!("yt-dlp：{error}")),
     }
@@ -1034,7 +1227,7 @@ fn clean_page_title(raw: &str) -> String {
     title
 }
 
-fn dedupe_tags<I>(raw: I) -> Vec<String>
+pub(crate) fn dedupe_tags<I>(raw: I) -> Vec<String>
 where
     I: IntoIterator<Item = String>,
 {
@@ -1617,6 +1810,43 @@ mod tests {
             detect_source(&Url::parse("https://example.com/video").unwrap()),
             "web"
         );
+        for link in [
+            "https://www.instagram.com/reel/CDUMkliABpa/",
+            "https://instagram.com/p/BQ0eAlwhDrw/",
+            "https://instagr.am/p/abc/",
+            "https://ddinstagram.com/p/abc/",
+            "https://cdn.instagram.com/p/abc/",
+        ] {
+            assert_eq!(
+                detect_source(&Url::parse(link).unwrap()),
+                "instagram",
+                "{link}"
+            );
+        }
+        for link in [
+            "https://www.youtube.com/watch?v=abc",
+            "https://youtu.be/abc",
+            "https://music.youtube.com/watch?v=abc",
+            "https://vt.tiktok.com/ZS123/",
+            "https://www.bilibili.com/video/BV1xx",
+            "https://b23.tv/abc",
+            "https://www.reddit.com/r/videos/comments/x/",
+            "https://fb.watch/abc/",
+            "https://www.xiaohongshu.com/explore/abc",
+            "https://www.threads.net/@a/post/abc",
+            "https://pin.it/abc",
+            "https://www.nicovideo.jp/watch/sm1",
+        ] {
+            assert_eq!(detect_source(&Url::parse(link).unwrap()), "ytdlp", "{link}");
+        }
+        assert_eq!(
+            detect_source(&Url::parse("https://notyoutube.com/watch?v=abc").unwrap()),
+            "web"
+        );
+        assert_eq!(
+            detect_source(&Url::parse("https://notinstagram.com/p/abc/").unwrap()),
+            "web"
+        );
     }
 
     #[test]
@@ -1802,7 +2032,7 @@ mod tests {
         );
         assert_eq!(result.duration_sec, Some(42.5));
         assert_eq!(result.year, Some(2025));
-        assert_eq!(result.tags, vec!["电影", "4K"]);
+        assert_eq!(result.tags, vec!["电影", "4K", "图片", "视频"]);
     }
 
     #[test]
@@ -1847,7 +2077,7 @@ mod tests {
         assert_eq!(result.download_url, result.playback_url);
         assert_eq!(result.duration_sec, Some(71.716));
         assert_eq!(result.year, Some(2025));
-        assert_eq!(result.tags, vec!["海边日落"]);
+        assert_eq!(result.tags, vec!["海边日落", "图片", "视频"]);
     }
 
     #[test]
@@ -1909,12 +2139,44 @@ mod tests {
         );
         assert_eq!(result.duration_sec, Some(11.35));
         assert_eq!(result.year, Some(2024));
+        assert_eq!(result.tags, vec!["短片", "视频"]);
         let missing = parse_vx_tweet(
             &serde_json::json!({ "error": "not found" }),
             "https://x.com/a/status/1",
             "X 帖子",
         );
         assert_eq!(missing.unwrap_err(), "not found");
+    }
+
+    #[test]
+    fn pure_image_x_post_gets_image_tag_without_video_tag() {
+        let payload = serde_json::json!({
+            "status": {
+                "text": "A still life #photo",
+                "author": { "screen_name": "aria" },
+                "media": { "photos": [{ "url": "https://pbs.twimg.com/media/still.jpg" }] }
+            }
+        });
+        let result =
+            parse_fx_status(&payload, "https://x.com/aria/status/42", "X 帖子 #42").unwrap();
+        assert!(result.tags.iter().any(|tag| tag == "photo"));
+        assert!(result.tags.iter().any(|tag| tag == "图片"));
+        assert!(!result.tags.iter().any(|tag| tag == "视频"));
+    }
+
+    #[test]
+    fn vx_tweet_gif_and_image_media_get_type_tags() {
+        let payload = serde_json::json!({
+            "text": "Animated #motion",
+            "media_extended": [
+                { "type": "gif", "url": "https://video.twimg.com/vx/a.mp4" },
+                { "type": "image", "url": "https://pbs.twimg.com/media/a.jpg" }
+            ]
+        });
+        let result = parse_vx_tweet(&payload, "https://x.com/a/status/1", "X 帖子").unwrap();
+        assert!(result.tags.iter().any(|tag| tag == "GIF"));
+        assert!(result.tags.iter().any(|tag| tag == "图片"));
+        assert_eq!(result.tags.iter().filter(|tag| *tag == "GIF").count(), 1);
     }
 
     #[test]

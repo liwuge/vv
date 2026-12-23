@@ -22,7 +22,7 @@ import {
   Sparkles,
   Sun,
 } from '@lucide/vue'
-import type { ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
+import type { BrowserCookieSource, InstagramCookieStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -60,7 +60,7 @@ const tab = ref<SettingsTab>('appearance')
 const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'downloads', label: '下载与解析', icon: Download },
-  { id: 'x', label: 'X / Twitter', icon: AtSign },
+  { id: 'x', label: 'X / Instagram', icon: AtSign },
   { id: 'network', label: '网络与代理', icon: Globe },
   { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
@@ -145,8 +145,17 @@ const xCookieNotice = ref('')
 const cookieDraft = ref('')
 const savingXCookies = ref(false)
 const clearingXCookies = ref(false)
+const importingXCookieBrowser = ref<BrowserCookieSource | null>(null)
 const installingXTool = ref<XToolId | null>(null)
 const xToolProgress = ref<XToolProgressEvent | null>(null)
+const instagramStatus = ref<InstagramCookieStatus | null>(null)
+const instagramStatusLoading = ref(false)
+const instagramStatusError = ref('')
+const instagramCookieDraft = ref('')
+const savingInstagramCookies = ref(false)
+const clearingInstagramCookies = ref(false)
+const importingInstagramCookieBrowser = ref<BrowserCookieSource | null>(null)
+const instagramCookieNotice = ref('')
 let unsubscribeXToolProgress: (() => void) | null = null
 let xToolListenerDisposed = false
 // 浏览器预览 / 在线示例没有 Tauri 后端，X Cookie 与 yt-dlp 状态不可用。
@@ -154,6 +163,9 @@ const xSupported = computed(() => ui.backendKind === 'tauri' && !DEMO_MODE)
 // 本机已检测到的工具路径由应用自动写入设置；锁定输入框，避免误改成一个无效路径。
 const xYtdlpPathLocked = computed(() => xStatus.value?.ytdlpAvailable === true)
 const xFfmpegPathLocked = computed(() => xStatus.value?.ffmpegAvailable === true)
+const browserCookieImportBusy = computed(
+  () => importingXCookieBrowser.value !== null || importingInstagramCookieBrowser.value !== null,
+)
 
 const xToolStageLabel = computed(() => {
   const tool = installingXTool.value
@@ -222,6 +234,9 @@ function fillDraft(): void {
   cookieDraft.value = ''
   xStatusError.value = ''
   xCookieNotice.value = ''
+  instagramCookieDraft.value = ''
+  instagramStatusError.value = ''
+  instagramCookieNotice.value = ''
 }
 
 watch(
@@ -231,9 +246,14 @@ watch(
     tab.value = ui.settingsTab
     fillDraft()
     void refreshXStatus()
+    void refreshInstagramStatus()
   },
   { immediate: true },
 )
+
+watch(tab, (value) => {
+  if (value === 'x' && ui.settingsOpen) void refreshInstagramStatus()
+})
 
 function restoreDefaults(): void {
   draft.proxyMode = DEFAULT_SETTINGS.proxyMode
@@ -360,6 +380,10 @@ function xFailureMessage(cause: unknown, fallback: string): string {
   return detail && detail !== '发生未知错误' ? detail : fallback
 }
 
+function browserCookieSourceLabel(source: BrowserCookieSource): string {
+  return source === 'chrome' ? 'Chrome' : 'Edge'
+}
+
 async function refreshXStatus(): Promise<void> {
   if (!xSupported.value || xStatusLoading.value) return
   xStatusLoading.value = true
@@ -386,7 +410,7 @@ async function refreshXStatus(): Promise<void> {
 }
 
 async function saveXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value) return
+  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
   const input = cookieDraft.value.trim()
   if (!input) {
     xStatusError.value = '请先粘贴 X 的 Cookie（Cookie 请求头或 Cookie-Editor 导出的 JSON）'
@@ -412,7 +436,7 @@ async function saveXCookies(): Promise<void> {
 }
 
 async function clearXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value) return
+  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
   clearingXCookies.value = true
   xStatusError.value = ''
   xCookieNotice.value = ''
@@ -424,6 +448,109 @@ async function clearXCookies(): Promise<void> {
     xStatusError.value = xFailureMessage(cause, '清除 X Cookie 失败')
   } finally {
     clearingXCookies.value = false
+  }
+}
+
+async function refreshInstagramStatus(): Promise<void> {
+  if (!xSupported.value || instagramStatusLoading.value) return
+  instagramStatusLoading.value = true
+  instagramStatusError.value = ''
+  try {
+    instagramStatus.value = await backend.getInstagramCookieStatus()
+  } catch (cause) {
+    instagramStatusError.value = xFailureMessage(cause, '读取 Instagram Cookie 状态失败')
+  } finally {
+    instagramStatusLoading.value = false
+  }
+}
+
+async function saveInstagramCookies(): Promise<void> {
+  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
+  const input = instagramCookieDraft.value.trim()
+  if (!input) {
+    instagramStatusError.value = '请先粘贴 Instagram 的 Cookie（Cookie-Editor JSON、Cookie 请求头或 Netscape 格式）'
+    return
+  }
+  savingInstagramCookies.value = true
+  instagramStatusError.value = ''
+  instagramCookieNotice.value = ''
+  try {
+    const next = await backend.saveInstagramCookies(input)
+    instagramStatus.value = next
+    instagramCookieDraft.value = ''
+    const keyHint = next.hasSessionId
+      ? next.hasCsrftoken
+        ? '，含 sessionid 与 csrftoken'
+        : '，含 sessionid，建议同时添加 csrftoken'
+      : '，但缺少 sessionid，可能无法访问受限内容'
+    instagramCookieNotice.value = `Instagram Cookie 已保存到本机（${next.cookieCount} 条${keyHint}）。`
+    toast.success('Instagram Cookie 已保存到本机')
+  } catch (cause) {
+    instagramStatusError.value = xFailureMessage(cause, '保存 Instagram Cookie 失败')
+  } finally {
+    savingInstagramCookies.value = false
+  }
+}
+
+async function clearInstagramCookies(): Promise<void> {
+  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
+  clearingInstagramCookies.value = true
+  instagramStatusError.value = ''
+  instagramCookieNotice.value = ''
+  try {
+    instagramStatus.value = await backend.clearInstagramCookies()
+    instagramCookieNotice.value = 'Instagram Cookie 已清除。'
+    toast.success('Instagram Cookie 已清除')
+  } catch (cause) {
+    instagramStatusError.value = xFailureMessage(cause, '清除 Instagram Cookie 失败')
+  } finally {
+    clearingInstagramCookies.value = false
+  }
+}
+
+async function importXCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
+  if (browserCookieImportBusy.value || savingXCookies.value || clearingXCookies.value) return
+  const browserName = browserCookieSourceLabel(source)
+  importingXCookieBrowser.value = source
+  xStatusError.value = ''
+  xCookieNotice.value = ''
+  try {
+    const next = await backend.importXCookiesFromBrowser(source)
+    xStatus.value = next
+    cookieDraft.value = ''
+    const keyHint = next.hasAuthToken && next.hasCt0
+      ? '，含 auth_token 与 ct0'
+      : '，但缺少 auth_token 或 ct0，可能无法访问受限内容'
+    xCookieNotice.value = `已从 ${browserName} 读取并保存 X Cookie（${next.cookieCount} 条${keyHint}）。`
+    toast.success(`已从 ${browserName} 读取 X Cookie`)
+  } catch (cause) {
+    xStatusError.value = xFailureMessage(cause, `从 ${browserName} 读取 X Cookie 失败`)
+  } finally {
+    importingXCookieBrowser.value = null
+  }
+}
+
+async function importInstagramCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
+  if (browserCookieImportBusy.value || savingInstagramCookies.value || clearingInstagramCookies.value) return
+  const browserName = browserCookieSourceLabel(source)
+  importingInstagramCookieBrowser.value = source
+  instagramStatusError.value = ''
+  instagramCookieNotice.value = ''
+  try {
+    const next = await backend.importInstagramCookiesFromBrowser(source)
+    instagramStatus.value = next
+    instagramCookieDraft.value = ''
+    const keyHint = next.hasSessionId
+      ? next.hasCsrftoken
+        ? '，含 sessionid 与 csrftoken'
+        : '，含 sessionid，建议同时添加 csrftoken'
+      : '，但缺少 sessionid，可能无法访问受限内容'
+    instagramCookieNotice.value = `已从 ${browserName} 读取并保存 Instagram Cookie（${next.cookieCount} 条${keyHint}）。`
+    toast.success(`已从 ${browserName} 读取 Instagram Cookie`)
+  } catch (cause) {
+    instagramStatusError.value = xFailureMessage(cause, `从 ${browserName} 读取 Instagram Cookie 失败`)
+  } finally {
+    importingInstagramCookieBrowser.value = null
   }
 }
 
@@ -581,9 +708,9 @@ onBeforeUnmount(() => {
 
           <section v-else-if="tab === 'x'" class="space-y-5" data-vv-settings-x>
             <div>
-              <h3 class="text-[14px] font-semibold text-foreground">X / Twitter 下载</h3>
+              <h3 class="text-[14px] font-semibold text-foreground">X / Instagram 下载</h3>
               <p class="mt-1 text-[12px] leading-5 text-muted-foreground">
-                解析 X 帖子的文字、封面与视频，并用 yt-dlp 下载需要登录或更高画质的视频。公开帖子无需 Cookie；敏感内容或受限帖子需要你自己的 X 账号 Cookie。
+                解析 X 帖子与 Instagram 内容的文字、封面与视频，并用 yt-dlp 下载需要登录或更高画质的视频。公开内容无需 Cookie；敏感内容或受限内容需要你自己的 X 或 Instagram 账号 Cookie。
               </p>
             </div>
 
@@ -591,7 +718,7 @@ onBeforeUnmount(() => {
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0 flex-1">
                   <p class="text-[12.5px] font-medium text-foreground">X 能力状态</p>
-                  <p v-if="!xSupported" class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">浏览器预览不支持 X Cookie 与 yt-dlp；请在桌面端中使用。</p>
+                  <p v-if="!xSupported" class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">浏览器预览不支持 X / Instagram Cookie 与 yt-dlp；请在桌面端中使用。</p>
                   <p v-else-if="xStatusLoading && !xStatus" class="mt-1 text-[11.5px] text-muted-foreground">正在检测 yt-dlp、ffmpeg 与 Cookie…</p>
                   <ul v-else-if="xStatus" class="mt-2 space-y-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
                     <li class="flex items-start gap-1.5">
@@ -634,13 +761,13 @@ onBeforeUnmount(() => {
               <div class="border-t border-border pt-4" data-vv-x-tool-download>
                 <h3 class="text-[13px] font-semibold text-foreground">下载 yt-dlp 和 ffmpeg</h3>
                 <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">
-                  从 GitHub Release 下载到本机应用数据目录，并校验 SHA-256；下载会遵循 X 的分来源代理规则，完成后自动保存路径。
+                  从 GitHub Release 下载到本机应用数据目录，并校验 SHA-256；下载请求使用 X 来源的代理规则，完成后自动保存路径。
                 </p>
                 <div class="mt-3 grid gap-2">
                   <div class="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted/20 px-3 py-2.5">
                     <div class="min-w-0">
                       <p class="text-[12.5px] font-medium text-foreground">yt-dlp</p>
-                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于解析与下载 X 视频</p>
+                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于解析与下载 X / Instagram 视频与其它 yt-dlp 站点内容</p>
                     </div>
                     <UiButton
                       variant="outline"
@@ -691,7 +818,7 @@ onBeforeUnmount(() => {
                   <div
                     class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-border"
                     role="progressbar"
-                    aria-label="X 工具下载进度"
+                    aria-label="yt-dlp / ffmpeg 下载进度"
                     aria-valuemin="0"
                     aria-valuemax="100"
                     :aria-valuenow="xToolProgressPercent ?? (xToolProgress?.stage === 'verifying' || xToolProgress?.stage === 'done' ? 100 : undefined)"
@@ -750,6 +877,32 @@ onBeforeUnmount(() => {
                   <Cookie class="size-3.5 text-muted-foreground" />
                   X Cookie（可选，用于登录后才能看的帖子）
                 </label>
+                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
+                  已在电脑的 Chrome 或 Edge 登录 x.com？可以直接读取本机浏览器中的 X Cookie，不用手动复制。
+                </p>
+                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-x-browser-import>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    data-vv-x-import-chrome
+                    @click="importXCookiesFromBrowser('chrome')"
+                  >
+                    <LoaderCircle v-if="importingXCookieBrowser === 'chrome'" class="size-3.5 animate-spin" />
+                    {{ importingXCookieBrowser === 'chrome' ? '正在读取 Chrome…' : '从 Chrome 读取' }}
+                  </UiButton>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    data-vv-x-import-edge
+                    @click="importXCookiesFromBrowser('edge')"
+                  >
+                    <LoaderCircle v-if="importingXCookieBrowser === 'edge'" class="size-3.5 animate-spin" />
+                    {{ importingXCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
+                  </UiButton>
+                  <span class="text-[11px] leading-[17px] text-muted-foreground">仅本机读取，不会上传；macOS 可能弹出钥匙串授权。</span>
+                </div>
                 <UiTextarea
                   id="vv-settings-x-cookies"
                   v-model="cookieDraft"
@@ -758,14 +911,14 @@ onBeforeUnmount(() => {
                   spellcheck="false"
                   autocomplete="off"
                   placeholder="粘贴 Cookie 请求头（auth_token=…; ct0=…）或 Cookie-Editor 导出的 JSON"
-                  :disabled="savingXCookies || clearingXCookies"
+                  :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy"
                 />
                 <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
+                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
                     <LoaderCircle v-if="savingXCookies" class="size-3.5 animate-spin" />
                     {{ savingXCookies ? '正在保存…' : '保存 Cookie' }}
                   </UiButton>
-                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
+                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
                     <LoaderCircle v-if="clearingXCookies" class="size-3.5 animate-spin" />
                     清除 Cookie
                   </UiButton>
@@ -782,7 +935,79 @@ onBeforeUnmount(() => {
                   <span>{{ xCookieNotice }}</span>
                 </p>
                 <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  在已登录 x.com 的浏览器中用 Cookie-Editor 扩展导出 JSON 数组后粘贴，或复制请求头中的 Cookie 整行。至少需要 auth_token 与 ct0 才能访问需要登录的内容；公开帖子无需 Cookie。保存 Cookie 不会改动其他设置。
+                  也可以手动粘贴：在已登录 x.com 的浏览器中用 Cookie-Editor 扩展导出 JSON 数组，或复制请求头中的 Cookie 整行。至少需要 auth_token 与 ct0 才能访问需要登录的内容；公开帖子无需 Cookie。保存 Cookie 不会改动其他设置。
+                </p>
+              </div>
+
+              <div class="border-t border-border pt-4" data-vv-instagram-cookies>
+                <label for="vv-settings-instagram-cookies" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                  <Cookie class="size-3.5 text-muted-foreground" />
+                  Instagram Cookie（可选，用于登录后才能看的内容）
+                </label>
+                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground" data-vv-instagram-cookie-status>
+                  <template v-if="instagramStatusLoading && !instagramStatus">正在读取 Instagram Cookie 状态…</template>
+                  <template v-else-if="instagramStatus?.cookieSaved">
+                    Instagram Cookie 已保存（{{ instagramStatus.cookieCount }} 条{{ instagramStatus.hasSessionId ? (instagramStatus.hasCsrftoken ? '，含 sessionid 与 csrftoken' : '，含 sessionid') : '，但缺少 sessionid' }}）
+                  </template>
+                  <template v-else>尚未保存 Instagram Cookie（公开内容仍可解析）</template>
+                </p>
+                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-instagram-browser-import>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    data-vv-instagram-import-chrome
+                    @click="importInstagramCookiesFromBrowser('chrome')"
+                  >
+                    <LoaderCircle v-if="importingInstagramCookieBrowser === 'chrome'" class="size-3.5 animate-spin" />
+                    {{ importingInstagramCookieBrowser === 'chrome' ? '正在读取 Chrome…' : '从 Chrome 读取' }}
+                  </UiButton>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    data-vv-instagram-import-edge
+                    @click="importInstagramCookiesFromBrowser('edge')"
+                  >
+                    <LoaderCircle v-if="importingInstagramCookieBrowser === 'edge'" class="size-3.5 animate-spin" />
+                    {{ importingInstagramCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
+                  </UiButton>
+                  <span class="text-[11px] leading-[17px] text-muted-foreground">读取已登录 Chrome / Edge 中的 Instagram Cookie；仅本机读取，不会上传。</span>
+                </div>
+                <UiTextarea
+                  id="vv-settings-instagram-cookies"
+                  v-model="instagramCookieDraft"
+                  :rows="4"
+                  class="font-mono text-[11.5px]"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="粘贴 Cookie-Editor 导出的 JSON、Cookie 请求头（sessionid=…; csrftoken=…）或 Netscape cookies.txt"
+                  :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy"
+                />
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <UiButton class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramCookieDraft.trim()" data-vv-instagram-save-cookies @click="saveInstagramCookies()">
+                    <LoaderCircle v-if="savingInstagramCookies" class="size-3.5 animate-spin" />
+                    {{ savingInstagramCookies ? '正在保存…' : '保存 Cookie' }}
+                  </UiButton>
+                  <UiButton variant="outline" class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramStatus?.cookieSaved" data-vv-instagram-clear-cookies @click="clearInstagramCookies()">
+                    <LoaderCircle v-if="clearingInstagramCookies" class="size-3.5 animate-spin" />
+                    清除 Cookie
+                  </UiButton>
+                  <span class="text-[11.5px] text-muted-foreground">Cookie 只保存在本机，不会写入资料库或上传。</span>
+                </div>
+                <p
+                  v-if="instagramCookieNotice"
+                  class="mt-2 flex items-start gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400"
+                  role="status"
+                  aria-live="polite"
+                  data-vv-instagram-cookie-notice
+                >
+                  <CircleCheck class="mt-0.5 size-3.5 shrink-0" />
+                  <span>{{ instagramCookieNotice }}</span>
+                </p>
+                <p v-if="instagramStatusError" class="mt-1.5 break-words text-[11.5px] text-destructive" role="alert" data-vv-instagram-cookie-error>{{ instagramStatusError }}</p>
+                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                  支持 Cookie-Editor 导出的 JSON、Cookie 请求头或 Netscape cookies.txt 格式。需要 sessionid（建议同时提供 csrftoken）；公开内容无需 Cookie。保存或清除后立即生效，不会改动其他设置。
                 </p>
               </div>
             </template>

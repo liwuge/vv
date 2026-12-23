@@ -90,7 +90,9 @@ impl DownloadState {
     ) -> Result<DownloadJob, String> {
         let kind = request.kind.trim().to_ascii_lowercase();
         if kind != "http" && kind != "magnet" && kind != "ytdlp" {
-            return Err("不支持的下载类型，只支持 http(s) 下载、X 帖子下载和磁力链接保存。".into());
+            return Err(
+                "不支持的下载类型，只支持 http(s) 下载、yt-dlp 下载和磁力链接保存。".into(),
+            );
         }
         let mut url = request.url.trim().to_string();
         if kind == "magnet" {
@@ -98,20 +100,18 @@ impl DownloadState {
             url = magnet.uri;
         } else {
             validate_http_download_url(&url)?;
-            if kind == "ytdlp" && !crate::x::is_x_status_url(&url) {
-                return Err("X 帖子下载只支持 x.com / twitter.com 的帖子链接。".into());
-            }
         }
 
         let source = if request.source.trim().is_empty() {
             if kind == "ytdlp" {
-                "x".to_string()
+                "ytdlp".to_string()
             } else {
                 "web".to_string()
             }
         } else {
             request.source.trim().to_string()
         };
+        let task_source = source.clone();
         let download_dir = resolve_download_dir(&app, &settings).await?;
         let base_name = sanitize_file_name(&request.suggested_name, &kind, &url);
         let destination = reserve_destination(&download_dir, &base_name).await?;
@@ -171,6 +171,7 @@ impl DownloadState {
                     &task_app,
                     &task_id,
                     &task_settings,
+                    &task_source,
                     &task_url,
                     &task_destination,
                 )
@@ -549,20 +550,24 @@ fn destination_with_extension(destination: &Path, extension: &str) -> PathBuf {
     candidate
 }
 
-/// Download an X post through yt-dlp (which can use the saved cookies and can
-/// merge separate video/audio streams with ffmpeg when one is installed).
+/// Download a yt-dlp-supported URL (which can use the source-specific saved
+/// cookies and can merge separate video/audio streams with ffmpeg when one is
+/// installed).
 async fn run_ytdlp_task(
     app: &AppHandle,
     id: &str,
     settings: &AppSettings,
+    source: &str,
     url: &str,
     destination: &Path,
 ) -> Result<(), String> {
     let exe = crate::x::find_ytdlp(settings).ok_or_else(|| {
-        "未找到 yt-dlp；请先安装 yt-dlp，或在 设置 → X / Twitter 中填写可执行文件路径。".to_string()
+        "未找到 yt-dlp；可在 设置 → X / Instagram 中下载或填写可执行文件路径。".to_string()
     })?;
     let has_ffmpeg = crate::x::find_ffmpeg(settings, Some(&exe)).is_some();
-    let cookie_jar = crate::x::cookie_jar_path(app).ok();
+    let cookie_jar = crate::x::cookie_jars(app)
+        .for_source(source)
+        .map(Path::to_path_buf);
     let temp_dir = ytdlp_temp_dir(destination, id);
     if temp_dir.exists() {
         let _ = fs::remove_dir_all(&temp_dir).await;
@@ -576,6 +581,7 @@ async fn run_ytdlp_task(
         id,
         &exe,
         settings,
+        source,
         cookie_jar.as_deref(),
         url,
         destination,
@@ -593,6 +599,7 @@ async fn run_ytdlp_download(
     id: &str,
     exe: &Path,
     settings: &AppSettings,
+    source: &str,
     cookie_jar: Option<&Path>,
     url: &str,
     destination: &Path,
@@ -611,8 +618,9 @@ async fn run_ytdlp_download(
     )
     .await;
 
-    let mut command =
-        crate::x::build_download_command(exe, settings, cookie_jar, url, temp_dir, has_ffmpeg);
+    let mut command = crate::x::build_download_command(
+        exe, settings, cookie_jar, url, temp_dir, has_ffmpeg, source,
+    );
     let mut child = command
         .spawn()
         .map_err(|error| format!("无法启动 yt-dlp：{error}"))?;
@@ -681,7 +689,7 @@ async fn run_ytdlp_download(
     let _ = stdout_reader.await;
     let stderr_text = stderr_task.await.unwrap_or_default();
     if !status.success() {
-        return Err(crate::x::clean_ytdlp_error(&stderr_text));
+        return Err(crate::x::clean_ytdlp_error(&stderr_text, source));
     }
 
     let mut candidates: Vec<(u64, PathBuf)> = Vec::new();

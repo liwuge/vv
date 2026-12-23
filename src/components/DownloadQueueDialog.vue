@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   ArrowDownToLine,
   CircleAlert,
   CircleCheck,
   Folder,
+  Gauge,
   LoaderCircle,
+  MapPin,
   RefreshCw,
   Trash2,
 } from '@lucide/vue'
-import type { DownloadJob, DownloadStatus } from '@/lib/types'
+import type { DownloadJob, DownloadStatus, NetworkInfo, NetworkRoute, SourceId } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
-import { clampPercent, formatBytes, formatSavedAt, formatSpeed } from '@/lib/utils'
+import { clampPercent, errorMessage, formatBytes, formatSavedAt, formatSpeed } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -58,6 +60,127 @@ const tabs = computed(() => [
   { id: 'active' as QueueTab, label: '进行中', count: activeJobs.value.length },
   { id: 'finished' as QueueTab, label: '已结束', count: finishedJobs.value.length },
 ])
+
+const NETWORK_REFRESH_MS = 25_000
+
+const networkInfo = ref<NetworkInfo | null>(null)
+const networkError = ref<string | null>(null)
+const networkLoading = ref(false)
+let networkTimer: ReturnType<typeof setInterval> | null = null
+let networkRequestSeq = 0
+
+const totalSpeedBps = computed(() =>
+  activeJobs.value.reduce(
+    (total, job) => total + (Number.isFinite(job.speedBps) ? Math.max(0, job.speedBps) : 0),
+    0,
+  ),
+)
+const totalSpeedLabel = computed(() => formatSpeed(totalSpeedBps.value) || '0 B/s')
+
+// Prefer the newest job that is actually downloading; fall back to the newest active job.
+const networkSource = computed<SourceId | null>(() => {
+  if (!ui.queueOpen || !activeJobs.value.length) return null
+  return (
+    activeJobs.value.find((job) => job.status === 'downloading')?.source ??
+    activeJobs.value[0]?.source ??
+    null
+  )
+})
+
+const networkMessage = computed(() => {
+  if (networkError.value) return networkError.value
+  if (networkInfo.value && !networkInfo.value.reachable) return networkInfo.value.error || '网络探测失败'
+  return null
+})
+
+const networkState = computed<'checking' | 'ok' | 'error'>(() => {
+  if (networkMessage.value) return 'error'
+  if (networkInfo.value?.reachable) return 'ok'
+  return 'checking'
+})
+
+const networkStateLabel = computed(() =>
+  networkState.value === 'ok' ? '网络正常' : networkState.value === 'error' ? '网络异常' : '检测中',
+)
+
+const networkLatencyLabel = computed(() => {
+  const latency = networkInfo.value?.latencyMs
+  if (networkState.value !== 'ok' || latency == null) return ''
+  return `延迟 ${latency} ms`
+})
+
+const networkRouteLabel = computed(() => {
+  const route = networkInfo.value?.route
+  return route ? routeLabel(route) : ''
+})
+
+const networkRegionLabel = computed(() => {
+  if (networkInfo.value?.region) return networkInfo.value.region
+  return networkState.value === 'checking' ? '获取中…' : '未知地区'
+})
+
+function routeLabel(route: NetworkRoute): string {
+  if (route === 'direct') return '直连'
+  if (route === 'proxy') return '代理'
+  return '系统'
+}
+
+function stopNetworkTimer(): void {
+  if (networkTimer !== null) {
+    clearInterval(networkTimer)
+    networkTimer = null
+  }
+}
+
+function startNetworkTimer(): void {
+  stopNetworkTimer()
+  networkTimer = setInterval(() => {
+    void refreshNetworkInfo()
+  }, NETWORK_REFRESH_MS)
+}
+
+function resetNetworkInfo(): void {
+  networkRequestSeq += 1
+  networkInfo.value = null
+  networkError.value = null
+  networkLoading.value = false
+  stopNetworkTimer()
+}
+
+async function refreshNetworkInfo(): Promise<void> {
+  const source = networkSource.value
+  if (!source) return
+  const requestId = ++networkRequestSeq
+  networkLoading.value = true
+  try {
+    const info = await backend.getNetworkInfo(source)
+    if (requestId !== networkRequestSeq) return
+    networkInfo.value = info
+    networkError.value = null
+  } catch (error) {
+    if (requestId !== networkRequestSeq) return
+    networkInfo.value = null
+    networkError.value = errorMessage(error) || '网络探测失败'
+  } finally {
+    if (requestId === networkRequestSeq) networkLoading.value = false
+  }
+}
+
+watch(
+  networkSource,
+  (source) => {
+    resetNetworkInfo()
+    if (!source) return
+    void refreshNetworkInfo()
+    startNetworkTimer()
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  networkRequestSeq += 1
+  stopNetworkTimer()
+})
 
 function statusLabel(status: DownloadStatus): string {
   switch (status) {
@@ -186,6 +309,61 @@ function close(): void {
     @update:open="(value) => !value && close()"
   >
     <div class="space-y-4">
+      <section
+        v-if="activeJobs.length"
+        data-vv-network-panel
+        aria-label="下载网络状态"
+        class="rounded-[7px] border border-border bg-muted/25 px-3 py-2"
+      >
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px] leading-[17px]">
+          <div class="flex items-center gap-1.5">
+            <Gauge class="size-3.5 text-primary" aria-hidden="true" />
+            <span class="text-muted-foreground">合计下载速度</span>
+            <span data-vv-network-speed class="font-mono font-medium tabular-nums text-foreground">{{ totalSpeedLabel }}</span>
+          </div>
+          <span class="hidden h-3.5 w-px bg-border sm:block" aria-hidden="true" />
+          <div class="flex items-center gap-1.5" role="status" aria-live="polite">
+            <LoaderCircle v-if="networkState === 'checking'" class="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            <CircleCheck v-else-if="networkState === 'ok'" class="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <CircleAlert v-else class="size-3.5 text-destructive" aria-hidden="true" />
+            <span
+              data-vv-network-state
+              class="font-medium"
+              :class="networkState === 'ok' ? 'text-emerald-700 dark:text-emerald-400' : networkState === 'error' ? 'text-destructive' : 'text-muted-foreground'"
+            >{{ networkStateLabel }}</span>
+            <span v-if="networkLatencyLabel" class="font-mono tabular-nums text-muted-foreground">{{ networkLatencyLabel }}</span>
+            <span
+              v-if="networkRouteLabel"
+              data-vv-network-route
+              class="rounded-[4px] border border-border bg-card px-1.5 text-[10px] font-medium leading-[16px] text-muted-foreground"
+              :title="`当前网络线路：${networkRouteLabel}`"
+            >{{ networkRouteLabel }}</span>
+          </div>
+          <UiButton
+            variant="ghost"
+            size="sm"
+            class="ml-auto h-6 px-2 text-[11px]"
+            data-vv-network-refresh
+            :aria-busy="networkLoading"
+            aria-label="刷新网络信息"
+            @click="refreshNetworkInfo()"
+          >
+            <RefreshCw class="size-3" :class="{ 'animate-spin': networkLoading }" aria-hidden="true" />
+            刷新
+          </UiButton>
+        </div>
+        <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-1.5 text-[11.5px] leading-[17px]">
+          <span class="inline-flex min-w-0 items-center gap-1.5">
+            <MapPin class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="shrink-0 text-muted-foreground">IP 归属地区</span>
+            <span data-vv-network-region class="min-w-0 break-all font-medium text-foreground">{{ networkRegionLabel }}</span>
+          </span>
+          <span v-if="networkInfo?.ip" data-vv-network-ip class="font-mono text-[10.5px] text-muted-foreground">{{ networkInfo.ip }}</span>
+          <span class="text-[10.5px] text-muted-foreground/75">来源 myip.ipip.net</span>
+        </div>
+        <p v-if="networkMessage" data-vv-network-error class="mt-1 text-[11px] leading-[17px] text-destructive">{{ networkMessage }}</p>
+      </section>
+
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="inline-flex items-center gap-0.5 rounded-[6px] border border-border bg-muted/40 p-0.5" role="tablist" aria-label="下载任务筛选">
           <button
@@ -237,7 +415,7 @@ function close(): void {
                 </span>
               </div>
               <p class="mt-1 truncate text-[11px] text-muted-foreground">
-                {{ sourceLabel(job.source) }} · {{ job.kind === 'magnet' ? '磁力任务' : job.kind === 'ytdlp' ? 'X 视频' : 'HTTP 下载' }} · {{ formatSavedAt(job.createdAt) }}
+                {{ sourceLabel(job.source) }} · {{ job.kind === 'magnet' ? '磁力任务' : job.kind === 'ytdlp' ? 'yt-dlp 下载' : 'HTTP 下载' }} · {{ formatSavedAt(job.createdAt) }}
               </p>
             </div>
           </div>
@@ -254,7 +432,7 @@ function close(): void {
                 <span>
                   {{ job.totalBytes ? `${formatBytes(job.bytesDownloaded)} / ${formatBytes(job.totalBytes)}` : job.bytesDownloaded ? formatBytes(job.bytesDownloaded) : '等待开始' }}
                 </span>
-                <span v-if="job.speedBps">{{ formatSpeed(job.speedBps) }}</span>
+                <span data-vv-job-speed>下载速度 {{ formatSpeed(job.speedBps) || '—' }}</span>
                 <span v-if="etaOf(job)">剩余约 {{ etaOf(job) }}</span>
               </div>
             </template>

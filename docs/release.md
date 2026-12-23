@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | push 到 `main` | 不生成（使用 `src-tauri/tauri.unsigned.conf.json`） | 该次运行的 Actions Artifacts | 否 |
 | Actions 页面手动 `Run workflow` | 不生成（同上，普通快照） | 该次运行的 Actions Artifacts | 否 |
-| push `v*` 标签 | 使用仓库 Secrets 中的私钥签名 | **草稿 Release**（同时保留 Actions Artifacts） | 是，但需检查后手动发布 |
+| push `v*` 标签 | 使用仓库 Secrets 中的私钥签名 | **Release**（同时保留 Actions Artifacts） | 是，三平台全部成功后自动发布并设为 latest |
 
 三个矩阵任务分别是 macOS Apple Silicon（在 `macos-15-intel` 上交叉编译 `aarch64-apple-darwin`）、macOS Intel（`x86_64-apple-darwin`）和 Windows x64（`x86_64-pc-windows-msvc`）。每个任务都会先运行 `pnpm check` 和 Rust 库测试，再调用 `tauri-action` 打包。Apple Silicon 采用交叉编译是为了避开托管 arm64 runner 长时间排队；如果 runner 容量暂时不足，重跑对应任务即可，不要把不完整的草稿发布出去。
 
@@ -18,6 +18,8 @@
 - 把安装包、更新包、`.sig` 签名和 `latest.json` 直接上传到 Release 资产；
 - 并行上传时合并 `latest.json`，并用 `retryAttempts: 5` 重试，避免重试覆盖其他平台已经写入的条目；
 - 通过 `updaterJsonPreferNsis: true` 让 Windows 更新优先使用带 `/UPDATE` 和自动重启能力的 NSIS `setup.exe`。
+
+三个平台全部成功且标签构建完成后，[`publish-release.yml`](../.github/workflows/publish-release.yml) 会由 `workflow_run` 事件触发：它先确认草稿 Release 中 `latest.json`、两个 `.dmg`、两个 `.app.tar.gz`、`setup.exe`、`msi` 及对应 `.sig` 都在，再通过 GitHub API 将草稿 `draft=false` 并设为 latest。任一平台失败时 `conclusion` 不是 `success`，草稿保持未发布；此时可在 Actions → **Publish release** 查看原因，确认无误后也可以手动执行 `gh release edit`。
 
 ## 一次正式发版需要哪些资产
 
@@ -84,8 +86,8 @@ corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key
    ```
 
 3. 打开仓库 **Actions → Package desktop apps**，等待三个平台任务全部成功。标签任务会自动创建或更新草稿 Release `VV v0.1.3`。
-4. 在 GitHub **Releases** 页面检查草稿：资产是否齐全、`.sig` 是否非空、`latest.json` 的 `version` 是否等于去掉 `v` 的标签版本、三个平台的 URL 和签名是否都存在。
-5. 三个平台全部成功且检查无误后，正式发布草稿。可以在 Releases 页面点击发布，也可以使用 GitHub CLI：
+4. 三个平台全部成功后，**Publish release** 工作流会自动检查草稿资产（`latest.json`、安装包与 `.sig` 是否齐全），把草稿正式发布并设为 latest，无需人工等待。也可以在 GitHub **Releases** 页面检查草稿：`.sig` 是否非空、`latest.json` 的 `version` 是否等于去掉 `v` 的标签版本、三个平台的 URL 和签名是否都存在。
+5. 如果自动发布没有发生（例如某个平台失败后重跑），确认三个平台都成功且资产齐全后，可以手动发布草稿：
 
    ```bash
    gh release edit v0.1.3 --repo liwuge/vv --draft=false --latest
@@ -108,9 +110,9 @@ gh release download v0.1.3 --repo liwuge/vv --pattern latest.json --dir /tmp/vv-
 ## 发布后检查清单
 
 - [ ] Actions 的三个平台任务都是绿色，日志中能看到签名更新包生成。
-- [ ] 草稿 Release 资产数量与上表一致，`.sig` 文件非空。
+- [ ] Release 资产数量与上表一致，`.sig` 文件非空。
 - [ ] `latest.json` 的 `version` 与标签一致，`darwin-aarch64`、`darwin-x86_64`、`windows-x86_64` 均有 HTTPS 地址和签名。
-- [ ] 已将草稿正式发布并设为 latest，`releases/latest/download/latest.json` 返回 200 和正确版本。
+- [ ] Publish release 工作流已把 Release 发布并设为 latest，`releases/latest/download/latest.json` 返回 200 和正确版本。
 - [ ] 用上一正式版的安装包实测一次「检查更新 → 下载并校验 → 自动打开安装器 → 重启后版本变化」，并确认缓存安装包已被清理。
 - [ ] 若这次是首次包含在线更新的版本，在发布说明中提醒更早版本先手动安装一次。
 
