@@ -105,13 +105,13 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 ### 下载桌面版
 
-当前正式版为 [v0.1.5](https://github.com/liwuge/vv/releases/tag/v0.1.5)，由 GitHub Actions 在三个平台自动构建并签名更新包：
+当前正式版为 [v0.1.6](https://github.com/liwuge/vv/releases/tag/v0.1.6)，由 GitHub Actions 在三个平台自动构建并签名更新包：
 
 | 平台 | 安装包 | 大小 | SHA-256 |
 | --- | --- | --- | --- |
-| macOS（Apple Silicon） | [`vv_0.1.5_aarch64.dmg`](https://github.com/liwuge/vv/releases/download/v0.1.5/vv_0.1.5_aarch64.dmg) | 约 4.5 MB | `18854ca1a2aee159f0aa0c25f3538329a39be3255e77d5bc644bb0c5d6f24fce` |
-| macOS（Intel） | [`vv_0.1.5_x64.dmg`](https://github.com/liwuge/vv/releases/download/v0.1.5/vv_0.1.5_x64.dmg) | 约 4.8 MB | `d75b55d8bf42a685edfe2cb25e93e8054c9547e44fa85ad1413fdc2e39534ab6` |
-| Windows x64 | [`vv_0.1.5_x64-setup.exe`](https://github.com/liwuge/vv/releases/download/v0.1.5/vv_0.1.5_x64-setup.exe)（也可选 [`vv_0.1.5_x64_en-US.msi`](https://github.com/liwuge/vv/releases/download/v0.1.5/vv_0.1.5_x64_en-US.msi)） | 约 3.7 MB | `4df18969366d676fcd3bca4ed567ac69153937e890f2f84cc155fac9255a7f1c` |
+| macOS（Apple Silicon） | [`vv_0.1.6_aarch64.dmg`](https://github.com/liwuge/vv/releases/download/v0.1.6/vv_0.1.6_aarch64.dmg) | 约 6.0 MB | `48ce7df3035a8f0ed5a9f847103855f1dac9ef56d2685e3ecd666c5595a4410c` |
+| macOS（Intel） | [`vv_0.1.6_x64.dmg`](https://github.com/liwuge/vv/releases/download/v0.1.6/vv_0.1.6_x64.dmg) | 约 6.4 MB | `a580adc6b5629fb25349e4e1c8d4e1f54d6efb3d8ea65c7251ee4e7cc0b8ec25` |
+| Windows x64 | [`vv_0.1.6_x64-setup.exe`](https://github.com/liwuge/vv/releases/download/v0.1.6/vv_0.1.6_x64-setup.exe)（也可选 [`vv_0.1.6_x64_en-US.msi`](https://github.com/liwuge/vv/releases/download/v0.1.6/vv_0.1.6_x64_en-US.msi)） | 约 4.9 MB | `105e385716042f713ae31bc7b2c48b2b8094df971419d277c02a9ff2f33097cd` |
 
 下载后可用 `shasum -a 256 <文件名>`（Windows 可用 `certutil -hashfile <文件名> SHA256`）核对；同一发布页还包含 `.sig` 更新签名、macOS 更新用 `.app.tar.gz` 和 `latest.json`。macOS 安装包使用本地（ad-hoc）签名，未经过 Apple 公证；首次打开若被 Gatekeeper 拦截，请在 Finder 中右键应用 →「打开」，或确认来源后在「系统设置 → 隐私与安全性」允许。Windows 安装包未配置商业代码签名证书，SmartScreen 可能提示，请只从本页或 GitHub Releases 下载并核对校验值。
 
@@ -129,7 +129,7 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 - **推送到 `main` 自动构建**：每次 push 都会运行测试并构建三个平台的普通安装包，完成后在该次运行的 **Artifacts** 下载，不会创建 Release 或修改线上更新信息。快照使用 `src-tauri/tauri.unsigned.conf.json` 关闭更新包签名，因此不配置签名密钥也能构建。
 - 在 GitHub 仓库的 **Actions → Package desktop apps → Run workflow** 手动触发；与 `main` 快照相同，只构建并上传 Artifacts，不创建 Release。
-- 推送 `v*` 标签（例如 `git tag v0.1.5 && git push origin v0.1.5`）会构建并签名更新包，由 `tauri-action` 创建或更新一个 **draft** GitHub Release，上传各平台安装包、更新用 `.app.tar.gz`、`.sig` 与合并后的 `latest.json`。三个平台全部成功后，[`publish-release.yml`](.github/workflows/publish-release.yml) 会自动校验资产并把草稿正式发布、设为 latest；任一平台失败时草稿保持未发布。草稿不会被 `releases/latest` 暴露。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（以及 `Cargo.lock`）中的版本号，安装包版本取自 `tauri.conf.json`。
+- 推送 `v*` 标签（例如 `git tag v0.1.6 && git push origin v0.1.6`）会构建并签名更新包，由 `tauri-action` 创建或更新一个 **draft** GitHub Release，上传各平台安装包、更新用 `.app.tar.gz`、`.sig` 与合并后的 `latest.json`。三个平台全部成功后，[`publish-release.yml`](.github/workflows/publish-release.yml) 会自动校验资产并把草稿正式发布、设为 latest；任一平台失败时草稿保持未发布。草稿不会被 `releases/latest` 暴露。打标签前请先同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（以及 `Cargo.lock`）中的版本号，安装包版本取自 `tauri.conf.json`。
 - 工作流会先运行 `pnpm check`（类型检查、前端测试、前端构建）和 Rust 库测试，再调用 Tauri 打包；`tauri-action` 的 `retryAttempts: 5` 用于在并行上传时保留其他平台已合并的 `latest.json` 条目，Windows 更新包优先使用支持 `/UPDATE` 的 NSIS `setup.exe`。
 - 发布标签需要在仓库 **Settings → Secrets and variables → Actions** 中配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容，不是路径）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，否则无法生成更新签名。这是 Tauri 更新包的签名密钥，与 Apple 公证 / Windows 代码签名证书是两件事。私钥和密码不要提交到仓库，并请离线备份。
 - 当前产物未配置 Apple 公证和 Windows 代码签名证书，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
@@ -150,8 +150,8 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 **发布可被更新的版本：**
 
 1. 当前仓库的 `tauri.conf.json` 已配置更新公钥；请将与之匹配的私钥内容保存到 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，私钥密码保存到 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。如果尚未生成密钥，可运行 `corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key`，再把生成的公钥写入 `plugins.updater.pubkey` 并重新打包。私钥和密码不要提交到仓库。
-2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一起提高（例如 `0.1.5`），提交后推送标签 `v0.1.5`。
-3. 等工作流三个平台全部成功后，**Publish release** 工作流会自动校验安装包、`.sig` 和 `latest.json` 的资产，并把这个 Release 正式发布、设为 latest，无需手动等待（当前正式版 `v0.1.5` 已完成发布）。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
+2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一起提高（例如 `0.1.6`），提交后推送标签 `v0.1.6`。
+3. 等工作流三个平台全部成功后，**Publish release** 工作流会自动校验安装包、`.sig` 和 `latest.json` 的资产，并把这个 Release 正式发布、设为 latest，无需手动等待（当前正式版 `v0.1.6` 已完成发布）。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
 4. 已经安装 `v0.1.1` 或之后版本的客户端，会在下一次检查时看到新版本。更早的 `v0.1.0` 预构建包不包含在线更新功能，需要先手动安装一次 `v0.1.1`。签名私钥必须始终匹配安装包内的公钥，否则更新会被拒绝；详细维护流程见 [`docs/release.md`](docs/release.md)。
 
 ## 两种运行模式
