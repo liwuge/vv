@@ -132,13 +132,15 @@ function cancel(): void {
     <div v-if="hidden.dialog === 'setup'" class="space-y-4">
       <div class="flex items-start gap-2.5 rounded-[7px] border border-amber-500/35 bg-amber-500/8 p-3 text-[12px] leading-5 text-foreground">
         <CircleAlert class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-        <p>
-          这是独立于访问密码的<strong class="font-semibold">二次密码</strong>。设置后不能修改，忘记只能通过恢复码重置。
-        </p>
+        <p>独立于访问密码的<strong class="font-semibold">二次密码</strong>，设置后不能修改；忘记只能用恢复码重置。</p>
       </div>
       <form class="space-y-3" novalidate @submit.prevent="submitSetup">
         <div>
-          <label for="vv-hidden-setup-password" class="mb-1 block text-[12px] font-medium text-foreground">隐藏密码</label>
+          <label
+            for="vv-hidden-setup-password"
+            class="mb-1 block text-[12px] font-medium text-foreground"
+            title="6–128 个字符，请使用与访问密码不同的密码"
+          >隐藏密码</label>
           <UiInput
             id="vv-hidden-setup-password"
             v-model="password"
@@ -148,8 +150,8 @@ function cancel(): void {
             :invalid="Boolean(hidden.error)"
             :disabled="hidden.busy"
             data-vv-hidden-password
+            title="6–128 个字符，请使用与访问密码不同的密码"
           />
-          <p class="mt-1 text-[11.5px] text-muted-foreground">6–128 个字符，请使用与访问密码不同的密码。</p>
         </div>
         <div>
           <label for="vv-hidden-setup-confirm" class="mb-1 block text-[12px] font-medium text-foreground">确认隐藏密码</label>
@@ -242,9 +244,12 @@ function cancel(): void {
 
     <div v-else-if="hidden.dialog === 'unlock'" class="space-y-4">
       <form class="space-y-3" novalidate @submit.prevent="submitUnlock">
-        <p class="text-[12px] leading-5 text-muted-foreground">隐藏空间使用独立于访问密码的二次密码。</p>
         <div>
-          <label for="vv-hidden-unlock-password" class="mb-1 block text-[12px] font-medium text-foreground">隐藏密码</label>
+          <label
+            for="vv-hidden-unlock-password"
+            class="mb-1 block text-[12px] font-medium text-foreground"
+            title="隐藏空间使用独立于访问密码的二次密码"
+          >隐藏密码</label>
           <UiInput
             id="vv-hidden-unlock-password"
             v-model="unlockPassword"
@@ -284,11 +289,12 @@ function cancel(): void {
 
     <div v-else-if="hidden.dialog === 'recover'" class="space-y-4">
       <form class="space-y-3" novalidate @submit.prevent="submitRecover">
-        <p class="text-[12px] leading-5 text-muted-foreground">
-          输入首次设置隐藏空间时保存的恢复码，并设置新的隐藏密码。原隐藏密码会被重置，恢复码保持不变。
-        </p>
         <div>
-          <label for="vv-hidden-recover-code" class="mb-1 block text-[12px] font-medium text-foreground">恢复码</label>
+          <label
+            for="vv-hidden-recover-code"
+            class="mb-1 block text-[12px] font-medium text-foreground"
+            title="输入首次设置隐藏密码时保存的恢复码；原隐藏密码会被重置，恢复码保持不变"
+          >恢复码</label>
           <UiInput
             id="vv-hidden-recover-code"
             v-model="recoveryCodeInput"
@@ -299,10 +305,15 @@ function cancel(): void {
             :invalid="Boolean(hidden.error)"
             :disabled="hidden.busy"
             data-vv-hidden-recovery-input
+            title="输入首次设置隐藏密码时保存的恢复码；原隐藏密码会被重置，恢复码保持不变"
           />
         </div>
         <div>
-          <label for="vv-hidden-recover-new" class="mb-1 block text-[12px] font-medium text-foreground">新隐藏密码</label>
+          <label
+            for="vv-hidden-recover-new"
+            class="mb-1 block text-[12px] font-medium text-foreground"
+            title="6–128 个字符，请使用与访问密码不同的密码"
+          >新隐藏密码</label>
           <UiInput
             id="vv-hidden-recover-new"
             v-model="newPassword"
@@ -312,8 +323,8 @@ function cancel(): void {
             :invalid="Boolean(hidden.error)"
             :disabled="hidden.busy"
             data-vv-hidden-password
+            title="6–128 个字符，请使用与访问密码不同的密码"
           />
-          <p class="mt-1 text-[11.5px] text-muted-foreground">6–128 个字符。</p>
         </div>
         <div>
           <label for="vv-hidden-recover-confirm" class="mb-1 block text-[12px] font-medium text-foreground">确认新隐藏密码</label>

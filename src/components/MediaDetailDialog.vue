@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Film,
   Folder,
+  Images,
   LoaderCircle,
   Maximize2,
   Pencil,
@@ -501,6 +502,15 @@ onBeforeUnmount(() => {
             <span v-else class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
               仅保存链接
             </span>
+            <span
+              v-if="imageOnly"
+              class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+              data-vv-image-only-note
+              title="图片帖：已保存封面与元数据，可在下方逐张下载原图"
+            >
+              <Images class="size-3" />
+              图片帖
+            </span>
             <span v-if="item.localPath" class="inline-flex items-center gap-1 rounded-[4px] bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-400">
               <CircleCheck class="size-3" />
               本地已缓存
@@ -512,7 +522,11 @@ onBeforeUnmount(() => {
           </div>
 
           <p v-if="item.description" class="text-[12.5px] leading-[20px] text-foreground/85">{{ item.description }}</p>
-          <p v-else class="text-[12.5px] leading-[20px] text-muted-foreground">暂无简介，可通过编辑补充。</p>
+          <p
+            v-else
+            class="text-[12.5px] leading-[20px] text-muted-foreground"
+            title="可通过编辑补充简介"
+          >—</p>
 
           <dl class="mt-3.5 grid grid-cols-[56px_minmax(0,1fr)] gap-x-2 gap-y-2 text-[12px]">
             <dt class="text-muted-foreground">作者</dt>
@@ -542,7 +556,12 @@ onBeforeUnmount(() => {
 
       <div>
         <div class="flex flex-wrap gap-2">
-          <UiButton class="min-w-[112px]" :disabled="!playable" :title="playable ? '打开内置播放器' : '尚未解析到播放地址'" @click="playFromDetail()">
+          <UiButton
+            class="min-w-[112px]"
+            :disabled="!playable"
+            :title="playable ? '打开内置播放器' : imageOnly ? '图片帖，可在下方逐张下载原图' : '尚未解析到播放地址'"
+            @click="playFromDetail()"
+          >
             <Play class="size-3.5 fill-current" />
             播放
           </UiButton>
@@ -584,12 +603,6 @@ onBeforeUnmount(() => {
             隐藏
           </UiButton>
         </div>
-        <p v-if="!playable && imageOnly" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground" data-vv-image-only-note>
-          这是图片帖：已保存封面与元数据，可在下方逐张下载原图。
-        </p>
-        <p v-else-if="!playable" class="mt-2 text-[11.5px] leading-[17px] text-muted-foreground">
-          该条目还没有可用的媒体地址。可尝试“刷新来源”，或先把文件下载到本地。
-        </p>
       </div>
 
       <div v-if="progressJob" class="rounded-[6px] border border-border bg-muted/30 p-3">
@@ -636,7 +649,10 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2.5">
           <div class="min-w-0">
             <h3 class="text-[12px] font-semibold text-foreground">作品图集</h3>
-            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ galleryImages.length }} 张 · 点击放大，左右滑动查看，可逐张下载原图</p>
+            <p
+              class="mt-0.5 text-[11px] text-muted-foreground"
+              title="点击放大，左右滑动查看，可逐张下载原图"
+            >共 {{ galleryImages.length }} 张</p>
           </div>
           <UiButton
             variant="outline"

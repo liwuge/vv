@@ -81,7 +81,12 @@ async function submit(): Promise<void> {
       </template>
 
       <template v-else>
-        <div class="flex size-11 items-center justify-center rounded-[8px] bg-primary/10 text-primary">
+        <div
+          class="flex size-11 items-center justify-center rounded-[8px] bg-primary/10 text-primary"
+          :title="isSetup
+            ? '创建访问密码后进入 VV。默认 30 分钟无操作自动锁定，可在“设置 → 访问与安全”调整。'
+            : '输入访问密码解锁资料库。离开片刻后会自动上锁，也可以随时手动锁定。'"
+        >
           <ShieldCheck v-if="isSetup" class="size-5" />
           <LockKeyhole v-else class="size-5" />
         </div>
@@ -91,14 +96,6 @@ async function submit(): Promise<void> {
         <h1 class="mt-1.5 text-[21px] font-semibold leading-7 tracking-[-0.02em]">
           {{ isSetup ? '设置访问密码' : '资料库已锁定' }}
         </h1>
-        <p class="mt-2 text-[13px] leading-6 text-muted-foreground">
-          {{
-            isSetup
-              ? '创建访问密码后进入 VV。默认 30 分钟无操作自动锁定，之后可在「设置 → 访问与安全」调整。'
-              : '输入访问密码解锁资料库。离开片刻后会自动上锁，也可以随时手动锁定。'
-          }}
-        </p>
-
         <form class="mt-6 space-y-4" novalidate @submit.prevent="submit">
           <div>
             <label for="vv-lock-password" class="mb-1.5 block text-[12px] font-medium text-foreground">
@@ -169,10 +166,16 @@ async function submit(): Promise<void> {
           </UiButton>
         </form>
 
-        <p class="mt-5 flex items-start gap-1.5 text-[11.5px] leading-5 text-muted-foreground">
-          <LockKeyhole class="mt-0.5 size-3.5 shrink-0" />
-          密码只在这台设备上用于验证，不会上传；请妥善保管且不要与其他账户共用。
-        </p>
+        <div class="mt-5 flex justify-center">
+          <span
+            class="inline-flex text-muted-foreground"
+            role="img"
+            aria-label="密码只在这台设备上用于验证，不会上传；请妥善保管且不要与其他账户共用"
+            title="密码只在这台设备上用于验证，不会上传；请妥善保管且不要与其他账户共用"
+          >
+            <LockKeyhole class="size-3.5" />
+          </span>
+        </div>
       </template>
     </section>
     </div>

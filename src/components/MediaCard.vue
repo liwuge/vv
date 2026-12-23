@@ -12,8 +12,6 @@ import {
   Pencil,
   Play,
   Trash2,
-  User,
-  Users,
 } from '@lucide/vue'
 import type { MediaItem } from '@/lib/types'
 import { SOURCE_META, isImageOnlyMedia, playableMediaUrl } from '@/lib/sources'
@@ -53,16 +51,21 @@ watch(
 const meta = computed(() => SOURCE_META[props.item.source])
 const showCover = computed(() => Boolean(props.item.coverUrl) && !coverFailed.value)
 const durationText = computed(() => formatDuration(props.item.durationSec))
-const visibleTags = computed(() => props.item.tags.slice(0, 3))
-const moreTagCount = computed(() => Math.max(0, props.item.tags.length - visibleTags.value.length))
 const performersText = computed(() => props.item.performers.join(' / '))
+const detailLine = computed(() => {
+  const pieces: string[] = []
+  if (props.item.author) pieces.push(props.item.author)
+  if (props.item.year) pieces.push(String(props.item.year))
+  if (performersText.value) pieces.push(`出演 ${performersText.value}`)
+  return pieces.join(' · ')
+})
 const canStream = computed(() => Boolean(playableMediaUrl(props.item)))
 const canDownload = computed(() => !isImageOnlyMedia(props.item))
 </script>
 
 <template>
   <article
-    class="group relative flex min-w-0 flex-col overflow-hidden rounded-[6px] border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-px hover:border-foreground/20 hover:shadow-[0_10px_30px_rgba(0,0,0,0.09)] dark:hover:shadow-[0_12px_32px_rgba(0,0,0,0.35)]"
+    class="group relative min-w-0 overflow-hidden rounded-[6px] border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-px hover:border-foreground/20 hover:shadow-[0_10px_30px_rgba(0,0,0,0.09)] dark:hover:shadow-[0_12px_32px_rgba(0,0,0,0.35)]"
   >
     <button
       type="button"
@@ -105,90 +108,59 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
 
       <span
         v-if="downloading"
-        class="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex h-5.5 items-center gap-1.5 rounded-[4px] bg-black/65 px-2 text-[10.5px] font-medium text-white backdrop-blur-[6px]"
+        class="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex h-5.5 items-center gap-1.5 rounded-[4px] bg-black/65 px-2 text-[10.5px] font-medium text-white backdrop-blur-[6px] transition-opacity group-hover:opacity-0"
       >
         <LoaderCircle class="size-3 animate-spin" />
         下载中{{ typeof progress === 'number' ? ` ${progress}%` : '' }}
       </span>
       <span
         v-else-if="item.localPath"
-        class="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex h-5.5 items-center gap-1 rounded-[4px] bg-emerald-950/70 px-1.5 text-[10px] font-medium text-emerald-100 backdrop-blur-[6px]"
+        class="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex h-5.5 items-center gap-1 rounded-[4px] bg-emerald-950/70 px-1.5 text-[10px] font-medium text-emerald-100 backdrop-blur-[6px] transition-opacity group-hover:opacity-0"
       >
         <HardDrive class="size-3" />
         本地
       </span>
 
       <span
-        v-if="canStream"
-        class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/10 opacity-0 transition-opacity duration-200 group-hover:opacity-100"
-      >
-        <span class="flex size-10 items-center justify-center rounded-full bg-white/92 text-zinc-900 shadow-[0_6px_20px_rgba(0,0,0,0.25)] backdrop-blur-sm">
-          <Play class="ml-0.5 size-4 fill-current stroke-[1.5]" />
-        </span>
-      </span>
-
-      <span
         v-if="downloading"
-        class="pointer-events-none absolute bottom-0 left-0 h-[3px] bg-primary transition-[width] duration-300"
+        class="pointer-events-none absolute bottom-0 left-0 h-[3px] bg-primary transition-[width] duration-300 group-hover:opacity-0"
         :style="{ width: `${progress ?? 30}%` }"
       />
     </button>
 
-    <div class="flex flex-1 flex-col px-3 pt-2.5 pb-2">
+    <div
+      class="pointer-events-none invisible absolute inset-0 flex flex-col justify-end bg-linear-to-t from-black/90 via-black/45 to-transparent p-2.5 opacity-0 transition-opacity duration-200 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+    >
       <button
         type="button"
-        class="block w-full text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        class="pointer-events-auto block w-full rounded-[2px] text-left outline-none focus-visible:ring-2 focus-visible:ring-white/70"
         @click="emit('detail')"
       >
-        <h3 class="line-clamp-2 min-h-[38px] text-[13.5px] font-semibold leading-[19px] tracking-[-0.006em] text-card-foreground transition-colors group-hover:text-primary">
+        <h3 class="line-clamp-2 text-[13.5px] font-semibold leading-[19px] tracking-[-0.006em] text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]">
           {{ item.title }}
         </h3>
       </button>
 
-      <div class="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-4 text-muted-foreground">
-        <User class="size-3.5 shrink-0 stroke-[1.6] text-muted-foreground/70" />
-        <span class="min-w-0 flex-1 truncate">{{ item.author || '未知作者' }}</span>
-        <span v-if="item.year" class="shrink-0 tabular-nums">{{ item.year }}</span>
-      </div>
+      <p v-if="detailLine" class="mt-0.5 truncate px-0.5 text-[11px] leading-4 text-white/75">{{ detailLine }}</p>
 
-      <div class="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-4 text-muted-foreground">
-        <Users class="size-3.5 shrink-0 stroke-[1.6] text-muted-foreground/70" />
-        <span v-if="performersText" class="min-w-0 truncate">{{ performersText }}</span>
-        <span v-else class="min-w-0 truncate text-muted-foreground/55">未标注出演</span>
-      </div>
-
-      <div class="mt-2.5 flex min-h-[22px] flex-wrap items-center gap-1">
-        <span
-          v-for="tag in visibleTags"
-          :key="tag"
-          class="inline-flex h-5 items-center rounded-[4px] bg-secondary px-1.5 text-[10.5px] font-medium leading-none text-secondary-foreground"
-        >
-          #{{ tag }}
-        </span>
-        <span v-if="moreTagCount" class="inline-flex h-5 items-center rounded-[4px] px-1 text-[10.5px] font-medium text-muted-foreground">
-          +{{ moreTagCount }}
-        </span>
-        <span v-if="!item.tags.length" class="inline-flex h-5 items-center text-[10.5px] text-muted-foreground/55">未加标签</span>
-      </div>
-
-      <div class="mt-auto flex items-center gap-1 border-t border-border/65 pt-2">
+      <div class="pointer-events-auto mt-2 flex w-fit max-w-full items-center gap-0.5 rounded-[7px] border border-white/10 bg-black/45 p-1 backdrop-blur-md">
         <UiButton
-          variant="secondary"
-          size="sm"
-          class="h-7 flex-1 justify-start bg-primary/10 px-2 text-[12px] text-primary hover:bg-primary/15"
+          variant="ghost"
+          size="icon-sm"
+          class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :disabled="!canStream"
           :title="canStream ? '在线播放' : '该条目尚未解析出可播放地址'"
+          :aria-label="`播放 ${item.title}`"
           @click="emit('play')"
         >
           <Play class="size-3.5 fill-current stroke-[1.5]" />
-          {{ item.localPath ? '播放本地' : '播放' }}
         </UiButton>
 
         <UiButton
           v-if="!item.localPath && canDownload"
           variant="ghost"
           size="icon-sm"
-          class="size-7 text-muted-foreground"
+          class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :aria-label="downloading ? '正在下载，查看队列' : `下载 ${item.title}`"
           :title="downloading ? '下载中 · 查看队列' : '下载'"
           @click="emit('download')"
@@ -200,7 +172,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           v-else-if="item.localPath"
           variant="ghost"
           size="icon-sm"
-          class="size-7 text-muted-foreground"
+          class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :aria-label="`显示「${item.title}」的文件位置`"
           title="显示文件位置"
           @click="emit('reveal')"
@@ -211,8 +183,8 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         <UiButton
           variant="ghost"
           size="icon-sm"
-          class="size-7"
-          :class="item.favorite ? 'text-rose-500 hover:text-rose-600' : 'text-muted-foreground'"
+          class="size-7 focus-visible:ring-white/70"
+          :class="item.favorite ? 'text-rose-300 hover:bg-rose-400/20 hover:text-rose-100' : 'text-white/85 hover:bg-white/15 hover:text-white'"
           :aria-label="item.favorite ? `取消收藏 ${item.title}` : `收藏 ${item.title}`"
           :title="item.favorite ? '取消收藏' : '加入收藏'"
           :aria-pressed="Boolean(item.favorite)"
@@ -226,7 +198,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           v-if="!DEMO_MODE"
           variant="ghost"
           size="icon-sm"
-          class="size-7 text-muted-foreground"
+          class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :aria-label="`隐藏 ${item.title}`"
           title="隐藏（移入隐藏空间）"
           data-vv-hide-card
@@ -238,7 +210,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         <UiButton
           variant="ghost"
           size="icon-sm"
-          class="size-7 text-muted-foreground"
+          class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :aria-label="`编辑 ${item.title}`"
           title="编辑项目"
           @click="emit('edit')"
@@ -248,7 +220,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         <UiButton
           variant="ghost"
           size="icon-sm"
-          class="size-7 text-muted-foreground hover:text-destructive"
+          class="size-7 text-white/85 hover:bg-destructive/25 hover:text-red-200 focus-visible:ring-white/70"
           :aria-label="`删除 ${item.title}`"
           title="从资料库移除"
           data-vv-delete-item

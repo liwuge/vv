@@ -331,22 +331,33 @@ onBeforeUnmount(() => {
           @error="onVideoError"
         ></video>
 
-        <div v-if="emptyReason" class="flex max-w-[420px] flex-col items-center px-6 py-10 text-center">
-          <div class="mb-3 flex size-12 items-center justify-center rounded-full bg-white/8 text-zinc-300">
+        <div
+          v-if="emptyReason"
+          class="flex max-w-[420px] flex-col items-center px-6 py-10 text-center"
+          :title="emptyReason"
+        >
+          <div
+            class="mb-3 flex size-12 items-center justify-center rounded-full bg-white/8 text-zinc-300"
+            role="img"
+            :aria-label="emptyReason"
+          >
             <Film class="size-5" />
           </div>
-          <p class="text-[13px] font-medium text-zinc-100">暂无可播放的视频</p>
-          <p class="mt-1.5 text-[12px] leading-[19px] text-zinc-400">{{ emptyReason }}</p>
+          <p class="text-[13px] font-medium text-zinc-100" :title="emptyReason">暂无可播放的视频</p>
         </div>
 
         <div v-if="error" class="absolute inset-0 flex max-w-none items-center justify-center bg-black/80 px-6 py-8">
           <div class="flex max-w-[460px] flex-col items-center text-center">
-            <div class="mb-3 flex size-12 items-center justify-center rounded-full bg-red-500/15 text-red-300">
+            <div
+              class="mb-3 flex size-12 items-center justify-center rounded-full bg-red-500/15 text-red-300"
+              :title="errorSuggestion"
+              role="img"
+              :aria-label="errorSuggestion"
+            >
               <CircleAlert class="size-5" />
             </div>
             <p class="text-[13px] font-medium text-zinc-100">无法播放这个视频</p>
             <p class="mt-1.5 text-[12px] leading-[19px] text-zinc-300">{{ error }}</p>
-            <p class="mt-1 text-[11.5px] leading-[18px] text-zinc-500">{{ errorSuggestion }}</p>
             <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
               <button
                 v-if="!localUnsupported"

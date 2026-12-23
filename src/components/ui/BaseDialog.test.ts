@@ -66,6 +66,17 @@ describe('BaseDialog', () => {
     expect(document.querySelector('.vv-dialog-overlay')).not.toBeNull()
   })
 
+  it('keeps the description accessible without rendering helper copy in the header', async () => {
+    const content = await mountDialog({ description: '这是一段仅供读屏器读取的描述。' })
+
+    const description = content.querySelector('[data-slot="dialog-description"]')
+    expect(description).not.toBeNull()
+    expect(description!.classList.contains('sr-only')).toBe(true)
+    expect(description!.textContent).toContain('这是一段仅供读屏器读取的描述。')
+    expect(content.querySelector('header')!.textContent).not.toContain('这是一段仅供读屏器读取的描述。')
+    expect(content.querySelector('header')!.textContent).toContain('测试对话框')
+  })
+
   it('keeps the video size mapping for existing video dialogs', async () => {
     const content = await mountDialog({ size: 'video', hideHeader: true })
 

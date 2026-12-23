@@ -15,11 +15,13 @@ function resetDemo(): void {
     aria-label="在线示例说明"
     data-vv-demo-banner
   >
-    <span class="inline-flex items-center gap-1.5 font-semibold tracking-wide text-amber-800 dark:text-amber-200">
+    <span
+      class="inline-flex items-center gap-1.5 font-semibold tracking-wide text-amber-800 dark:text-amber-200"
+      title="浏览器内运行 · 预置 8 条示例数据 · 下载为模拟过程，改动只保存在当前浏览器"
+    >
       <FlaskConical class="size-3.5" />
       在线示例
     </span>
-    <span class="min-w-0">浏览器内运行 · 预置 8 条示例数据 · 下载为模拟过程，改动只保存在当前浏览器</span>
     <span class="ml-auto flex shrink-0 items-center gap-1">
       <a
         href="../"

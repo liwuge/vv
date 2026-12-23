@@ -686,7 +686,7 @@ fn instagram_api_error(value: &serde_json::Value, status: Option<u16>) -> String
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if require_login {
-        return "需要登录 Instagram（请到 设置 → X / Instagram 打开 Instagram 登录窗口）"
+        return "需要登录 Instagram（请到 设置 → X / Instagram 粘贴 Cookie 或从 Chrome / Edge 读取）"
             .to_string();
     }
     match status {

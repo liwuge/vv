@@ -390,11 +390,11 @@ function close(): void {
         <div class="mb-3 flex size-11 items-center justify-center rounded-[7px] border border-border bg-card text-muted-foreground shadow-sm">
           <ArrowDownToLine class="size-5 stroke-[1.5]" />
         </div>
-        <p class="text-[13px] font-medium text-foreground">
+        <p
+          class="text-[13px] font-medium text-foreground"
+          :title="downloads.jobs.length ? '切换上方筛选可以查看其他任务' : '在媒体卡片或详情页点击下载，任务和实时进度会出现在这里'"
+        >
           {{ downloads.jobs.length ? (tab === 'active' ? '当前没有进行中的下载' : '还没有已结束的任务') : '下载队列为空' }}
-        </p>
-        <p class="mt-1 max-w-[330px] text-[12px] leading-[19px] text-muted-foreground">
-          {{ downloads.jobs.length ? '切换上方筛选可以查看其他任务。' : '在媒体卡片或详情页点击下载，任务和实时进度会出现在这里。' }}
         </p>
       </div>
 

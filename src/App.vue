@@ -3,8 +3,6 @@ import { onBeforeUnmount, onMounted, watch } from 'vue'
 import {
   CircleAlert,
   Clapperboard,
-  FolderOpen,
-  Plus,
   SearchX,
 } from '@lucide/vue'
 import type { MediaItem } from '@/lib/types'
@@ -34,7 +32,6 @@ import HiddenVaultPanel from '@/components/HiddenVaultPanel.vue'
 import MediaViewer from '@/components/MediaViewer.vue'
 import DeleteConfirmDialog from '@/components/DeleteConfirmDialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import DemoBanner from '@/components/DemoBanner.vue'
 import { DEMO_MODE } from '@/lib/demo'
@@ -199,26 +196,15 @@ onBeforeUnmount(() => {
             <!-- First-loading skeleton; the shell itself never blocks. -->
             <div
               v-if="!library.loaded"
-              class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,228px),1fr))] gap-3.5"
+              class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3.5"
               aria-label="正在加载资料库"
               aria-busy="true"
             >
               <div
                 v-for="index in skeletonCards"
                 :key="index"
-                class="overflow-hidden rounded-[6px] border border-border bg-card"
+                class="aspect-video animate-pulse overflow-hidden rounded-[6px] border border-border bg-muted"
               >
-                <div class="aspect-video w-full animate-pulse bg-muted" />
-                <div class="space-y-2.5 px-3 pt-3 pb-3">
-                  <div class="h-3 w-[88%] animate-pulse rounded-[3px] bg-muted" />
-                  <div class="h-3 w-[58%] animate-pulse rounded-[3px] bg-muted" />
-                  <div class="flex gap-1.5 pt-1.5">
-                    <div class="h-5 w-12 animate-pulse rounded-[4px] bg-muted" />
-                    <div class="h-5 w-10 animate-pulse rounded-[4px] bg-muted" />
-                    <div class="h-5 w-14 animate-pulse rounded-[4px] bg-muted" />
-                  </div>
-                  <div class="mt-2 h-7 w-full animate-pulse rounded-[4px] bg-muted/80" />
-                </div>
               </div>
             </div>
 
@@ -227,9 +213,7 @@ onBeforeUnmount(() => {
               v-else-if="library.items.length === 0"
               :icon="Clapperboard"
               title="资料库还是空的"
-              description="从 X、Telegram、MissAV 或磁力链接导入第一个项目，也可以手动新建一条媒体记录。"
               action-label="导入第一个链接"
-              hint="也可以点击工具栏的“新建条目”手动录入；所有改动保存在本地。"
               @action="openImportFromEmpty"
             >
             </EmptyState>
@@ -239,40 +223,14 @@ onBeforeUnmount(() => {
               v-else-if="ui.filteredItems.length === 0"
               :icon="SearchX"
               title="没有符合条件的项目"
-              :description="
-                ui.anyFilter
-                  ? '当前筛选或搜索条件下没有匹配的条目。可以移除部分条件，或换一个关键词。'
-                  : '当前视图下暂时没有可显示的内容，导入新链接或切换其他浏览视图。'
-              "
               :action-label="ui.anyFilter ? '清除全部筛选' : '导入链接'"
-              hint="提示：在搜索框中按 / 可以快速聚焦；导入后可在详情页补充作者、出演与标签。"
               @action="ui.anyFilter ? ui.clearAllFilters() : openImportFromEmpty()"
             >
             </EmptyState>
 
             <template v-else>
-              <div class="mb-2.5 flex min-h-6 items-center justify-between gap-3">
-                <div class="flex min-w-0 items-center gap-2 text-[11.5px] text-muted-foreground">
-                  <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-foreground">
-                    <span class="size-1.5 rounded-full bg-primary" />
-                    海报卡片
-                  </span>
-                  <span class="hidden text-muted-foreground/45 sm:inline">/</span>
-                  <span class="hidden truncate sm:inline">点击封面查看详情，卡片底部可播放、下载或编辑</span>
-                </div>
-                <UiButton
-                  variant="ghost"
-                  size="sm"
-                  class="hidden h-7 shrink-0 px-2 text-[11.5px] text-muted-foreground sm:inline-flex"
-                  @click="ui.openImport('')"
-                >
-                  <Plus class="size-3.5" />
-                  导入链接
-                </UiButton>
-              </div>
-
               <div
-                class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,228px),1fr))] gap-3.5"
+                class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3.5"
                 data-vv-library-grid
               >
                 <MediaCard
@@ -294,10 +252,6 @@ onBeforeUnmount(() => {
 
               <div class="mt-7 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground/75">
                 <span>已显示 {{ ui.filteredItems.length }} / {{ library.items.length }} 个项目</span>
-                <span class="hidden items-center gap-1.5 sm:inline-flex">
-                  <FolderOpen class="size-3.5 stroke-[1.7]" />
-                  本地优先 · 改动即时保存
-                </span>
               </div>
             </template>
           </div>

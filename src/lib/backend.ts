@@ -5,9 +5,8 @@ import type {
   HiddenVaultSetupResult,
   HiddenVaultStatus,
   HiddenVaultView,
+  BrowserCookieSource,
   InstagramCookieStatus,
-  LoginSite,
-  LoginStateEvent,
   MediaItem,
   NetworkInfo,
   ResolveResult,
@@ -41,11 +40,11 @@ export interface VvBackend {
   getXStatus(): Promise<XStatus>
   saveXCookies(input: string): Promise<XStatus>
   clearXCookies(): Promise<XStatus>
-  openLoginWindow(site: LoginSite): Promise<void>
-  subscribeLoginState(listener: (event: LoginStateEvent) => void): Promise<() => void>
+  importXCookiesFromBrowser(browser: BrowserCookieSource): Promise<XStatus>
   getInstagramCookieStatus(): Promise<InstagramCookieStatus>
   saveInstagramCookies(input: string): Promise<InstagramCookieStatus>
   clearInstagramCookies(): Promise<InstagramCookieStatus>
+  importInstagramCookiesFromBrowser(browser: BrowserCookieSource): Promise<InstagramCookieStatus>
   downloadXTool(tool: XToolId): Promise<XStatus>
   subscribeXToolProgress(listener: (event: XToolProgressEvent) => void): Promise<() => void>
   accessConfigured(): Promise<boolean>
@@ -292,12 +291,8 @@ function createWebBackend(): VvBackend {
       throw new Error('浏览器预览不支持清除 X Cookie，请使用桌面端')
     },
 
-    async openLoginWindow(_site) {
-      throw new Error('浏览器预览不支持打开登录窗口，请使用桌面端')
-    },
-
-    async subscribeLoginState() {
-      return () => {}
+    async importXCookiesFromBrowser(_browser) {
+      throw new Error('浏览器预览不支持从浏览器读取 X Cookie，请使用桌面端')
     },
 
     async getInstagramCookieStatus() {
@@ -315,6 +310,10 @@ function createWebBackend(): VvBackend {
 
     async clearInstagramCookies() {
       throw new Error('浏览器预览不支持清除 Instagram Cookie，请使用桌面端')
+    },
+
+    async importInstagramCookiesFromBrowser(_browser) {
+      throw new Error('浏览器预览不支持从浏览器读取 Instagram Cookie，请使用桌面端')
     },
 
     async downloadXTool(_tool) {
@@ -558,13 +557,8 @@ function createTauriBackend(): VvBackend {
       return invoke<XStatus>('x_clear_cookies')
     },
 
-    async openLoginWindow(site) {
-      await invoke('x_open_login_window', { site })
-    },
-
-    async subscribeLoginState(listener) {
-      const { listen } = await import('@tauri-apps/api/event')
-      return listen<LoginStateEvent>('x://login-state', (event) => listener(event.payload))
+    async importXCookiesFromBrowser(browser) {
+      return invoke<XStatus>('x_import_browser_cookies', { browser })
     },
 
     async getInstagramCookieStatus() {
@@ -577,6 +571,10 @@ function createTauriBackend(): VvBackend {
 
     async clearInstagramCookies() {
       return invoke<InstagramCookieStatus>('instagram_clear_cookies')
+    },
+
+    async importInstagramCookiesFromBrowser(browser) {
+      return invoke<InstagramCookieStatus>('instagram_import_browser_cookies', { browser })
     },
 
     async downloadXTool(tool) {

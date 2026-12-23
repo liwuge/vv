@@ -113,10 +113,6 @@ impl CookieSite {
     fn domain_list(&self) -> String {
         self.domains.join(" / ")
     }
-
-    pub(crate) fn display_name(&self) -> &'static str {
-        self.display_name
-    }
 }
 
 fn cookie_from_json(item: &Value, site: &CookieSite) -> Option<Cookie> {

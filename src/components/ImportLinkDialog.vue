@@ -105,11 +105,11 @@ async function submit() {
           placeholder="https://x.com/…   https://www.instagram.com/reel/…   https://www.youtube.com/watch?v=…   https://t.me/…"
           spellcheck="false"
           autocomplete="off"
+          :title="settings.settings.autoResolveOnImport
+            ? '导入时自动解析标题、封面与媒体地址，也可先解析预览。支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接；一次导入一个链接。'
+            : '导入时自动解析已关闭：将先保存链接与占位信息，之后可在详情页手动解析。支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接；一次导入一个链接。'"
           @keydown.enter.exact.prevent="submit"
         />
-        <p class="mt-1.5 text-[11.5px] leading-[17px] text-muted-foreground">
-          支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接。一次导入一个链接。
-        </p>
       </div>
 
       <div
@@ -159,12 +159,6 @@ async function submit() {
         </div>
       </div>
 
-      <p v-else class="flex items-start gap-2 rounded-[5px] border border-dashed border-border px-3 py-2.5 text-[11.5px] leading-[18px] text-muted-foreground">
-        <Sparkles class="mt-0.5 size-3.5 shrink-0 text-muted-foreground/70" />
-        <span>
-          {{ settings.settings.autoResolveOnImport ? '导入时会尝试解析真实标题、封面与媒体地址；也可以先点“解析预览”。' : '已关闭导入时自动解析：将先保存链接与占位信息，之后可在详情页手动解析。' }}
-        </span>
-      </p>
     </div>
 
     <template #footer>

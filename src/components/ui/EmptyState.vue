@@ -6,11 +6,9 @@ withDefaults(
   defineProps<{
     icon?: Component
     title: string
-    description?: string
     actionLabel?: string
-    hint?: string
   }>(),
-  { description: '', actionLabel: '', hint: '' },
+  { actionLabel: '' },
 )
 
 const emit = defineEmits<{ action: [] }>()
@@ -24,12 +22,8 @@ const emit = defineEmits<{ action: [] }>()
       <component :is="icon" v-if="icon" />
     </div>
     <h3 class="text-[15px] font-semibold tracking-[-0.01em] text-foreground">{{ title }}</h3>
-    <p v-if="description" class="mt-1.5 max-w-[360px] text-[13px] leading-5 text-muted-foreground">
-      {{ description }}
-    </p>
     <UiButton v-if="actionLabel" class="mt-5" @click="emit('action')">
       {{ actionLabel }}
     </UiButton>
-    <p v-if="hint" class="mt-4 text-[11px] text-muted-foreground/70">{{ hint }}</p>
   </div>
 </template>

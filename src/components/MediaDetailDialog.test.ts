@@ -131,7 +131,9 @@ describe('MediaDetailDialog gallery', () => {
     const section = document.querySelector('[data-vv-gallery]')
     expect(section).not.toBeNull()
     expect(section?.querySelector('h3')?.textContent).toBe('作品图集')
-    expect(section?.textContent).toContain('共 3 张 · 点击放大，左右滑动查看，可逐张下载原图')
+    expect(section?.textContent).toContain('共 3 张')
+    expect(section?.textContent).not.toContain('左右滑动查看')
+    expect(section?.querySelector('p[title="点击放大，左右滑动查看，可逐张下载原图"]')).not.toBeNull()
     expect(section?.querySelector('.grid')?.className).toContain('grid-cols-2')
     expect(section?.querySelector('.grid')?.className).toContain('sm:grid-cols-3')
     const images = section!.querySelectorAll('img')
@@ -143,7 +145,9 @@ describe('MediaDetailDialog gallery', () => {
     const buttons = section!.querySelectorAll<HTMLButtonElement>('[data-vv-gallery-download]')
     expect(buttons).toHaveLength(3)
     expect(buttons[0]?.textContent).toContain('下载第 1 张原图')
-    expect(document.querySelector('[data-vv-image-only-note]')?.textContent).toContain(
+    const imageOnlyNote = document.querySelector('[data-vv-image-only-note]')
+    expect(imageOnlyNote?.textContent).toContain('图片帖')
+    expect(imageOnlyNote?.getAttribute('title')).toContain(
       '可在下方逐张下载原图',
     )
 
@@ -308,4 +312,3 @@ describe('MediaDetailDialog inline video', () => {
     )
   })
 })
-

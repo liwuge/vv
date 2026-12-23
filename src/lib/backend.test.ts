@@ -181,18 +181,15 @@ describe('browser preview Instagram cookies', () => {
   })
 })
 
-describe('browser preview login window', () => {
-  it('rejects opening a login window in the browser preview and returns a no-op subscription', async () => {
+describe('browser preview browser cookie import', () => {
+  it('rejects Chrome / Edge cookie import in the browser preview', async () => {
     const backend = getBackend()
-    await expect(backend.openLoginWindow('x')).rejects.toThrow(
-      '浏览器预览不支持打开登录窗口，请使用桌面端',
+    await expect(backend.importXCookiesFromBrowser('chrome')).rejects.toThrow(
+      '浏览器预览不支持从浏览器读取 X Cookie，请使用桌面端',
     )
-    await expect(backend.openLoginWindow('instagram')).rejects.toThrow(
-      '浏览器预览不支持打开登录窗口，请使用桌面端',
+    await expect(backend.importInstagramCookiesFromBrowser('edge')).rejects.toThrow(
+      '浏览器预览不支持从浏览器读取 Instagram Cookie，请使用桌面端',
     )
-    const unsubscribe = await backend.subscribeLoginState(() => {})
-    expect(typeof unsubscribe).toBe('function')
-    expect(() => unsubscribe()).not.toThrow()
   })
 })
 

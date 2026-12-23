@@ -86,17 +86,8 @@ export interface XStatus {
 
 export type XToolId = 'yt-dlp' | 'ffmpeg'
 
-/** 应用内登录窗口支持的站点。 */
-export type LoginSite = 'x' | 'instagram'
-
-/** 应用内登录窗口的生命周期事件（事件 x://login-state）。 */
-export type LoginState = 'opened' | 'done' | 'cancelled' | 'error'
-
-export interface LoginStateEvent {
-  site: LoginSite
-  state: LoginState
-  message: string | null
-}
+/** 设置页支持一键读取本机 Cookie 的浏览器。 */
+export type BrowserCookieSource = 'chrome' | 'edge'
 
 /** 桌面端 Instagram Cookie 状态（Cookie jar 摘要，不回传 Cookie 原文）。 */
 export interface InstagramCookieStatus {

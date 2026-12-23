@@ -89,7 +89,7 @@ function onFocusOutside(event: Event): void {
           )
         "
       >
-        <DialogDescription :class="props.description ? 'sr-only' : 'sr-only'">
+        <DialogDescription class="sr-only" data-slot="dialog-description">
           {{ props.description || props.title }}
         </DialogDescription>
 
@@ -109,16 +109,6 @@ function onFocusOutside(event: Event): void {
               <DialogTitle class="text-[15px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
                 {{ props.title }}
               </DialogTitle>
-              <DialogDescription
-                :class="
-                  cn(
-                    'mt-0.5 text-[12px] leading-[1.55]',
-                    props.description ? 'text-muted-foreground' : 'sr-only',
-                  )
-                "
-              >
-                {{ props.description || props.title }}
-              </DialogDescription>
             </div>
             <DialogClose
               class="flex size-7 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"

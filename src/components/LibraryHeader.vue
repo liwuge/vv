@@ -3,27 +3,15 @@ import { computed } from 'vue'
 import { ArrowDown, ArrowUp, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import type { SourceId } from '@/lib/types'
-import { QUICK_META, SORT_OPTIONS, isFacetFilterActive } from '@/lib/library'
+import { QUICK_META, SORT_OPTIONS } from '@/lib/library'
 import { SOURCE_META } from '@/lib/sources'
 import { truncate } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
-import { useLibraryStore } from '@/stores/library'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const ui = useUiStore()
-const library = useLibraryStore()
 
 const heading = computed(() => QUICK_META[ui.filters.quick].label)
-
-const subtitle = computed(() => {
-  const filters = ui.filters
-  const query = filters.search.trim()
-  if (query) return `搜索“${truncate(query, 24)}” · 匹配 ${ui.filteredItems.length} / ${library.items.length} 个项目`
-  if (isFacetFilterActive(filters)) {
-    return `已应用筛选 · 显示 ${ui.filteredItems.length} / ${library.items.length} 个项目`
-  }
-  return `资料库共 ${library.items.length} 个项目，按来源、作者、出演与标签整理`
-})
 
 const activeChips = computed(() => {
   const chips: { key: string; label: string; source?: SourceId; remove: () => void }[] = []
@@ -69,7 +57,6 @@ const activeChips = computed(() => {
             {{ ui.filteredItems.length }}
           </span>
         </div>
-        <p class="mt-0.5 truncate text-[12px] leading-[18px] text-muted-foreground">{{ subtitle }}</p>
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-2" data-vv-sort-controls>

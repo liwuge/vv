@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
-  AtSign,
   CircleAlert,
   CircleCheck,
   Cookie,
@@ -12,10 +11,10 @@ import {
   Globe,
   KeyRound,
   LoaderCircle,
-  LogIn,
   Monitor,
   Moon,
   Palette,
+  Package,
   RefreshCw,
   RotateCw,
   Settings,
@@ -23,7 +22,7 @@ import {
   Sparkles,
   Sun,
 } from '@lucide/vue'
-import type { InstagramCookieStatus, LoginStateEvent, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
+import type { BrowserCookieSource, InstagramCookieStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -61,7 +60,7 @@ const tab = ref<SettingsTab>('appearance')
 const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'downloads', label: '下载与解析', icon: Download },
-  { id: 'x', label: 'X / Instagram', icon: AtSign },
+  { id: 'x', label: '依赖和 Cookie', icon: Package },
   { id: 'network', label: '网络与代理', icon: Globe },
   { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
@@ -75,10 +74,10 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun; swatch:
   { value: 'system', label: '跟随系统', icon: Monitor, swatch: 'linear-gradient(135deg, #faf9f7 50%, #141413 50%)' },
 ]
 
-const proxyModes: { value: ProxyMode; label: string; hint: string }[] = [
-  { value: 'system', label: '跟随系统', hint: '使用操作系统当前的网络代理设置，不额外覆盖。' },
-  { value: 'custom', label: '自定义代理', hint: '全局代理用于下载与外部解析请求；可同时设置分来源规则。' },
-  { value: 'off', label: '不使用代理', hint: '全局直连；分来源规则仍可单独为某个来源指定代理。' },
+const proxyModes: { value: ProxyMode; label: string; title: string }[] = [
+  { value: 'system', label: '跟随系统', title: '使用操作系统当前的网络代理设置' },
+  { value: 'custom', label: '自定义代理', title: '为下载与外部解析请求设置全局代理' },
+  { value: 'off', label: '不使用代理', title: '全局直连，分来源规则仍可单独指定代理' },
 ]
 
 interface SettingsDraft {
@@ -110,7 +109,6 @@ const draft = reactive<SettingsDraft>({
 const formError = ref('')
 const saving = ref(false)
 const pickingDirectory = ref(false)
-const currentModeHint = computed(() => proxyModes.find((mode) => mode.value === draft.proxyMode)?.hint || '')
 const updateStatusTitle = computed(() => {
   const version = updates.info ? ` v${updates.info.version}` : ''
   switch (updates.phase) {
@@ -146,8 +144,7 @@ const xCookieNotice = ref('')
 const cookieDraft = ref('')
 const savingXCookies = ref(false)
 const clearingXCookies = ref(false)
-const xLoginOpening = ref(false)
-const xLoginPending = ref(false)
+const importingXCookieBrowser = ref<BrowserCookieSource | null>(null)
 const installingXTool = ref<XToolId | null>(null)
 const xToolProgress = ref<XToolProgressEvent | null>(null)
 const instagramStatus = ref<InstagramCookieStatus | null>(null)
@@ -156,19 +153,18 @@ const instagramStatusError = ref('')
 const instagramCookieDraft = ref('')
 const savingInstagramCookies = ref(false)
 const clearingInstagramCookies = ref(false)
-const instagramLoginOpening = ref(false)
-const instagramLoginPending = ref(false)
+const importingInstagramCookieBrowser = ref<BrowserCookieSource | null>(null)
 const instagramCookieNotice = ref('')
 let unsubscribeXToolProgress: (() => void) | null = null
-let unsubscribeLoginState: (() => void) | null = null
 let xToolListenerDisposed = false
 // 浏览器预览 / 在线示例没有 Tauri 后端，X Cookie 与 yt-dlp 状态不可用。
 const xSupported = computed(() => ui.backendKind === 'tauri' && !DEMO_MODE)
 // 本机已检测到的工具路径由应用自动写入设置；锁定输入框，避免误改成一个无效路径。
 const xYtdlpPathLocked = computed(() => xStatus.value?.ytdlpAvailable === true)
 const xFfmpegPathLocked = computed(() => xStatus.value?.ffmpegAvailable === true)
-const xLoginBusy = computed(() => xLoginOpening.value || xLoginPending.value)
-const instagramLoginBusy = computed(() => instagramLoginOpening.value || instagramLoginPending.value)
+const browserCookieImportBusy = computed(
+  () => importingXCookieBrowser.value !== null || importingInstagramCookieBrowser.value !== null,
+)
 
 const xToolStageLabel = computed(() => {
   const tool = installingXTool.value
@@ -383,6 +379,10 @@ function xFailureMessage(cause: unknown, fallback: string): string {
   return detail && detail !== '发生未知错误' ? detail : fallback
 }
 
+function browserCookieSourceLabel(source: BrowserCookieSource): string {
+  return source === 'chrome' ? 'Chrome' : 'Edge'
+}
+
 async function refreshXStatus(): Promise<void> {
   if (!xSupported.value || xStatusLoading.value) return
   xStatusLoading.value = true
@@ -409,7 +409,7 @@ async function refreshXStatus(): Promise<void> {
 }
 
 async function saveXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value || xLoginBusy.value) return
+  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
   const input = cookieDraft.value.trim()
   if (!input) {
     xStatusError.value = '请先粘贴 X 的 Cookie（Cookie 请求头或 Cookie-Editor 导出的 JSON）'
@@ -435,7 +435,7 @@ async function saveXCookies(): Promise<void> {
 }
 
 async function clearXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value || xLoginBusy.value) return
+  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
   clearingXCookies.value = true
   xStatusError.value = ''
   xCookieNotice.value = ''
@@ -464,7 +464,7 @@ async function refreshInstagramStatus(): Promise<void> {
 }
 
 async function saveInstagramCookies(): Promise<void> {
-  if (savingInstagramCookies.value || clearingInstagramCookies.value || instagramLoginBusy.value) return
+  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
   const input = instagramCookieDraft.value.trim()
   if (!input) {
     instagramStatusError.value = '请先粘贴 Instagram 的 Cookie（Cookie-Editor JSON、Cookie 请求头或 Netscape 格式）'
@@ -492,7 +492,7 @@ async function saveInstagramCookies(): Promise<void> {
 }
 
 async function clearInstagramCookies(): Promise<void> {
-  if (savingInstagramCookies.value || clearingInstagramCookies.value || instagramLoginBusy.value) return
+  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
   clearingInstagramCookies.value = true
   instagramStatusError.value = ''
   instagramCookieNotice.value = ''
@@ -507,82 +507,49 @@ async function clearInstagramCookies(): Promise<void> {
   }
 }
 
-async function openXLoginWindow(): Promise<void> {
-  if (xLoginOpening.value || savingXCookies.value || clearingXCookies.value) return
-  xLoginOpening.value = true
+async function importXCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
+  if (browserCookieImportBusy.value || savingXCookies.value || clearingXCookies.value) return
+  const browserName = browserCookieSourceLabel(source)
+  importingXCookieBrowser.value = source
   xStatusError.value = ''
   xCookieNotice.value = ''
   try {
-    await backend.openLoginWindow('x')
-    xLoginPending.value = true
+    const next = await backend.importXCookiesFromBrowser(source)
+    xStatus.value = next
+    cookieDraft.value = ''
+    const keyHint = next.hasAuthToken && next.hasCt0
+      ? '，含 auth_token 与 ct0'
+      : '，但缺少 auth_token 或 ct0，可能无法访问受限内容'
+    xCookieNotice.value = `已从 ${browserName} 读取并保存 X Cookie（${next.cookieCount} 条${keyHint}）。`
+    toast.success(`已从 ${browserName} 读取 X Cookie`)
   } catch (cause) {
-    xStatusError.value = xFailureMessage(cause, '打开 X 登录窗口失败')
+    xStatusError.value = xFailureMessage(cause, `从 ${browserName} 读取 X Cookie 失败`)
   } finally {
-    xLoginOpening.value = false
+    importingXCookieBrowser.value = null
   }
 }
 
-async function openInstagramLoginWindow(): Promise<void> {
-  if (instagramLoginOpening.value || savingInstagramCookies.value || clearingInstagramCookies.value) return
-  instagramLoginOpening.value = true
+async function importInstagramCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
+  if (browserCookieImportBusy.value || savingInstagramCookies.value || clearingInstagramCookies.value) return
+  const browserName = browserCookieSourceLabel(source)
+  importingInstagramCookieBrowser.value = source
   instagramStatusError.value = ''
   instagramCookieNotice.value = ''
   try {
-    await backend.openLoginWindow('instagram')
-    instagramLoginPending.value = true
+    const next = await backend.importInstagramCookiesFromBrowser(source)
+    instagramStatus.value = next
+    instagramCookieDraft.value = ''
+    const keyHint = next.hasSessionId
+      ? next.hasCsrftoken
+        ? '，含 sessionid 与 csrftoken'
+        : '，含 sessionid，建议同时添加 csrftoken'
+      : '，但缺少 sessionid，可能无法访问受限内容'
+    instagramCookieNotice.value = `已从 ${browserName} 读取并保存 Instagram Cookie（${next.cookieCount} 条${keyHint}）。`
+    toast.success(`已从 ${browserName} 读取 Instagram Cookie`)
   } catch (cause) {
-    instagramStatusError.value = xFailureMessage(cause, '打开 Instagram 登录窗口失败')
+    instagramStatusError.value = xFailureMessage(cause, `从 ${browserName} 读取 Instagram Cookie 失败`)
   } finally {
-    instagramLoginOpening.value = false
-  }
-}
-
-function onLoginState(event: LoginStateEvent): void {
-  if (event.site === 'x') {
-    switch (event.state) {
-      case 'opened':
-        xLoginPending.value = true
-        break
-      case 'done':
-        xLoginPending.value = false
-        cookieDraft.value = ''
-        xStatusError.value = ''
-        xCookieNotice.value = event.message || '已从 X 登录窗口获取并保存 Cookie。'
-        toast.success('已从 X 登录窗口获取 Cookie')
-        void refreshXStatus()
-        break
-      case 'cancelled':
-        xLoginPending.value = false
-        if (event.message) toast.info(event.message)
-        break
-      case 'error':
-        xLoginPending.value = false
-        xStatusError.value = event.message || '读取 X 登录 Cookie 失败'
-        break
-    }
-    return
-  }
-
-  switch (event.state) {
-    case 'opened':
-      instagramLoginPending.value = true
-      break
-    case 'done':
-      instagramLoginPending.value = false
-      instagramCookieDraft.value = ''
-      instagramStatusError.value = ''
-      instagramCookieNotice.value = event.message || '已从 Instagram 登录窗口获取并保存 Cookie。'
-      toast.success('已从 Instagram 登录窗口获取 Cookie')
-      void refreshInstagramStatus()
-      break
-    case 'cancelled':
-      instagramLoginPending.value = false
-      if (event.message) toast.info(event.message)
-      break
-    case 'error':
-      instagramLoginPending.value = false
-      instagramStatusError.value = event.message || '读取 Instagram 登录 Cookie 失败'
-      break
+    importingInstagramCookieBrowser.value = null
   }
 }
 
@@ -624,23 +591,12 @@ onMounted(() => {
     .catch(() => {
       // 进度事件只用于展示；订阅失败不影响下载调用和最终状态。
     })
-  void backend
-    .subscribeLoginState((event) => onLoginState(event))
-    .then((unsubscribe) => {
-      if (xToolListenerDisposed) unsubscribe()
-      else unsubscribeLoginState = unsubscribe
-    })
-    .catch(() => {
-      // 登录窗口事件只用于刷新设置页状态；订阅失败不影响手动粘贴 Cookie。
-    })
 })
 
 onBeforeUnmount(() => {
   xToolListenerDisposed = true
   unsubscribeXToolProgress?.()
   unsubscribeXToolProgress = null
-  unsubscribeLoginState?.()
-  unsubscribeLoginState = null
 })
 </script>
 
@@ -648,7 +604,6 @@ onBeforeUnmount(() => {
   <BaseDialog
     :open="ui.settingsOpen"
     title="设置"
-    description="调整外观、下载、网络代理、访问保护与在线更新。设置保存在这台设备。"
     size="lg"
     :icon="Settings"
     :padded="false"
@@ -688,7 +643,6 @@ onBeforeUnmount(() => {
 
           <section v-if="tab === 'appearance'">
             <h3 class="text-[14px] font-semibold text-foreground">界面主题</h3>
-            <p class="mt-1 text-[12px] leading-5 text-muted-foreground">主题立即生效，独立于其他设置保存。</p>
             <div class="mt-4 grid grid-cols-3 gap-2.5">
               <button
                 v-for="option in themeOptions"
@@ -708,42 +662,45 @@ onBeforeUnmount(() => {
                 </span>
               </button>
             </div>
-            <p class="mt-3 text-[11.5px] leading-5 text-muted-foreground">
-              当前为{{ theme === 'system' ? '跟随系统' : theme === 'dark' ? '深色主题' : '浅色主题' }}。界面以墨黑与暖白的中性色板为主，用边框、间距与字重建立层级。
-            </p>
           </section>
 
           <section v-else-if="tab === 'downloads'" class="space-y-5">
             <div>
-              <label for="vv-settings-dir" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+              <label
+                for="vv-settings-dir"
+                class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
+                title="留空保存到系统“下载”目录下的 VV 文件夹；支持绝对路径或 ~/ 开头的路径。浏览器预览仅模拟进度，不向本机写入文件。"
+              >
                 <Download class="size-3.5 text-muted-foreground" />
                 下载目录
               </label>
               <div class="flex gap-2">
-                <UiInput id="vv-settings-dir" v-model="draft.downloadDir" class="min-w-0 flex-1 font-mono text-[12px]" spellcheck="false" placeholder="留空使用系统下载目录 / VV，或填写绝对路径" />
+                <UiInput id="vv-settings-dir" v-model="draft.downloadDir" class="min-w-0 flex-1 font-mono text-[12px]" spellcheck="false" placeholder="系统下载目录，或输入绝对路径" />
                 <UiButton variant="outline" class="h-9 shrink-0" :disabled="pickingDirectory" :title="ui.backendKind === 'tauri' ? '选择文件夹' : '浏览器预览无法访问本地文件夹'" data-vv-pick-dir @click="pickDownloadDirectory()">
                   <LoaderCircle v-if="pickingDirectory" class="size-3.5 animate-spin" />
                   <FolderOpen v-else class="size-3.5" />
                   <span class="hidden sm:inline">选择</span>
                 </UiButton>
               </div>
-              <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                桌面端留空会保存到系统“下载”目录下的 VV 文件夹；支持绝对路径或 ~/ 开头的路径。浏览器预览仅模拟进度，不向本机写入文件。
-              </p>
             </div>
 
             <div class="border-t border-border pt-4">
-              <label for="vv-settings-resolver" class="mb-1.5 block text-[12.5px] font-medium text-foreground">外部解析服务地址（可选）</label>
+              <label
+                for="vv-settings-resolver"
+                class="mb-1.5 block text-[12.5px] font-medium text-foreground"
+                title="用于提取来源页的标题、封面与媒体直链；留空使用内置本地解析"
+              >外部解析服务地址（可选）</label>
               <UiInput id="vv-settings-resolver" v-model="draft.resolverUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://resolver.example.com/v1/resolve" />
-              <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                用于尽力提取来源页的标题、封面与媒体直链。留空时使用内置本地解析，无需联网也能保留链接；接口约定见 README。
-              </p>
             </div>
 
             <div class="flex items-center justify-between gap-4 rounded-[6px] border border-border bg-muted/25 px-3 py-3">
               <div>
-                <label for="vv-settings-auto-resolve" class="block text-[12.5px] font-medium text-foreground" @click.prevent="draft.autoResolveOnImport = !draft.autoResolveOnImport">导入链接时自动解析</label>
-                <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">开启后尝试从来源页或解析服务获取真实元数据；关闭则只保存链接与占位信息。</p>
+                <label
+                  for="vv-settings-auto-resolve"
+                  class="block text-[12.5px] font-medium text-foreground"
+                  title="开启后尝试从来源页或解析服务获取元数据；关闭则只保存链接与占位信息"
+                  @click.prevent="draft.autoResolveOnImport = !draft.autoResolveOnImport"
+                >导入链接时自动解析</label>
               </div>
               <UiSwitch id="vv-settings-auto-resolve" v-model="draft.autoResolveOnImport" label="导入链接时自动解析" />
             </div>
@@ -751,10 +708,7 @@ onBeforeUnmount(() => {
 
           <section v-else-if="tab === 'x'" class="space-y-5" data-vv-settings-x>
             <div>
-              <h3 class="text-[14px] font-semibold text-foreground">X / Instagram 下载</h3>
-              <p class="mt-1 text-[12px] leading-5 text-muted-foreground">
-                解析 X 帖子与 Instagram 内容的文字、封面与视频，并用 yt-dlp 下载需要登录或更高画质的视频。公开内容无需 Cookie；敏感内容或受限内容需要你自己的 X 或 Instagram 账号 Cookie。
-              </p>
+              <h3 class="text-[14px] font-semibold text-foreground">依赖和 Cookie</h3>
             </div>
 
             <div class="rounded-[7px] border border-border bg-muted/20 p-4" data-vv-x-status>
@@ -803,14 +757,13 @@ onBeforeUnmount(() => {
             <template v-if="xSupported">
               <div class="border-t border-border pt-4" data-vv-x-tool-download>
                 <h3 class="text-[13px] font-semibold text-foreground">下载 yt-dlp 和 ffmpeg</h3>
-                <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">
-                  从 GitHub Release 下载到本机应用数据目录，并校验 SHA-256；下载请求使用 X 来源的代理规则，完成后自动保存路径。
-                </p>
                 <div class="mt-3 grid gap-2">
                   <div class="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted/20 px-3 py-2.5">
                     <div class="min-w-0">
-                      <p class="text-[12.5px] font-medium text-foreground">yt-dlp</p>
-                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于解析与下载 X / Instagram 视频与其它 yt-dlp 站点内容</p>
+                      <p
+                        class="text-[12.5px] font-medium text-foreground"
+                        title="用于解析与下载 X / Instagram 视频与其它 yt-dlp 站点内容"
+                      >yt-dlp</p>
                     </div>
                     <UiButton
                       variant="outline"
@@ -826,8 +779,10 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted/20 px-3 py-2.5">
                     <div class="min-w-0">
-                      <p class="text-[12.5px] font-medium text-foreground">ffmpeg</p>
-                      <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">用于合并最佳画质与音频</p>
+                      <p
+                        class="text-[12.5px] font-medium text-foreground"
+                        title="用于合并最佳画质与音频"
+                      >ffmpeg</p>
                     </div>
                     <UiButton
                       variant="outline"
@@ -880,7 +835,11 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="border-t border-border pt-4">
-                <label for="vv-settings-x-ytdlp" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                <label
+                  for="vv-settings-x-ytdlp"
+                  class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
+                  :title="xYtdlpPathLocked ? '已自动检测到 yt-dlp，路径已写入设置并锁定' : '留空会继续在 PATH 和常见位置查找'"
+                >
                   <Download class="size-3.5 text-muted-foreground" />
                   yt-dlp 可执行文件路径
                 </label>
@@ -889,16 +848,17 @@ onBeforeUnmount(() => {
                   v-model="draft.xYtdlpPath"
                   class="font-mono text-[12px]"
                   spellcheck="false"
-                  placeholder="未检测到时点击上方按钮安装，或手动填写完整路径"
+                  placeholder="自动检测，或填写可执行文件路径"
                   :disabled="xYtdlpPathLocked"
                 />
-                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  {{ xYtdlpPathLocked ? '已自动检测到 yt-dlp，路径已写入设置并锁定。' : '未检测到 yt-dlp。点击上方“下载 yt-dlp”会安装到应用数据目录并写入路径，也可以手动填写；留空会继续在 PATH 和常见位置查找。' }}
-                </p>
               </div>
 
               <div class="border-t border-border pt-4">
-                <label for="vv-settings-x-ffmpeg" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                <label
+                  for="vv-settings-x-ffmpeg"
+                  class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
+                  :title="xFfmpegPathLocked ? '已自动检测到 ffmpeg，路径已写入设置并锁定' : '留空会继续在 PATH 和常见位置查找'"
+                >
                   <Download class="size-3.5 text-muted-foreground" />
                   ffmpeg 可执行文件路径
                 </label>
@@ -907,43 +867,44 @@ onBeforeUnmount(() => {
                   v-model="draft.xFfmpegPath"
                   class="font-mono text-[12px]"
                   spellcheck="false"
-                  placeholder="未检测到时点击上方按钮安装，或手动填写完整路径"
+                  placeholder="自动检测，或填写可执行文件路径"
                   :disabled="xFfmpegPathLocked"
                 />
-                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  {{ xFfmpegPathLocked ? '已自动检测到 ffmpeg，路径已写入设置并锁定。' : '未检测到 ffmpeg。点击上方“下载 ffmpeg”会安装到应用数据目录并写入路径，也可以手动填写；用于合并最佳画质与音频。' }}
-                </p>
               </div>
 
               <div class="border-t border-border pt-4">
-                <label for="vv-settings-x-cookies" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                <label
+                  for="vv-settings-x-cookies"
+                  class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
+                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传；macOS 从浏览器读取时可能弹出钥匙串授权，Windows 仅支持旧版 v10 / v11 Cookie（新版 App-Bound Encryption 需手动粘贴）。"
+                >
                   <Cookie class="size-3.5 text-muted-foreground" />
-                  X Cookie（可选，用于登录后才能看的帖子）
+                  X Cookie（可选）
                 </label>
-                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
-                  在应用内登录窗口打开 x.com，登录成功后会自动保存 Cookie 并关闭窗口。登录窗口只读取 x.com 的 Cookie，不会上传；第三方登录可能不可用，建议用账号密码登录。
-                </p>
-                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-x-login-window>
+                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-x-browser-import>
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="xLoginOpening || savingXCookies || clearingXCookies"
-                    data-vv-x-open-login
-                    @click="openXLoginWindow()"
+                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    data-vv-x-import-chrome
+                    @click="importXCookiesFromBrowser('chrome')"
                   >
-                    <LoaderCircle v-if="xLoginOpening" class="size-3.5 animate-spin" />
-                    <LogIn v-else class="size-3.5" />
-                    {{ xLoginOpening ? '正在打开登录窗口…' : xLoginPending ? '显示 X 登录窗口' : '打开 X 登录窗口' }}
+                    <LoaderCircle v-if="importingXCookieBrowser === 'chrome'" class="size-3.5 animate-spin" />
+                    {{ importingXCookieBrowser === 'chrome' ? '正在读取 Chrome…' : '从 Chrome 读取' }}
                   </UiButton>
-                  <span class="text-[11px] leading-[17px] text-muted-foreground">使用应用内登录窗口授权，仅读取 x.com 的 Cookie，不会上传。</span>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    data-vv-x-import-edge
+                    @click="importXCookiesFromBrowser('edge')"
+                  >
+                    <LoaderCircle v-if="importingXCookieBrowser === 'edge'" class="size-3.5 animate-spin" />
+                    {{ importingXCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
+                  </UiButton>
                 </div>
-                <p
-                  v-if="xLoginPending"
-                  class="mb-2 rounded-[6px] border border-border bg-muted/30 px-2.5 py-2 text-[11.5px] leading-[18px] text-muted-foreground"
-                  role="status"
-                  data-vv-x-login-pending
-                >
-                  X 登录窗口已打开，请在窗口中完成登录。登录成功后会自动保存 Cookie 并关闭窗口。
+                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
+                  Chrome / Edge 读取：macOS 使用系统钥匙串解密；Windows 支持旧版 v10 / v11 Cookie，新版 App-Bound Encryption（v20）需手动粘贴 Cookie。
                 </p>
                 <UiTextarea
                   id="vv-settings-x-cookies"
@@ -953,18 +914,18 @@ onBeforeUnmount(() => {
                   spellcheck="false"
                   autocomplete="off"
                   placeholder="粘贴 Cookie 请求头（auth_token=…; ct0=…）或 Cookie-Editor 导出的 JSON"
-                  :disabled="savingXCookies || clearingXCookies || xLoginBusy"
+                  title="支持 Cookie 请求头或 Cookie-Editor 导出的 JSON；访问受限内容至少需要 auth_token 与 ct0"
+                  :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy"
                 />
                 <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || xLoginBusy || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
+                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
                     <LoaderCircle v-if="savingXCookies" class="size-3.5 animate-spin" />
                     {{ savingXCookies ? '正在保存…' : '保存 Cookie' }}
                   </UiButton>
-                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || xLoginBusy || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
+                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
                     <LoaderCircle v-if="clearingXCookies" class="size-3.5 animate-spin" />
                     清除 Cookie
                   </UiButton>
-                  <span class="text-[11.5px] text-muted-foreground">Cookie 只保存在本机，不会写入资料库或上传。</span>
                 </div>
                 <p
                   v-if="xCookieNotice"
@@ -976,15 +937,16 @@ onBeforeUnmount(() => {
                   <CircleCheck class="mt-0.5 size-3.5 shrink-0" />
                   <span>{{ xCookieNotice }}</span>
                 </p>
-                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  也可以手动粘贴：在已登录 x.com 的浏览器中用 Cookie-Editor 扩展导出 JSON 数组，或复制请求头中的 Cookie 整行。至少需要 auth_token 与 ct0 才能访问需要登录的内容；公开帖子无需 Cookie。保存 Cookie 不会改动其他设置。
-                </p>
               </div>
 
               <div class="border-t border-border pt-4" data-vv-instagram-cookies>
-                <label for="vv-settings-instagram-cookies" class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                <label
+                  for="vv-settings-instagram-cookies"
+                  class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
+                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传；macOS 从浏览器读取时可能弹出钥匙串授权，Windows 仅支持旧版 v10 / v11 Cookie（新版 App-Bound Encryption 需手动粘贴）。"
+                >
                   <Cookie class="size-3.5 text-muted-foreground" />
-                  Instagram Cookie（可选，用于登录后才能看的内容）
+                  Instagram Cookie（可选）
                 </label>
                 <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground" data-vv-instagram-cookie-status>
                   <template v-if="instagramStatusLoading && !instagramStatus">正在读取 Instagram Cookie 状态…</template>
@@ -993,27 +955,30 @@ onBeforeUnmount(() => {
                   </template>
                   <template v-else>尚未保存 Instagram Cookie（公开内容仍可解析）</template>
                 </p>
-                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-instagram-login-window>
+                <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-instagram-browser-import>
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="instagramLoginOpening || savingInstagramCookies || clearingInstagramCookies"
-                    data-vv-instagram-open-login
-                    @click="openInstagramLoginWindow()"
+                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    data-vv-instagram-import-chrome
+                    @click="importInstagramCookiesFromBrowser('chrome')"
                   >
-                    <LoaderCircle v-if="instagramLoginOpening" class="size-3.5 animate-spin" />
-                    <LogIn v-else class="size-3.5" />
-                    {{ instagramLoginOpening ? '正在打开登录窗口…' : instagramLoginPending ? '显示 Instagram 登录窗口' : '打开 Instagram 登录窗口' }}
+                    <LoaderCircle v-if="importingInstagramCookieBrowser === 'chrome'" class="size-3.5 animate-spin" />
+                    {{ importingInstagramCookieBrowser === 'chrome' ? '正在读取 Chrome…' : '从 Chrome 读取' }}
                   </UiButton>
-                  <span class="text-[11px] leading-[17px] text-muted-foreground">使用应用内登录窗口授权，仅读取 Instagram 的 Cookie，不会上传。</span>
+                  <UiButton
+                    variant="outline"
+                    class="h-8"
+                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    data-vv-instagram-import-edge
+                    @click="importInstagramCookiesFromBrowser('edge')"
+                  >
+                    <LoaderCircle v-if="importingInstagramCookieBrowser === 'edge'" class="size-3.5 animate-spin" />
+                    {{ importingInstagramCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
+                  </UiButton>
                 </div>
-                <p
-                  v-if="instagramLoginPending"
-                  class="mb-2 rounded-[6px] border border-border bg-muted/30 px-2.5 py-2 text-[11.5px] leading-[18px] text-muted-foreground"
-                  role="status"
-                  data-vv-instagram-login-pending
-                >
-                  Instagram 登录窗口已打开，请在窗口中完成登录。登录成功后会自动保存 Cookie 并关闭窗口。
+                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
+                  Chrome / Edge 读取：macOS 使用系统钥匙串解密；Windows 支持旧版 v10 / v11 Cookie，新版 App-Bound Encryption（v20）需手动粘贴 Cookie。
                 </p>
                 <UiTextarea
                   id="vv-settings-instagram-cookies"
@@ -1023,18 +988,18 @@ onBeforeUnmount(() => {
                   spellcheck="false"
                   autocomplete="off"
                   placeholder="粘贴 Cookie-Editor 导出的 JSON、Cookie 请求头（sessionid=…; csrftoken=…）或 Netscape cookies.txt"
-                  :disabled="savingInstagramCookies || clearingInstagramCookies || instagramLoginBusy"
+                  title="支持 Cookie-Editor JSON、Cookie 请求头或 Netscape cookies.txt；需要 sessionid，建议同时提供 csrftoken"
+                  :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy"
                 />
                 <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <UiButton class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || instagramLoginBusy || !instagramCookieDraft.trim()" data-vv-instagram-save-cookies @click="saveInstagramCookies()">
+                  <UiButton class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramCookieDraft.trim()" data-vv-instagram-save-cookies @click="saveInstagramCookies()">
                     <LoaderCircle v-if="savingInstagramCookies" class="size-3.5 animate-spin" />
                     {{ savingInstagramCookies ? '正在保存…' : '保存 Cookie' }}
                   </UiButton>
-                  <UiButton variant="outline" class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || instagramLoginBusy || !instagramStatus?.cookieSaved" data-vv-instagram-clear-cookies @click="clearInstagramCookies()">
+                  <UiButton variant="outline" class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramStatus?.cookieSaved" data-vv-instagram-clear-cookies @click="clearInstagramCookies()">
                     <LoaderCircle v-if="clearingInstagramCookies" class="size-3.5 animate-spin" />
                     清除 Cookie
                   </UiButton>
-                  <span class="text-[11.5px] text-muted-foreground">Cookie 只保存在本机，不会写入资料库或上传。</span>
                 </div>
                 <p
                   v-if="instagramCookieNotice"
@@ -1047,16 +1012,12 @@ onBeforeUnmount(() => {
                   <span>{{ instagramCookieNotice }}</span>
                 </p>
                 <p v-if="instagramStatusError" class="mt-1.5 break-words text-[11.5px] text-destructive" role="alert" data-vv-instagram-cookie-error>{{ instagramStatusError }}</p>
-                <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">
-                  支持 Cookie-Editor 导出的 JSON、Cookie 请求头或 Netscape cookies.txt 格式。需要 sessionid（建议同时提供 csrftoken）；公开内容无需 Cookie。保存或清除后立即生效，不会改动其他设置。
-                </p>
               </div>
             </template>
           </section>
           <section v-else-if="tab === 'network'" class="space-y-4">
             <div>
               <h3 class="text-[14px] font-semibold text-foreground">网络代理</h3>
-              <p class="mt-1 text-[12px] leading-5 text-muted-foreground">{{ currentModeHint }}</p>
             </div>
             <div class="grid grid-cols-3 gap-2">
               <button
@@ -1066,6 +1027,7 @@ onBeforeUnmount(() => {
                 class="rounded-[6px] border px-2 py-2.5 text-[12.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 :class="draft.proxyMode === mode.value ? 'border-primary bg-primary/8 text-primary' : 'border-border bg-background text-muted-foreground hover:border-foreground/20 hover:bg-accent/50 hover:text-foreground'"
                 :aria-pressed="draft.proxyMode === mode.value"
+                :title="mode.title"
                 @click="draft.proxyMode = mode.value"
               >
                 {{ mode.label }}
@@ -1073,15 +1035,20 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="draft.proxyMode === 'custom'">
-              <label for="vv-settings-proxy" class="mb-1.5 block text-[12px] font-medium text-foreground">全局代理地址</label>
+              <label
+                for="vv-settings-proxy"
+                class="mb-1.5 block text-[12px] font-medium text-foreground"
+                title="支持 http、https、socks5、socks5h、socks4、socks4a；认证信息写在代理 URL 中，仅保存在本机"
+              >全局代理地址</label>
               <UiInput id="vv-settings-proxy" v-model="draft.proxyUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" />
-              <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">支持 http、https、socks5、socks5h、socks4、socks4a。认证信息请写在代理 URL 中，仅保存在本机。</p>
             </div>
 
             <div class="rounded-[6px] border border-border">
               <div class="border-b border-border/70 px-3 py-2.5">
-                <p class="text-[12.5px] font-medium text-foreground">分来源代理规则</p>
-                <p class="mt-0.5 text-[11px] leading-[17px] text-muted-foreground">为特定来源单独指定代理地址；留空则跟随全局模式。桌面端的解析与下载会按规则应用。</p>
+                <p
+                  class="text-[12.5px] font-medium text-foreground"
+                  title="为特定来源单独指定代理地址；留空则跟随全局模式。桌面端的解析与下载会按规则应用。"
+                >分来源代理规则</p>
               </div>
               <div class="grid grid-cols-1 gap-x-4 gap-y-2.5 px-3 py-3 sm:grid-cols-2">
                 <div v-for="id in SOURCE_IDS" :key="id" class="grid grid-cols-[78px_minmax(0,1fr)] items-center gap-2">
@@ -1105,7 +1072,10 @@ onBeforeUnmount(() => {
           <section v-else-if="tab === 'updates'" class="space-y-4">
             <div class="rounded-[7px] border border-border bg-muted/20 p-4">
               <div class="flex items-start gap-3">
-                <span class="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-primary/10 text-primary">
+                <span
+                  class="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-primary/10 text-primary"
+                  title="从 GitHub Releases 检查更新。安装包验证签名后交给系统安装器，安装完成自动重启并清理安装包。"
+                >
                   <Sparkles class="size-[18px]" />
                 </span>
                 <div class="min-w-0">
@@ -1115,9 +1085,6 @@ onBeforeUnmount(() => {
                       {{ updates.appVersion ? `v${updates.appVersion}` : '版本读取中…' }}
                     </span>
                   </h3>
-                  <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">
-                    从 GitHub Releases 检查新版本。安装包会先校验签名，再由系统安装程序打开；安装后 VV 会自动重启，并删除本次下载的安装包。
-                  </p>
                 </div>
               </div>
               <div class="mt-4 flex flex-wrap items-center gap-2">
@@ -1126,14 +1093,14 @@ onBeforeUnmount(() => {
                   class="h-8"
                   data-vv-update-check
                   :disabled="!updates.supported || updates.busy"
+                  :title="!updates.supported ? '仅安装后的桌面端支持在线更新' : '从 GitHub Releases 检查新版本'"
                   @click="updates.check()"
                 >
                   <LoaderCircle v-if="updates.phase === 'checking'" class="size-3.5 animate-spin" />
                   <RotateCw v-else class="size-3.5" />
                   {{ updates.phase === 'checking' ? '正在检查…' : '检查更新' }}
                 </UiButton>
-                <span v-if="!updates.supported" class="text-[11.5px] text-muted-foreground">仅安装后的桌面端支持</span>
-                <span v-else-if="updates.phase === 'up-to-date'" class="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400">
+                <span v-if="updates.supported && updates.phase === 'up-to-date'" class="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400">
                   <ShieldCheck class="size-3.5" />
                   当前已是最新版本
                 </span>
@@ -1141,14 +1108,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div
-              v-if="!updates.supported"
-              class="rounded-[6px] border border-border bg-muted/20 px-3 py-3 text-[12px] leading-5 text-muted-foreground"
-            >
-              浏览器预览不提供在线更新。请使用打包并安装后的 VV 桌面端；WebStorm 开发模式同样不替换正在运行的开发程序。
-            </div>
-
-            <div
-              v-else-if="updates.phase === 'available' && updates.info"
+              v-if="updates.phase === 'available' && updates.info"
               class="rounded-[7px] border border-primary/30 bg-primary/5 p-4"
               data-vv-update-card
             >
@@ -1163,16 +1123,18 @@ onBeforeUnmount(() => {
                     <template v-if="updates.info.date"> · 发布于 {{ updates.info.date }}</template>
                   </p>
                 </div>
-                <UiButton class="h-8" data-vv-update-install @click="updates.install()">
+                <UiButton
+                  class="h-8"
+                  data-vv-update-install
+                  title="下载并验证安装包，随后打开系统安装器；安装完成后自动重启并清理安装包"
+                  @click="updates.install()"
+                >
                   <Download class="size-3.5" />
                   下载并安装
                 </UiButton>
               </div>
               <p v-if="updates.info.notes" class="mt-3 whitespace-pre-line rounded-[5px] bg-background/60 px-3 py-2 text-[12px] leading-[19px] text-foreground/85">
                 {{ updates.info.notes }}
-              </p>
-              <p class="mt-3 text-[11.5px] leading-[18px] text-muted-foreground">
-                下载和校验在后台进行，完成后会自动打开系统安装程序。安装期间请勿退出 VV。
               </p>
             </div>
 
@@ -1182,6 +1144,7 @@ onBeforeUnmount(() => {
               data-vv-update-progress
               role="status"
               aria-live="polite"
+              :title="updates.phase === 'restarting' ? '应用会自动重新打开' : '安装完成后自动清理下载的安装包；失败时也会清理未使用的缓存'"
             >
               <div class="flex items-center justify-between gap-3">
                 <p class="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
@@ -1198,9 +1161,6 @@ onBeforeUnmount(() => {
               <p v-if="updates.phase === 'downloading' || updates.phase === 'verifying'" class="mt-2 text-[11.5px] text-muted-foreground tabular-nums">
                 {{ updateSizeLabel }}
                 <template v-if="updates.phase === 'downloading' && updates.total === null"> · 正在获取文件大小</template>
-              </p>
-              <p class="mt-2 text-[11.5px] leading-[18px] text-muted-foreground">
-                {{ updates.phase === 'restarting' ? '请稍候，应用会自动重新打开。' : '安装完成后会自动清理下载的安装包；安装失败时也会清理未使用的缓存。' }}
               </p>
             </div>
 
@@ -1221,14 +1181,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <p v-else-if="updates.phase === 'idle' || updates.phase === 'checking'" class="text-[12px] leading-5 text-muted-foreground">
-              点击“检查更新”获取最新版本信息。下载安装包前不会修改当前应用或资料库。
-            </p>
-
             <div class="flex items-center justify-between gap-4 border-t border-border pt-4">
               <div>
-                <label for="vv-settings-auto-update-check" class="block text-[12.5px] font-medium text-foreground">启动时自动检查更新</label>
-                <p class="mt-0.5 text-[11.5px] leading-[17px] text-muted-foreground">默认开启，仅查询版本信息并提示；不会在后台自动下载或安装。</p>
+                <label
+                  for="vv-settings-auto-update-check"
+                  class="block text-[12.5px] font-medium text-foreground"
+                  title="默认开启，仅查询版本信息并提示；不会在后台自动下载或安装"
+                >启动时自动检查更新</label>
               </div>
               <UiSwitch id="vv-settings-auto-update-check" v-model="draft.autoCheckUpdates" label="启动时自动检查更新" />
             </div>
@@ -1243,9 +1202,6 @@ onBeforeUnmount(() => {
               </span>
               <div>
                 <h3 class="text-[13.5px] font-semibold text-foreground">访问保护已启用</h3>
-                <p class="mt-1 text-[12px] leading-5 text-muted-foreground">
-                  资料库当前已解锁。连续 {{ settings.settings.autoLockMinutes }} 分钟无操作会自动锁定，点击右上角锁图标可随时立即锁定。
-                </p>
               </div>
             </div>
           </section>
@@ -1253,10 +1209,19 @@ onBeforeUnmount(() => {
           <section>
             <label for="vv-settings-autolock" class="mb-1.5 block text-[12.5px] font-medium text-foreground">自动锁定时间（分钟）</label>
             <div class="flex items-center gap-3">
-              <UiInput id="vv-settings-autolock" v-model="draft.autoLockMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" class="h-9 w-32 tabular-nums" aria-label="自动锁定分钟数" />
-              <span class="text-[11.5px] text-muted-foreground">可设置 1–1440 分钟，默认 30 分钟</span>
+              <UiInput
+                id="vv-settings-autolock"
+                v-model="draft.autoLockMinutes"
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                inputmode="numeric"
+                class="h-9 w-32 tabular-nums"
+                aria-label="自动锁定分钟数"
+                title="可设置 1–1440 分钟，默认 30 分钟。修改后请保存设置；锁屏期间不渲染资料库内容或显示下载进度。"
+              />
             </div>
-            <p class="mt-1.5 text-[11.5px] leading-[18px] text-muted-foreground">修改后请先保存设置。锁屏期间不会渲染资料库内容，也不会显示下载进度。</p>
           </section>
 
           <section class="border-t border-border pt-4">
@@ -1264,7 +1229,7 @@ onBeforeUnmount(() => {
               <KeyRound class="size-4 text-muted-foreground" />
               <h3 class="text-[13.5px] font-semibold text-foreground">修改访问密码</h3>
             </div>
-            <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">需要先验证当前密码。新密码至少 6 个字符，最长 128 个字符。</p>
+            <h3 class="sr-only">修改访问密码，需要验证当前密码；新密码长度 6–128 个字符</h3>
             <form class="mt-3 space-y-3" novalidate @submit.prevent="changeAccessPassword">
               <div>
                 <label for="vv-settings-current-password" class="mb-1 block text-[12px] font-medium text-foreground">当前密码</label>
@@ -1304,9 +1269,14 @@ onBeforeUnmount(() => {
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 class="text-[12.5px] font-medium text-foreground">离开电脑时立即上锁</h3>
-                <p class="mt-0.5 text-[11.5px] text-muted-foreground">关闭当前窗口、播放器与界面状态，下次访问需重新输入密码。</p>
               </div>
-              <UiButton variant="outline" class="h-8" :disabled="changingPassword" @click="lockNow()">
+              <UiButton
+                variant="outline"
+                class="h-8"
+                :disabled="changingPassword"
+                title="关闭当前窗口、播放器与界面状态，下次访问需重新输入密码"
+                @click="lockNow()"
+              >
                 <ShieldCheck class="size-3.5" />
                 立即锁定
               </UiButton>

@@ -2,16 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaItem } from './types'
 
 const invoke = vi.hoisted(() => vi.fn())
-const listen = vi.hoisted(() => vi.fn())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
-vi.mock('@tauri-apps/api/event', () => ({ listen }))
 
 describe('tauri backend Instagram cookie commands', () => {
   beforeEach(() => {
     vi.resetModules()
     invoke.mockReset()
-    listen.mockReset()
     Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
   })
 
@@ -60,33 +57,34 @@ describe('tauri backend Instagram cookie commands', () => {
     })
   })
 
-  it('opens the in-app login window and forwards login-state events', async () => {
+  it('invokes the browser cookie import commands with the exact browser argument', async () => {
     const { getBackend } = await import('./backend')
     const backend = getBackend()
-
-    invoke.mockResolvedValueOnce(undefined)
-    await backend.openLoginWindow('x')
-    expect(invoke).toHaveBeenLastCalledWith('x_open_login_window', { site: 'x' })
-
-    invoke.mockResolvedValueOnce(undefined)
-    await backend.openLoginWindow('instagram')
-    expect(invoke).toHaveBeenLastCalledWith('x_open_login_window', { site: 'instagram' })
-
-    const stop = vi.fn()
-    listen.mockResolvedValueOnce(stop)
-    const handler = vi.fn()
-    const unsubscribe = await backend.subscribeLoginState(handler)
-
-    expect(listen).toHaveBeenCalledWith('x://login-state', expect.any(Function))
-    const listenCallback = listen.mock.calls[0][1] as (event: { payload: unknown }) => void
-    const event = {
-      site: 'x',
-      state: 'done',
-      message: '已从 X 登录窗口获取并保存 11 条 Cookie（含 auth_token 与 ct0）。',
+    const xStatus = {
+      cookieSaved: true,
+      cookieCount: 11,
+      hasAuthToken: true,
+      hasCt0: true,
+      ytdlpAvailable: true,
+      ytdlpPath: '/tmp/vv/yt-dlp',
+      ytdlpVersion: '2026.12.12',
+      ffmpegAvailable: true,
+      ffmpegPath: '/tmp/vv/ffmpeg',
+      ffmpegVersion: '9.0.2',
     }
-    listenCallback({ payload: event })
-    expect(handler).toHaveBeenCalledWith(event)
-    expect(unsubscribe).toBe(stop)
+    invoke.mockResolvedValueOnce(xStatus)
+    await expect(backend.importXCookiesFromBrowser('chrome')).resolves.toEqual(xStatus)
+    expect(invoke).toHaveBeenLastCalledWith('x_import_browser_cookies', { browser: 'chrome' })
+
+    const instagramStatus = {
+      cookieSaved: true,
+      cookieCount: 10,
+      hasSessionId: true,
+      hasCsrftoken: true,
+    }
+    invoke.mockResolvedValueOnce(instagramStatus)
+    await expect(backend.importInstagramCookiesFromBrowser('edge')).resolves.toEqual(instagramStatus)
+    expect(invoke).toHaveBeenLastCalledWith('instagram_import_browser_cookies', { browser: 'edge' })
   })
 })
 
@@ -94,7 +92,6 @@ describe('tauri backend hidden vault commands', () => {
   beforeEach(() => {
     vi.resetModules()
     invoke.mockReset()
-    listen.mockReset()
     Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
   })
 

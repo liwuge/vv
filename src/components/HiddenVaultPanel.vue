@@ -51,7 +51,10 @@ async function confirmDelete(item: MediaItem): Promise<void> {
       <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-[18px] font-semibold leading-6 tracking-[-0.02em] text-foreground">隐藏空间</h1>
+            <h1
+              class="text-[18px] font-semibold leading-6 tracking-[-0.02em] text-foreground"
+              title="独立加密保存，不会出现在资料库、搜索与快捷计数中"
+            >隐藏空间</h1>
             <span
               class="inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] bg-secondary px-1.5 text-[11px] font-semibold text-muted-foreground tabular-nums"
               data-vv-hidden-count
@@ -59,9 +62,6 @@ async function confirmDelete(item: MediaItem): Promise<void> {
               {{ hidden.items.length }}
             </span>
           </div>
-          <p class="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">
-            这里的内容独立加密保存，不会出现在资料库、搜索与快捷计数中。
-          </p>
         </div>
         <UiButton variant="outline" size="sm" data-vv-hidden-lock @click="lockVault">
           <Lock class="size-3.5" />
@@ -77,13 +77,16 @@ async function confirmDelete(item: MediaItem): Promise<void> {
           class="flex min-h-[320px] flex-col items-center justify-center px-6 py-12 text-center"
           data-vv-hidden-empty
         >
-          <div class="mb-4 flex size-12 items-center justify-center rounded-[7px] border border-border bg-card text-muted-foreground shadow-sm">
+          <div
+            class="mb-4 flex size-12 items-center justify-center rounded-[7px] border border-border bg-card text-muted-foreground shadow-sm"
+            title="在资料库条目详情中点击“隐藏”，即可把项目移到这里"
+          >
             <EyeOff class="size-5 stroke-[1.5]" />
           </div>
-          <h3 class="text-[15px] font-semibold tracking-[-0.01em] text-foreground">隐藏空间还是空的</h3>
-          <p class="mt-1.5 max-w-[380px] text-[13px] leading-5 text-muted-foreground">
-            在资料库的条目详情中点击「隐藏」，即可把项目移到这里。
-          </p>
+          <h3
+            class="text-[15px] font-semibold tracking-[-0.01em] text-foreground"
+            title="在资料库条目详情中点击“隐藏”，即可把项目移到这里"
+          >隐藏空间还是空的</h3>
         </div>
 
         <div

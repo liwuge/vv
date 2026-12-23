@@ -280,14 +280,34 @@ function save() {
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label for="vv-edit-playback" class="mb-1 block text-[12px] font-medium text-foreground">播放地址</label>
-              <UiInput id="vv-edit-playback" v-model="form.playbackUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/video.mp4" />
-              <p class="mt-1 text-[11px] text-muted-foreground">支持 MP4 / WebM 直链与 HLS（.m3u8）。</p>
+              <label
+                for="vv-edit-playback"
+                class="mb-1 block text-[12px] font-medium text-foreground"
+                title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
+              >播放地址</label>
+              <UiInput
+                id="vv-edit-playback"
+                v-model="form.playbackUrl"
+                class="font-mono text-[12px]"
+                spellcheck="false"
+                placeholder="https://…/video.mp4"
+                title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
+              />
             </div>
             <div>
-              <label for="vv-edit-download" class="mb-1 block text-[12px] font-medium text-foreground">下载地址</label>
-              <UiInput id="vv-edit-download" v-model="form.downloadUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/video.mp4" />
-              <p class="mt-1 text-[11px] text-muted-foreground">留空则尝试从来源或播放地址获取。</p>
+              <label
+                for="vv-edit-download"
+                class="mb-1 block text-[12px] font-medium text-foreground"
+                title="留空则尝试从来源或播放地址获取"
+              >下载地址</label>
+              <UiInput
+                id="vv-edit-download"
+                v-model="form.downloadUrl"
+                class="font-mono text-[12px]"
+                spellcheck="false"
+                placeholder="https://…/video.mp4"
+                title="留空则尝试从来源或播放地址获取"
+              />
             </div>
           </div>
         </div>

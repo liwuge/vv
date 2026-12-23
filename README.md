@@ -20,9 +20,9 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 - **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取，并按媒体内容自动补上「图片」「视频」「GIF」「音频」等类型标签。图片帖在详情中展示作品图集，可逐张或全部下载原图；点击图片会打开覆盖整个客户端的全屏查看器，可用左右按钮、方向键或左右滑动切换，Esc 关闭。视频帖详情内嵌播放（HLS 地址经本地代理加载），内嵌视频旁可进入全屏播放。
 - **删除条目**：卡片和详情均可删除。确认后只移除资料库记录，**不会删除硬盘上已经下载的文件**；该条目仍在进行的下载会先被取消。
 - **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`（MissAV 的 HLS 需带 Referer 且被 CORS 限制，桌面端经本机 Rust 代理加载），浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。播放器以全屏窗口打开，详情页也会内嵌播放视频，无需先打开播放器弹窗。
-- **下载队列**：原生端支持 HTTP(S) 单文件下载，以及 X、Instagram、MissAV 与其它 yt-dlp 站点的视频下载（MissAV 会先解析出 HLS 地址并附带 Referer；X / Instagram 可使用按来源保存的 Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。yt-dlp 下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → X / Instagram」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。有活跃任务时，队列顶部还会显示合计下载速度、当前网络状态（连通性、延迟与线路类型）以及出口 IP 的归属地区；状态来自对 `myip.ipip.net` 的探测，不参与实际传输。队列状态持久化在 `downloads.json`。
-- **下载 yt-dlp / ffmpeg**：打开「设置 → X / Instagram」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
-- **应用内登录窗口获取 Cookie**：在「设置 → X / Instagram」点击「打开 X 登录窗口」或「打开 Instagram 登录窗口」，在应用内浏览器窗口完成登录或授权；检测到登录 Cookie 后自动保存并关闭窗口。只读取对应站点的 Cookie，不会上传；第三方登录可能受限，也可继续手动粘贴 Cookie。仅桌面端提供。
+- **下载队列**：原生端支持 HTTP(S) 单文件下载，以及 X、Instagram、MissAV 与其它 yt-dlp 站点的视频下载（MissAV 会先解析出 HLS 地址并附带 Referer；X / Instagram 可使用按来源保存的 Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。yt-dlp 下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → 依赖和 Cookie」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。有活跃任务时，队列顶部还会显示合计下载速度、当前网络状态（连通性、延迟与线路类型）以及出口 IP 的归属地区；状态来自对 `myip.ipip.net` 的探测，不参与实际传输。队列状态持久化在 `downloads.json`。
+- **下载 yt-dlp / ffmpeg**：打开「设置 → 依赖和 Cookie」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
+- **从已登录浏览器读取 Cookie**：在「设置 → 依赖和 Cookie」点击「从 Chrome 读取」或「从 Edge 读取」，可从本机已登录的 Chrome / Edge 读取 X 或 Instagram Cookie 并保存；支持 macOS 与 Windows（macOS 首次可能需要在系统钥匙串弹窗中点「允许」；Windows 可读取旧版 DPAPI / AES-GCM 的 v10 / v11 Cookie，遇到新版 App-Bound Encryption 的 v20 Cookie 会提示改为手动粘贴）。只读取对应站点 Cookie，不会上传。
 - **后台运行与系统托盘**：点击窗口关闭按钮只隐藏主窗口，应用和下载继续在后台运行；可从系统托盘（或 macOS Dock 图标）重新显示。托盘菜单提供「显示 VV」「隐藏窗口」「退出 VV」，只有托盘「退出 VV」或系统退出命令才会结束进程。仅桌面端提供。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
 - **在线更新**：已安装的原生桌面端可在「设置 → 在线更新」检查、下载并校验新版本，随后自动打开系统安装器；安装完成会自动重启到新版本。下载的安装包与安装器临时副本会自动清理。浏览器预览和 WebStorm 开发模式不会替换正在运行的程序。
@@ -37,7 +37,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 | 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
 | 隐藏空间 | ring ChaCha20-Poly1305 + Argon2id；32 字节随机数据密钥、密码与恢复码两个独立密钥槽 |
-| 测试 | Vitest + happy-dom（214 个前端用例）、Rust `cargo test --lib`（107 个后端用例） |
+| 测试 | Vitest + happy-dom（214 个前端用例）、Rust `cargo test --lib`（112 个后端用例） |
 
 ## 用 WebStorm 启动
 
@@ -179,18 +179,18 @@ corepack pnpm deploy:pages   # 构建并发布 dist-pages/ 到 gh-pages
 
 ## 设置
 
-设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分六个目录。表单设置点「保存设置」生效；X / Instagram Cookie 的保存/清除/登录窗口获取和 yt-dlp / ffmpeg 下载完成后立即生效，并自动保存工具路径：
+设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分六个目录。表单设置点「保存设置」生效；X / Instagram Cookie 的保存/清除/从浏览器读取和 yt-dlp / ffmpeg 下载完成后立即生效，并自动保存工具路径：
 
 - **外观**：浅色、深色、跟随系统。
 - **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。
-- **X / Instagram**：查看 X Cookie、Instagram Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。X 区可粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`）；Instagram 区同样支持 Cookie-Editor JSON、Cookie 请求头或 Netscape 格式（需要 `sessionid`，建议同时提供 `csrftoken`）。两者可分别随时清除，保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。也可以点「打开 X 登录窗口」或「打开 Instagram 登录窗口」，在应用内登录窗口完成登录或授权：检测到所需 Cookie 后会自动保存并关闭窗口（X 需要 `auth_token` 与 `ct0`，Instagram 需要 `sessionid`）。登录窗口只读取对应站点的 Cookie，不会上传；第三方登录可能受限，可改用手动粘贴。Cookie 保存、清除与登录窗口获取立即生效，不依赖「保存设置」；公开内容无需 Cookie，敏感或受限内容才需要。
+- **X / Instagram**：查看 X Cookie、Instagram Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。X 区可粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`）；Instagram 区同样支持 Cookie-Editor JSON、Cookie 请求头或 Netscape 格式（需要 `sessionid`，建议同时提供 `csrftoken`）。两者可分别随时清除，保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。也可以点「从 Chrome 读取」或「从 Edge 读取」从已登录的浏览器读取 Cookie（支持 macOS 与 Windows，具体方式与限制见下文；只读取对应站点 Cookie，不上传）。Cookie 保存、清除与浏览器读取立即生效，不依赖「保存设置」；公开内容无需 Cookie，敏感或受限内容才需要。
 - **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的公开元数据请求与工具下载按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp`，MissAV 页面解析、HLS 本地代理与下载按 `missav`，HTTP 下载按任务来源选代理。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
 - **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
 
-X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → X / Instagram」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，Instagram 帖子会尝试通过网页媒体接口读取封面与元数据，MissAV 解析也不依赖 yt-dlp，但 yt-dlp 多站点解析与视频下载不可用（MissAV 下载需要 yt-dlp 与 ffmpeg）。
+X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → 依赖和 Cookie」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，Instagram 帖子会尝试通过网页媒体接口读取封面与元数据，MissAV 解析也不依赖 yt-dlp，但 yt-dlp 多站点解析与视频下载不可用（MissAV 下载需要 yt-dlp 与 ffmpeg）。
 
-「打开 X 登录窗口 / 打开 Instagram 登录窗口」会创建一个应用内 WebView 窗口，加载 x.com 的登录流程或 instagram.com 的登录页，由用户自己完成登录或授权（第三方登录可能受嵌入式浏览器限制，建议在窗口内使用账号密码登录）。后台约每 600ms 读取该窗口的 Cookie（只保留目标站点域，过滤过期与空值），检测到登录关键字段后转成 Cookie-Editor JSON，复用现有 Cookie 保存逻辑写入 `x_cookies.txt` / `instagram_cookies.txt`（0600），发出完成事件并自动关闭窗口。窗口被关闭且未登录时会提示取消，不修改已有 Cookie；读取或保存失败会显示原因并关闭窗口。整个流程不读取 Chrome / Edge 的 Cookie 数据库，不弹 macOS 钥匙串，不保存账号密码，也不上传 Cookie。
+「从 Chrome 读取 / 从 Edge 读取」支持 macOS 与 Windows 10 1709+ / Windows 11 上的 Chrome / Edge：会扫描用户数据目录下 Default 与 Profile N 的 Cookie 数据库，按站点过滤（`x.com` / `twitter.com` 及其子域， Instagram 仅限 `instagram.com` 及其子域），过滤过期 Cookie，并优先选择含登录关键字段的 profile（X 需 `auth_token` 与 `ct0`，Instagram 需 `sessionid`）。macOS 使用系统钥匙串中的 Chrome Safe Storage / Microsoft Edge Safe Storage 获取主密钥并解密 Chromium `v10` Cookie（首次可能弹出钥匙串授权，需点「允许」）；Windows 从 Chrome / Edge 的 `Local State` 读取 `os_crypt.encrypted_key`，经当前用户 DPAPI 解包主密钥，在内存中解密旧版 `v10` / `v11` AES-256-GCM Cookie；读取前把数据库连同 WAL 等旁文件复制到仅当前用户的临时目录，读完立即删除。Windows 上 Chrome / Edge 的新版 App-Bound Encryption（`v20`）不会被绕过，检测到时会提示在浏览器开发者工具中复制 Cookie 请求头后手动粘贴；旧版 `v10` / `v11` 可自动读取。成功后才替换对应站点的 Cookie jar；仅在本机读取，不上传 Cookie，不保存钥匙串密码。授权被拒绝、取消或等待超时不会修改已有 Cookie，可改用手动粘贴。
 
 下载队列有进行中的任务时，顶部会显示一张网络状态卡：合计下载速度取所有活跃任务速度之和；网络状态包含可达性、延迟与当前线路（直连 / 代理 / 系统）；出口 IP 的归属地区来自 `https://myip.ipip.net/` 的纯文本响应。探测按代表任务的来源（优先下载中的任务）套用对应代理规则，打开队列或来源变化时立即请求，并约每 25 秒刷新或可手动刷新；探测失败只影响状态卡，不会中断下载。该状态不写入磁盘。浏览器预览使用模拟网络信息，不会发真实探测请求。
 
@@ -211,7 +211,7 @@ X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmp
 | `instagram_cookies.txt` | 仅在保存 Instagram Cookie 后存在；Netscape 格式的 Instagram Cookie jar（0600），不写入资料库或设置文件 |
 | `tools/` | 在设置页下载的 yt-dlp / ffmpeg 可执行文件；未下载时不存在 |
 
-设置页的 yt-dlp / ffmpeg 下载会先写入 `tools/` 下的隐藏临时文件，校验 SHA-256 并通过 `--version` 探测后，再替换为最终文件并自动保存路径；失败或校验不通过会删除临时文件，不替换已有工具。下载请求会使用 `x` 来源的代理规则。登录窗口获取时只把目标站点 Cookie 写入 `x_cookies.txt` / `instagram_cookies.txt`，不读取浏览器数据库，也不保存账号密码或上传 Cookie。
+设置页的 yt-dlp / ffmpeg 下载会先写入 `tools/` 下的隐藏临时文件，校验 SHA-256 并通过 `--version` 探测后，再替换为最终文件并自动保存路径；失败或校验不通过会删除临时文件，不替换已有工具。下载请求会使用 `x` 来源的代理规则。从 Chrome / Edge 导入时只把目标站点 Cookie 写入 `x_cookies.txt` / `instagram_cookies.txt`，不保存钥匙串密码或 DPAPI 主密钥；macOS 直接只读打开浏览器数据库，Windows 会把数据库临时复制到仅当前用户可用的目录并在读取结束后删除。
 
 macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其他平台遵循 Tauri 约定。JSON 写入采用同目录临时文件 + 原子替换；Unix 上在改名之前将临时文件设为仅当前用户可读写（0600）。如果已有资料文件损坏，应用会显示错误而不是静默覆盖；浏览器预览也会保留损坏的 localStorage 原文，不把无法解析的资料库、设置或访问密码记录当作首次启动。
 
@@ -247,7 +247,7 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 | 视频扩展名结尾的 HTTP(S) 地址 | 域名判定 | 直接得到播放/下载地址，无需抓取页面；m3u8 仅作在线播放 |
 | `magnet:?xt=urn:btih:…` | `magnet` | 校验 btih、提取可选 `dn` 名称并标准化为磁力记录 |
 
-X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → X / Instagram」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）；Instagram 使用同一设置页的 Instagram Cookie 区（`sessionid`，建议同时带 `csrftoken`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 X 的 yt-dlp 调用按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp` 来源选代理。Instagram 先交给 yt-dlp，失败时再尝试 Instagram 网页媒体接口（使用已保存的 Instagram Cookie，按 `instagram` 来源代理）；YouTube、TikTok、Bilibili 等白名单站点直接交给 yt-dlp 解析；失败会保留占位与警告；自动类型标签根据接口字段、扩展名、编码与尺寸等元数据推断。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。MissAV 页面在 Cloudflare 后，普通 reqwest / curl 请求会收到 403 或验证页，因此 Rust 用 wreq 的 Firefox135 指纹模拟并按 `missav` 来源代理请求；页面中的 HLS 地址位于 packed JS 内，需要本地解码。HLS 播放列表与分片通过内存中的本地 127.0.0.1 代理转发（重写播放列表、附带 Referer / Origin，只允许与初始 HLS 同 host 的地址），不会写入磁盘，应用退出后会话失效。下载时会重新读取页面取得新鲜的 HLS 地址并带页面 Referer。
+X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → 依赖和 Cookie」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）；Instagram 使用同一设置页的 Instagram Cookie 区（`sessionid`，建议同时带 `csrftoken`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 X 的 yt-dlp 调用按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp` 来源选代理。Instagram 先交给 yt-dlp，失败时再尝试 Instagram 网页媒体接口（使用已保存的 Instagram Cookie，按 `instagram` 来源代理）；YouTube、TikTok、Bilibili 等白名单站点直接交给 yt-dlp 解析；失败会保留占位与警告；自动类型标签根据接口字段、扩展名、编码与尺寸等元数据推断。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与 `access.json` 是数据而非指令。MissAV 页面在 Cloudflare 后，普通 reqwest / curl 请求会收到 403 或验证页，因此 Rust 用 wreq 的 Firefox135 指纹模拟并按 `missav` 来源代理请求；页面中的 HLS 地址位于 packed JS 内，需要本地解码。HLS 播放列表与分片通过内存中的本地 127.0.0.1 代理转发（重写播放列表、附带 Referer / Origin，只允许与初始 HLS 同 host 的地址），不会写入磁盘，应用退出后会话失效。下载时会重新读取页面取得新鲜的 HLS 地址并带页面 Referer。
 
 ## 外部解析服务约定
 
@@ -290,7 +290,7 @@ Accept: application/json
 - **跟随系统**：沿用操作系统当前的代理配置，不覆盖系统代理。
 - **自定义代理**：支持 `http://`、`https://`、`socks5://`、`socks5h://`、`socks4://`、`socks4a://`；分来源规则优先级高于全局规则。
 - **不使用代理**：全局直连，分来源规则仍可单独指定。
-- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、yt-dlp / ffmpeg 下载、yt-dlp 对 X / Instagram / 其它站点的解析与下载、MissAV 页面解析与 HLS 本地代理（wreq 浏览器模拟）、外部解析服务请求、HTTP 下载与在线更新检查/下载、下载队列的网络状态与出口 IP 归属地区探测。普通视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定；MissAV 的 HLS 播放经本地代理，因此遵循应用的 `missav` 来源代理规则。登录窗口页面由系统 WebView 自行联网，不走按来源代理。
+- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、yt-dlp / ffmpeg 下载、yt-dlp 对 X / Instagram / 其它站点的解析与下载、MissAV 页面解析与 HLS 本地代理（wreq 浏览器模拟）、外部解析服务请求、HTTP 下载与在线更新检查/下载、下载队列的网络状态与出口 IP 归属地区探测。普通视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定；MissAV 的 HLS 播放经本地代理，因此遵循应用的 `missav` 来源代理规则。
 
 ## 目录结构
 
@@ -345,7 +345,8 @@ vv/
 │   │   ├── hls_proxy.rs       # 本机 127.0.0.1 HLS 代理（Referer/CORS、播放列表重写）
 │   │   ├── hidden_vault.rs     # 隐藏空间：Argon2id + CHACHA20_POLY1305 加密、恢复码与内存解锁会话
 │   │   ├── tray.rs             # 系统托盘菜单、关闭窗口隐藏与 Dock 重新显示
-│   │   ├── login_window.rs     # 应用内 X / Instagram 登录窗口、WebView Cookie 捕获与自动保存
+│   │   ├── browser_cookies.rs # Chrome / Edge Cookie 数据库读取（macOS 钥匙串 + Windows 旧版 DPAPI/AES-GCM；只取 X / Instagram）
+│   │   ├── browser_cookies/windows.rs # Windows DPAPI 主密钥、winsqlite3 只读快照与 v10 / v11 Cookie 解密
 │   │   ├── update.rs          # 更新检查、签名校验、打开安装器、安装包清理
 │   │   └── storage.rs         # 原子 JSON 读写
 │   ├── capabilities/default.json
@@ -372,7 +373,7 @@ vv/
 - 详情内嵌播放和内置播放器的 HLS 地址会先注册到本机 127.0.0.1 临时代理（只允许同 host 子资源、会话只保存在内存、不写盘）；该代理仅服务桌面端 HLS 播放，普通浏览器预览无法绕过 CORS / Referer 限制。图片帖的图集逐张下载走普通 HTTP 下载（不绑定条目的 itemId，不会把条目变成本地视频）；Instagram CDN 图片 URL 常以 .heic 结尾但实际返回 JPEG，文件名按 .jpg 保存。
 - 「图片 / 视频 / GIF / 音频」类型标签依据接口字段、扩展名、编码、尺寸等元数据推断（也保留原有 `#标签`），不是对媒体文件的逐字节探测。
 - 设置页的 yt-dlp / ffmpeg 下载需要访问 GitHub；网络受限时可在「网络与代理」设置 `x` 来源的代理。自动下载使用 GitHub Release 公布的 SHA-256 校验值，校验或探测失败不会替换已有工具；浏览器预览不提供下载入口。
-- 应用内登录窗口仅桌面端提供；登录页可能限制第三方登录（Google / Apple 等）或触发额外验证，建议在窗口内使用账号密码登录，失败时可手动粘贴 Cookie。窗口关闭或登录失败不会修改已有 Cookie，且只保存对应站点的 Cookie。登录窗口页面由系统 WebView 自行联网，遵循系统网络设置，不走应用的按来源代理规则。
+- 从浏览器读取 Cookie 支持 macOS 与 Windows 10 1709+ / Windows 11 上的 Chrome / Edge：macOS 依赖系统钥匙串授权与 Chromium `v10` Cookie 格式，Windows 支持旧版 DPAPI 主密钥与 `v10` / `v11` AES-256-GCM Cookie。Windows 新版 App-Bound Encryption（`v20`）不会被绕过，会提示改为手动粘贴；Safari、其它平台或未来加密格式变化也需要手动粘贴。浏览器须已登录对应站点，授权 / 解密失败不会修改已有 Cookie。
 - 浏览器预览没有真实磁盘写入、系统目录选择器、代理、真实后端解析或真实下载能力；需要这些能力请运行 Tauri 桌面应用。
 - 小站 JSON-LD 和静态 `<video>` 只能覆盖页面实际公开的数据；动态渲染、签名 URL、登录或反爬限制仍可能让解析退回占位记录。
 - 全屏查看器与全屏播放器覆盖客户端可视区域，受 WebView 支持的媒体格式限制；图集在首尾之间循环切换。
