@@ -170,10 +170,9 @@
     });
   });
 
-  /* Copy the SHA-256 digest, with a fallback for browsers without the async clipboard API. */
-  var copyButton = document.querySelector('.copy-btn');
+  /* Copy each installer SHA-256 digest, with a fallback for browsers without the async clipboard API. */
+  var copyButtons = Array.prototype.slice.call(document.querySelectorAll('.copy-btn'));
   var copyStatus = document.getElementById('copy-status');
-  var copyResetTimer = null;
 
   function legacyCopy(text) {
     var area = document.createElement('textarea');
@@ -197,7 +196,8 @@
     return Promise.resolve(legacyCopy(text));
   }
 
-  if (copyButton) {
+  copyButtons.forEach(function (copyButton) {
+    var copyResetTimer = null;
     copyButton.addEventListener('click', function () {
       copyText(copyButton.getAttribute('data-copy') || '').then(function (copied) {
         var label = copyButton.querySelector('span');
@@ -215,5 +215,5 @@
         }, 2200);
       });
     });
-  }
+  });
 })();

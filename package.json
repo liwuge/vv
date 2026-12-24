@@ -1,6 +1,6 @@
 {
   "name": "vv",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "type": "module",
   "description": "VV — a local-first, DBX-styled media library and downloader.",
@@ -21,8 +21,7 @@
     "build:dmg": "tauri build --bundles app,dmg --config src-tauri/tauri.dmg.conf.json",
     "check": "corepack pnpm typecheck && corepack pnpm test && corepack pnpm build",
     "build:pages": "node scripts/build-pages.mjs",
-    "preview:pages": "node scripts/serve-pages.mjs",
-    "deploy:pages": "node scripts/build-pages.mjs && node scripts/publish-pages.mjs"
+    "preview:pages": "node scripts/serve-pages.mjs"
   },
   "dependencies": {
     "@lucide/vue": "1.67.0",

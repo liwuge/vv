@@ -343,10 +343,9 @@ fn read_cookie_rows_once(
 }
 
 async fn read_cookie_rows(database: &Path, browser: Browser) -> Result<Vec<DbRow>, String> {
-    let api = SqliteApi::load()?;
     let mut last_error = String::new();
     for attempt in 0..3u64 {
-        match read_cookie_rows_once(&api, database, browser) {
+        match load_and_read_cookie_rows(database, browser) {
             Ok(rows) => return Ok(rows),
             Err(error) => {
                 last_error = error;
@@ -357,6 +356,13 @@ async fn read_cookie_rows(database: &Path, browser: Browser) -> Result<Vec<DbRow
         }
     }
     Err(last_error)
+}
+
+/// A WIN32 module handle is a `*mut c_void` and is not `Send`. Keep the non-`Send`
+/// SQLite API inside a synchronous attempt so it never lives across the retry sleep.
+fn load_and_read_cookie_rows(database: &Path, browser: Browser) -> Result<Vec<DbRow>, String> {
+    let api = SqliteApi::load()?;
+    read_cookie_rows_once(&api, database, browser)
 }
 
 fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {

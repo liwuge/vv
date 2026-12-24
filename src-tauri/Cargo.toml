@@ -1,6 +1,6 @@
 [package]
 name = "vv"
-version = "0.1.8"
+version = "0.1.9"
 description = "VV — a local-first, DBX-styled media library and downloader."
 authors = ["vv"]
 edition = "2021"
