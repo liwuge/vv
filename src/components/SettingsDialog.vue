@@ -45,7 +45,6 @@ import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
-import UiTextarea from '@/components/ui/UiTextarea.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const ui = useUiStore()
@@ -876,11 +875,18 @@ onBeforeUnmount(() => {
                 <label
                   for="vv-settings-x-cookies"
                   class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
-                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传；macOS 从浏览器读取时可能弹出钥匙串授权，Windows 仅支持旧版 v10 / v11 Cookie（新版 App-Bound Encryption 需手动粘贴）。"
+                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传。"
                 >
                   <Cookie class="size-3.5 text-muted-foreground" />
                   X Cookie（可选）
                 </label>
+                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground" data-vv-x-cookie-status>
+                  <template v-if="xStatusLoading && !xStatus">正在读取 X Cookie 状态…</template>
+                  <template v-else-if="xStatus?.cookieSaved">
+                    X Cookie 已保存（{{ xStatus.cookieCount }} 条{{ xStatus.hasAuthToken && xStatus.hasCt0 ? '，含 auth_token 与 ct0' : '，但缺少 auth_token 或 ct0，可能无法访问受限内容' }}）
+                  </template>
+                  <template v-else>尚未保存 X Cookie（公开帖子仍可解析）</template>
+                </p>
                 <div class="mb-2 flex flex-wrap items-center gap-2" data-vv-x-browser-import>
                   <UiButton
                     variant="outline"
@@ -903,13 +909,9 @@ onBeforeUnmount(() => {
                     {{ importingXCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
                   </UiButton>
                 </div>
-                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
-                  Chrome / Edge 读取：macOS 使用系统钥匙串解密；Windows 支持旧版 v10 / v11 Cookie，新版 App-Bound Encryption（v20）需手动粘贴 Cookie。
-                </p>
-                <UiTextarea
+                <UiInput
                   id="vv-settings-x-cookies"
                   v-model="cookieDraft"
-                  :rows="4"
                   class="font-mono text-[11.5px]"
                   spellcheck="false"
                   autocomplete="off"
@@ -943,7 +945,7 @@ onBeforeUnmount(() => {
                 <label
                   for="vv-settings-instagram-cookies"
                   class="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-foreground"
-                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传；macOS 从浏览器读取时可能弹出钥匙串授权，Windows 仅支持旧版 v10 / v11 Cookie（新版 App-Bound Encryption 需手动粘贴）。"
+                  title="用于访问需要登录的帖子。Cookie 只保存在本机，不写入资料库或上传。"
                 >
                   <Cookie class="size-3.5 text-muted-foreground" />
                   Instagram Cookie（可选）
@@ -977,13 +979,9 @@ onBeforeUnmount(() => {
                     {{ importingInstagramCookieBrowser === 'edge' ? '正在读取 Edge…' : '从 Edge 读取' }}
                   </UiButton>
                 </div>
-                <p class="mb-2 text-[11.5px] leading-[18px] text-muted-foreground">
-                  Chrome / Edge 读取：macOS 使用系统钥匙串解密；Windows 支持旧版 v10 / v11 Cookie，新版 App-Bound Encryption（v20）需手动粘贴 Cookie。
-                </p>
-                <UiTextarea
+                <UiInput
                   id="vv-settings-instagram-cookies"
                   v-model="instagramCookieDraft"
-                  :rows="4"
                   class="font-mono text-[11.5px]"
                   spellcheck="false"
                   autocomplete="off"

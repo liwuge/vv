@@ -110,6 +110,23 @@ export function normalizeLinkInput(raw: string): string {
   return value
 }
 
+/**
+ * Split pasted link input into one normalized link per non-empty line.
+ * Duplicate lines are folded before resolving so a repeated pasted URL only
+ * triggers one network lookup.
+ */
+export function splitLinkInputs(raw: string): string[] {
+  const links: string[] = []
+  const seen = new Set<string>()
+  for (const line of raw.split(/\r?\n|\r/)) {
+    const link = normalizeLinkInput(line)
+    if (!link || seen.has(link)) continue
+    seen.add(link)
+    links.push(link)
+  }
+  return links
+}
+
 function parseHostname(value: string): URL | null {
   try {
     return new URL(normalizeLinkInput(value))

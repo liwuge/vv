@@ -258,9 +258,12 @@ describe('SettingsDialog X tool downloads', () => {
     const ui = useUiStore()
     ui.openSettings('x')
     await settle()
-    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-x-cookies')!
-    textarea.value = 'auth_token=abc; ct0=def'
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    const input = document.querySelector<HTMLInputElement>('#vv-settings-x-cookies')!
+    expect(input.tagName).toBe('INPUT')
+    expect(input.type).toBe('text')
+    expect(document.querySelector('[data-vv-x-cookie-status]')?.textContent).toContain('尚未保存 X Cookie')
+    input.value = 'auth_token=abc; ct0=def'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     click('[data-vv-x-save-cookies]')
     await settle(8)
@@ -268,12 +271,32 @@ describe('SettingsDialog X tool downloads', () => {
     expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain(
       'X Cookie 已保存到本机（2 条，含 auth_token 与 ct0）。',
     )
-    expect(textarea.value).toBe('')
+    expect(document.querySelector('[data-vv-x-cookie-status]')?.textContent).toContain(
+      'X Cookie 已保存（2 条，含 auth_token 与 ct0）',
+    )
+    expect(input.value).toBe('')
 
     click('[data-vv-x-clear-cookies]')
     await settle(8)
     expect(backend.clearXCookies).toHaveBeenCalledTimes(1)
     expect(document.querySelector('[data-vv-x-cookie-notice]')?.textContent).toContain('X Cookie 已清除。')
+    expect(document.querySelector('[data-vv-x-cookie-status]')?.textContent).toContain('尚未保存 X Cookie')
+  })
+
+  it('uses single-line text inputs and removes the browser-decrypt helper copy for both cookie sections', async () => {
+    mountDialog()
+    useUiStore().openSettings('x')
+    await settle()
+    for (const id of ['vv-settings-x-cookies', 'vv-settings-instagram-cookies']) {
+      const field = document.querySelector<HTMLInputElement>(`#${id}`)
+      expect(field?.tagName).toBe('INPUT')
+      expect(field?.type).toBe('text')
+    }
+    expect(document.querySelector('textarea')).toBeNull()
+    expect(document.body.textContent).not.toContain('Chrome / Edge 读取')
+    expect(document.body.textContent).not.toContain('App-Bound Encryption')
+    expect(document.querySelector('[data-vv-x-cookie-status]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-instagram-cookie-status]')).not.toBeNull()
   })
 
   it('imports X cookies from Chrome, disables the browser buttons while waiting, and reports failures', async () => {
@@ -317,10 +340,10 @@ describe('SettingsDialog Instagram cookies', () => {
     await settle()
     expect(backend.getInstagramCookieStatus).toHaveBeenCalledTimes(1)
 
-    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-instagram-cookies')!
-    expect(textarea).not.toBeNull()
-    textarea.value = '  [{"name":"sessionid","value":"abc"}]  '
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    const input = document.querySelector<HTMLInputElement>('#vv-settings-instagram-cookies')!
+    expect(input).not.toBeNull()
+    input.value = '  [{"name":"sessionid","value":"abc"}]  '
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     click('[data-vv-instagram-save-cookies]')
     await settle(8)
@@ -329,7 +352,7 @@ describe('SettingsDialog Instagram cookies', () => {
     expect(notice?.textContent).toContain('Instagram Cookie 已保存到本机（3 条，含 sessionid 与 csrftoken）。')
     expect(notice?.getAttribute('role')).toBe('status')
     expect(notice?.getAttribute('aria-live')).toBe('polite')
-    expect(textarea.value).toBe('')
+    expect(input.value).toBe('')
   })
 
   it('clears saved Instagram cookies and updates the notice', async () => {
@@ -356,17 +379,17 @@ describe('SettingsDialog Instagram cookies', () => {
     const ui = useUiStore()
     ui.openSettings('x')
     await settle()
-    const textarea = document.querySelector<HTMLTextAreaElement>('#vv-settings-instagram-cookies')!
-    textarea.value = 'csrftoken=only'
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    const input = document.querySelector<HTMLInputElement>('#vv-settings-instagram-cookies')!
+    input.value = 'csrftoken=only'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     click('[data-vv-instagram-save-cookies]')
     await settle(8)
     expect(document.querySelector('[data-vv-instagram-cookie-notice]')?.textContent).toContain('但缺少 sessionid')
 
     backend.saveInstagramCookies.mockRejectedValueOnce('Cookie 格式无法识别')
-    textarea.value = 'bad cookie input'
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    input.value = 'bad cookie input'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     click('[data-vv-instagram-save-cookies]')
     await settle(8)

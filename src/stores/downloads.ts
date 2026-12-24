@@ -147,20 +147,43 @@ export const useDownloadsStore = defineStore('downloads', () => {
     }
   }
 
+  async function removeJobRecord(id: string, deleteFile = false): Promise<void> {
+    await backend.removeDownload(id, deleteFile)
+    const job = jobs.value.find((entry) => entry.id === id)
+    if (deleteFile && job?.status === 'completed' && job.destPath && job.itemId) {
+      library.clearDownloaded(job.itemId, job.destPath)
+    }
+    removedIds.add(id)
+    jobs.value = jobs.value.filter((job) => job.id !== id)
+  }
+
   async function remove(id: string, deleteFile = false): Promise<boolean> {
     try {
-      await backend.removeDownload(id, deleteFile)
-      const job = jobs.value.find((entry) => entry.id === id)
-      if (deleteFile && job?.status === 'completed' && job.destPath && job.itemId) {
-        library.clearDownloaded(job.itemId, job.destPath)
-      }
-      removedIds.add(id)
-      jobs.value = jobs.value.filter((job) => job.id !== id)
+      await removeJobRecord(id, deleteFile)
       return true
     } catch (error) {
       toast.error(error, '移除任务失败')
       return false
     }
+  }
+
+  /**
+   * Delete the local file recorded on an item. Prefer the completed queue job
+   * when there is one so its row is removed in the same step. A manually set or
+   * legacy localPath still works without requiring a queue record.
+   */
+  async function deleteLocalFileForItem(itemId: string, path: string): Promise<void> {
+    const localPath = path.trim()
+    if (!localPath) return
+    const matchingJobs = jobs.value.filter(
+      (job) => job.itemId === itemId && job.destPath?.trim() === localPath,
+    )
+    if (matchingJobs.length > 0) {
+      for (const job of matchingJobs) await removeJobRecord(job.id, true)
+    } else {
+      await backend.deleteLocalFile(localPath)
+    }
+    library.clearDownloaded(itemId, localPath)
   }
 
   async function clearFinished(): Promise<boolean> {
@@ -191,6 +214,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
     start,
     cancel,
     remove,
+    deleteLocalFileForItem,
     clearFinished,
     dispose,
   }

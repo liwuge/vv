@@ -1,0 +1,139 @@
+import { createApp, nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const backend = vi.hoisted(() => ({
+  kind: 'tauri' as const,
+  loadLibrary: vi.fn(),
+  saveLibrary: vi.fn(),
+  loadSettings: vi.fn(),
+  saveSettings: vi.fn(),
+  resolveUrl: vi.fn(),
+}))
+
+vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
+
+import ImportLinkDialog from './ImportLinkDialog.vue'
+import { useLibraryStore } from '@/stores/library'
+import { useSettingsStore } from '@/stores/settings'
+import { useToastStore } from '@/stores/toast'
+import { useUiStore } from '@/stores/ui'
+
+const mounted: Array<{ unmount: () => void; host: HTMLElement }> = []
+
+async function settle(rounds = 8): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+async function mountDialog(): Promise<void> {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  await useLibraryStore().init()
+  await useSettingsStore().init()
+  const app = createApp(ImportLinkDialog)
+  app.use(pinia)
+  app.mount(host)
+  mounted.push({ unmount: () => app.unmount(), host })
+  useUiStore().openImport()
+  await settle()
+}
+
+function setLink(raw: string): void {
+  const textarea = document.querySelector('#vv-import-link') as HTMLTextAreaElement
+  textarea.value = raw
+  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function buttonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+    button.textContent?.includes(text),
+  )
+}
+
+function click(target: Element): void {
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+}
+
+beforeEach(() => {
+  backend.loadLibrary.mockReset().mockResolvedValue([])
+  backend.saveLibrary.mockReset().mockResolvedValue(undefined)
+  backend.loadSettings.mockReset().mockResolvedValue(null)
+  backend.saveSettings.mockReset().mockResolvedValue(undefined)
+  backend.resolveUrl.mockReset().mockImplementation(async (url: string) => ({
+    source: 'web',
+    sourceUrl: url,
+    title: `解析 ${url}`,
+    performers: [],
+    tags: [],
+    warnings: [],
+  }))
+})
+
+afterEach(() => {
+  for (const { unmount, host } of mounted.splice(0)) {
+    unmount()
+    host.remove()
+  }
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+describe('ImportLinkDialog multi-link import', () => {
+  it('accepts one link per line, leaves Enter to newlines, and imports the batch in one save', async () => {
+    await mountDialog()
+    const textarea = document.querySelector('#vv-import-link') as HTMLTextAreaElement
+    expect(textarea.tagName).toBe('TEXTAREA')
+    expect(textarea.getAttribute('placeholder')).toContain('每行一个链接，可一次导入多条')
+
+    setLink('https://example.com/one\nhttps://example.com/two')
+    await settle()
+
+    const preview = buttonByText(document, '解析预览')
+    expect(preview?.disabled).toBe(true)
+    const importButton = buttonByText(document, '导入 2 条')
+    expect(importButton?.disabled).toBe(false)
+
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await settle()
+    expect(backend.resolveUrl).not.toHaveBeenCalled()
+
+    click(importButton!)
+    await settle(20)
+
+    expect(backend.resolveUrl).toHaveBeenCalledTimes(2)
+    expect(useLibraryStore().items.map((item) => item.sourceUrl).sort()).toEqual([
+      'https://example.com/one',
+      'https://example.com/two',
+    ])
+    expect(backend.saveLibrary).toHaveBeenCalledTimes(1)
+    expect(useUiStore().importOpen).toBe(false)
+    expect(useToastStore().messages.at(-1)?.message).toBe('已添加 2 个项目到资料库')
+  })
+
+  it('keeps only failed lines in the input and explains each failure after a partial import', async () => {
+    await mountDialog()
+    const invalidMagnet = 'magnet:?xt=urn:btih:not-a-valid-hash&=broken'
+    setLink(`https://example.com/one\n${invalidMagnet}\nhttps://example.com/two`)
+    await settle()
+
+    const importButton = buttonByText(document, '导入 3 条')
+    click(importButton!)
+    await settle(20)
+
+    expect(useLibraryStore().items).toHaveLength(2)
+    expect(backend.resolveUrl).toHaveBeenCalledTimes(2)
+    expect(useUiStore().importOpen).toBe(true)
+    const retryInput = document.querySelector('#vv-import-link') as HTMLTextAreaElement
+    expect(retryInput.value).toBe(invalidMagnet)
+    const alert = document.querySelector('[role="alert"]')!
+    expect(alert.textContent).toContain('1 条链接未导入，已保留在输入框中，请修改后重试：')
+    expect(alert.textContent).toContain(invalidMagnet)
+    expect(alert.textContent).toContain('磁力链接格式不完整：缺少 btih 哈希或参数')
+    expect(buttonByText(document, '导入资料库')?.disabled).toBe(false)
+  })
+})

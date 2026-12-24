@@ -30,14 +30,27 @@ import {
   parseMagnet,
   playableMediaUrl,
   resolveLinkLocally,
+  splitLinkInputs,
 } from '@/lib/sources'
-import { copyText, truncate } from '@/lib/utils'
+import type { ItemDraft } from '@/lib/sources'
+import { copyText, errorMessage, truncate } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
 import { useDownloadsStore } from './downloads'
 import { useToastStore } from './toast'
 import { useHiddenStore } from './hidden'
+
+export interface ImportLinkFailure {
+  link: string
+  message: string
+}
+
+export interface ImportBatchResult {
+  imported: MediaItem[]
+  duplicateCount: number
+  failures: ImportLinkFailure[]
+}
 
 export const useUiStore = defineStore('ui', () => {
   const library = useLibraryStore()
@@ -238,24 +251,36 @@ export const useUiStore = defineStore('ui', () => {
     deleteTargetId.value = null
   }
 
-  async function confirmDelete(): Promise<void> {
+  async function confirmDelete(deleteLocalFile = false): Promise<boolean> {
     const id = deleteTargetId.value
-    if (!id || !library.getItem(id)) {
+    const target = id ? library.getItem(id) : undefined
+    if (!id || !target) {
       deleteTargetId.value = null
-      return
+      return false
     }
     for (const job of downloads.jobs.filter(
       (entry) => entry.itemId === id && (entry.status === 'queued' || entry.status === 'downloading'),
     )) {
       await downloads.cancel(job.id)
     }
+    const localPath = target.localPath?.trim() || ''
+    const deleteFile = deleteLocalFile && Boolean(localPath)
+    if (deleteFile) {
+      try {
+        await downloads.deleteLocalFileForItem(id, localPath)
+      } catch (error) {
+        toast.error(error, '删除本地文件失败')
+        return false
+      }
+    }
     const removed = library.removeItem(id)
-    if (!removed) return
+    if (!removed) return false
     if (detailId.value === id) closeDetail()
     if (playerId.value === id) closePlayer()
     if (editorId.value === id) closeEditor()
     deleteTargetId.value = null
-    toast.success('项目已从资料库移除，本地已下载的文件保持不变')
+    toast.success(deleteFile ? '项目已从资料库移除，本地文件已删除' : '项目已从资料库移除，本地已下载的文件保持不变')
+    return true
   }
 
   function toggleFavorite(id: string): void {
@@ -281,13 +306,16 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
-  async function importLink(raw: string, preResolved?: ResolveResult): Promise<MediaItem> {
-    const sourceUrl = normalizeLinkInput(raw)
-    if (!sourceUrl) throw new Error('请先粘贴一个链接')
+  function assertImportableSource(sourceUrl: string): void {
     if (/^magnet:/i.test(sourceUrl) && !parseMagnet(sourceUrl)) {
       throw new Error('磁力链接格式不完整：缺少 btih 哈希或参数')
     }
+  }
 
+  async function resolveImportSource(
+    sourceUrl: string,
+    preResolved?: ResolveResult,
+  ): Promise<ResolveResult> {
     let resolved = preResolved || resolveLinkLocally(sourceUrl)
     if (!preResolved && settings.settings.autoResolveOnImport) {
       try {
@@ -302,6 +330,32 @@ export const useUiStore = defineStore('ui', () => {
 
     resolved.sourceUrl = normalizeLinkInput(resolved.sourceUrl || sourceUrl)
     resolved.title = resolved.title?.trim() || '未命名项目'
+    return resolved
+  }
+
+  function toImportDraft(resolved: ResolveResult): ItemDraft {
+    return {
+      title: resolved.title,
+      source: resolved.source,
+      sourceUrl: resolved.sourceUrl,
+      playbackUrl: resolved.playbackUrl,
+      downloadUrl: resolved.downloadUrl,
+      coverUrl: resolved.coverUrl,
+      images: resolved.images,
+      author: resolved.author,
+      performers: resolved.performers || [],
+      tags: resolved.tags || [],
+      description: resolved.description,
+      durationSec: resolved.durationSec,
+      year: resolved.year,
+    }
+  }
+
+  async function importLink(raw: string, preResolved?: ResolveResult): Promise<MediaItem> {
+    const sourceUrl = normalizeLinkInput(raw)
+    if (!sourceUrl) throw new Error('请先粘贴一个链接')
+    assertImportableSource(sourceUrl)
+    const resolved = await resolveImportSource(sourceUrl, preResolved)
 
     const duplicate = library.items.find(
       (item) => item.sourceUrl && item.sourceUrl === resolved.sourceUrl,
@@ -320,6 +374,62 @@ export const useUiStore = defineStore('ui', () => {
       toast.info('来源站点未能完整解析，已保留链接；可在详情页稍后重新解析')
     }
     return item
+  }
+
+  /**
+   * Import every line of pasted input in one batch. Resolution runs in order
+   * so the progress callback is stable and only one library save is issued.
+   * A bad link is reported without discarding the rest of the batch.
+   */
+  async function importLinks(
+    raw: string,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<ImportBatchResult> {
+    const links = splitLinkInputs(raw)
+    if (links.length === 0) throw new Error('请先粘贴至少一个链接')
+
+    const failures: ImportLinkFailure[] = []
+    const drafts: ItemDraft[] = []
+    const seenUrls = new Set(
+      library.items.map((entry) => entry.sourceUrl).filter((url): url is string => Boolean(url)),
+    )
+    let duplicateCount = 0
+    let done = 0
+    onProgress?.(done, links.length)
+
+    for (const sourceUrl of links) {
+      try {
+        assertImportableSource(sourceUrl)
+        const resolved = await resolveImportSource(sourceUrl)
+        if (seenUrls.has(resolved.sourceUrl)) {
+          duplicateCount += 1
+          continue
+        }
+        seenUrls.add(resolved.sourceUrl)
+        drafts.push(toImportDraft(resolved))
+      } catch (error) {
+        failures.push({ link: sourceUrl, message: errorMessage(error) })
+      } finally {
+        done += 1
+        onProgress?.(done, links.length)
+      }
+    }
+
+    const imported = drafts.length ? library.importMany(drafts) : []
+    // importMany also deduplicates against the latest library (for example if
+    // another action added one of these links while resolution was in flight).
+    duplicateCount += drafts.length - imported.length
+
+    if (imported.length) {
+      let message = `已添加 ${imported.length} 个项目到资料库`
+      if (duplicateCount) message += `，跳过 ${duplicateCount} 条已有链接`
+      if (failures.length) message += `，${failures.length} 条未导入`
+      toast.success(message)
+    } else if (duplicateCount && !failures.length) {
+      toast.info(duplicateCount === 1 ? '该链接已在资料库中' : `这 ${duplicateCount} 条链接已在资料库中`)
+    }
+
+    return { imported, duplicateCount, failures }
   }
 
   async function refreshItem(id: string): Promise<MediaItem | undefined> {
@@ -589,6 +699,7 @@ export const useUiStore = defineStore('ui', () => {
     toggleFavorite,
     resolvePreview,
     importLink,
+    importLinks,
     refreshItem,
     playableUrlFor,
     getDownloadRequest,

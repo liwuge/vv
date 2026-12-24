@@ -1,24 +1,32 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { EyeOff, Film, Lock, Trash2 } from '@lucide/vue'
+import { EyeOff, Film, LoaderCircle, Lock, Trash2 } from '@lucide/vue'
 import type { MediaItem } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
-import { formatDuration } from '@/lib/utils'
+import { errorMessage, formatDuration } from '@/lib/utils'
 import { useHiddenStore } from '@/stores/hidden'
 import { useUiStore } from '@/stores/ui'
+import { useDownloadsStore } from '@/stores/downloads'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const hidden = useHiddenStore()
 const ui = useUiStore()
+const downloads = useDownloadsStore()
 
 const confirmId = ref<string | null>(null)
 const coverFailed = ref<Record<string, boolean>>({})
+const deleteLocalFile = ref(false)
+const deleteBusy = ref(false)
+const deleteError = ref('')
 
 watch(
   () => hidden.items,
   () => {
     confirmId.value = null
+    deleteLocalFile.value = false
+    deleteBusy.value = false
+    deleteError.value = ''
   },
 )
 
@@ -36,12 +44,43 @@ async function unhide(item: MediaItem): Promise<void> {
 }
 
 function askDelete(item: MediaItem): void {
+  if (deleteBusy.value) return
   confirmId.value = confirmId.value === item.id ? null : item.id
+  deleteLocalFile.value = false
+  deleteError.value = ''
+}
+
+function cancelDelete(): void {
+  if (deleteBusy.value) return
+  confirmId.value = null
+  deleteLocalFile.value = false
+  deleteError.value = ''
 }
 
 async function confirmDelete(item: MediaItem): Promise<void> {
-  await hidden.removeHidden(item.id)
-  confirmId.value = null
+  if (deleteBusy.value) return
+  deleteBusy.value = true
+  deleteError.value = ''
+  try {
+    if (deleteLocalFile.value && item.localPath?.trim()) {
+      try {
+        await downloads.deleteLocalFileForItem(item.id, item.localPath)
+      } catch (error) {
+        deleteError.value = `无法删除本地文件：${errorMessage(error)}`
+        return
+      }
+    }
+    const removed = await hidden.removeHidden(item.id)
+    if (!removed) {
+      deleteError.value = hidden.error || '删除失败'
+      return
+    }
+    confirmId.value = null
+  } catch (error) {
+    deleteError.value = errorMessage(error)
+  } finally {
+    deleteBusy.value = false
+  }
 }
 </script>
 
@@ -168,15 +207,32 @@ async function confirmDelete(item: MediaItem): Promise<void> {
                 data-vv-hidden-delete-confirm
               >
                 <p class="leading-5 text-foreground">确定永久删除「{{ item.title }}」？删除后无法恢复，也不会回到资料库。</p>
+                <label v-if="item.localPath" class="mt-2 flex cursor-pointer items-start gap-2 rounded-[5px] border border-border bg-background/70 px-2.5 py-2 text-[11px] leading-[17px] text-foreground">
+                  <input
+                    v-model="deleteLocalFile"
+                    type="checkbox"
+                    class="mt-0.5 size-4 shrink-0 accent-primary"
+                    :disabled="deleteBusy"
+                    data-vv-hidden-delete-local-file
+                  />
+                  <span class="min-w-0">
+                    <span class="block font-medium">同时删除已下载的本地文件</span>
+                    <span class="mt-0.5 block break-all font-mono text-[10.5px] text-muted-foreground">{{ item.localPath }}</span>
+                    <span class="mt-0.5 block text-destructive">文件会从磁盘删除，无法恢复。</span>
+                  </span>
+                </label>
+                <p v-if="deleteError" class="mt-1.5 break-words text-destructive" role="alert" data-vv-hidden-delete-error>{{ deleteError }}</p>
                 <div class="mt-2 flex justify-end gap-2">
-                  <UiButton variant="outline" size="sm" @click="confirmId = null">保留</UiButton>
+                  <UiButton variant="outline" size="sm" :disabled="deleteBusy" @click="cancelDelete()">保留</UiButton>
                   <UiButton
                     variant="destructive"
                     size="sm"
                     data-vv-hidden-delete-confirm-button
+                    :disabled="deleteBusy"
                     @click="confirmDelete(item)"
                   >
-                    确认删除
+                    <LoaderCircle v-if="deleteBusy" class="size-3 animate-spin" />
+                    {{ deleteBusy ? '删除中…' : '确认删除' }}
                   </UiButton>
                 </div>
               </div>

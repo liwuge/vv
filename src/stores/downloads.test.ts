@@ -18,6 +18,7 @@ const mockBackend = vi.hoisted(() => ({
   startDownload: vi.fn(),
   cancelDownload: vi.fn(),
   removeDownload: vi.fn(),
+  deleteLocalFile: vi.fn(),
   subscribeDownloads: vi.fn(),
   openExternal: vi.fn(),
   revealPath: vi.fn(),
@@ -80,6 +81,7 @@ beforeEach(() => {
   mockBackend.subscribeDownloads.mockResolvedValue(() => {})
   mockBackend.cancelDownload.mockResolvedValue(undefined)
   mockBackend.removeDownload.mockResolvedValue(undefined)
+  mockBackend.deleteLocalFile.mockResolvedValue(undefined)
 })
 
 describe('download queue state', () => {
@@ -335,5 +337,62 @@ describe('download queue state', () => {
     await downloads.remove('job-keep')
     expect(mockBackend.removeDownload).toHaveBeenLastCalledWith('job-keep', false)
     expect(library.getItem('item-1')?.localPath).toBe('/downloads/keep.mp4')
+  })
+
+  it('deletes a matching completed job and its library path when asked to remove the local file', async () => {
+    const library = useLibraryStore()
+    const item = makeItem('item-1', '删除本地文件')
+    item.localPath = '/downloads/delete-me.mp4'
+    item.fileName = 'delete-me.mp4'
+    library.items = [item]
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({ id: 'job-delete', status: 'completed', destPath: '/downloads/delete-me.mp4' }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await downloads.deleteLocalFileForItem('item-1', '/downloads/delete-me.mp4')
+    expect(mockBackend.removeDownload).toHaveBeenCalledWith('job-delete', true)
+    expect(mockBackend.deleteLocalFile).not.toHaveBeenCalled()
+    expect(downloads.jobs).toEqual([])
+    expect(library.getItem('item-1')?.localPath).toBeUndefined()
+    expect(library.getItem('item-1')?.fileName).toBeUndefined()
+  })
+
+  it('deletes a local file directly when no completed queue entry matches its path', async () => {
+    const library = useLibraryStore()
+    const item = makeItem('item-1', '直接删除本地文件')
+    item.localPath = '/downloads/direct.mp4'
+    library.items = [item]
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({ id: 'job-other', status: 'completed', destPath: '/downloads/other.mp4' }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await downloads.deleteLocalFileForItem('item-1', '/downloads/direct.mp4')
+    expect(mockBackend.deleteLocalFile).toHaveBeenCalledWith('/downloads/direct.mp4')
+    expect(mockBackend.removeDownload).not.toHaveBeenCalled()
+    expect(downloads.jobs).toHaveLength(1)
+    expect(library.getItem('item-1')?.localPath).toBeUndefined()
+  })
+
+  it('keeps the queue entry and library path when deleting the local file fails', async () => {
+    const library = useLibraryStore()
+    const item = makeItem('item-1', '删除失败')
+    item.localPath = '/downloads/locked.mp4'
+    library.items = [item]
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({ id: 'job-locked', status: 'completed', destPath: '/downloads/locked.mp4' }),
+    ])
+    mockBackend.removeDownload.mockRejectedValueOnce('无法删除本地文件 /downloads/locked.mp4')
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await expect(downloads.deleteLocalFileForItem('item-1', '/downloads/locked.mp4')).rejects.toBe(
+      '无法删除本地文件 /downloads/locked.mp4',
+    )
+    expect(downloads.jobs).toHaveLength(1)
+    expect(library.getItem('item-1')?.localPath).toBe('/downloads/locked.mp4')
   })
 })

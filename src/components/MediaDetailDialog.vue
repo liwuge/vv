@@ -61,6 +61,7 @@ const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNA
 const coverFailed = ref(false)
 const deleting = ref(false)
 const deleteStage = ref(false)
+const deleteLocalFile = ref(false)
 const deleteError = ref('')
 
 const playable = computed(() => (item.value ? Boolean(ui.playableUrlFor(item.value)) : false))
@@ -103,14 +104,20 @@ watch(
     coverFailed.value = false
     deleting.value = false
     deleteStage.value = false
+    deleteLocalFile.value = false
     deleteError.value = ''
   },
 )
+
+watch(deleteStage, (open) => {
+  if (!open) deleteLocalFile.value = false
+})
 
 function resetDialogState(): void {
   deleteError.value = ''
   deleting.value = false
   deleteStage.value = false
+  deleteLocalFile.value = false
 }
 
 function close(): void {
@@ -414,9 +421,13 @@ async function viewQueue(): Promise<void> {
 async function remove(): Promise<void> {
   if (!item.value) return
   const current = item.value
+  const deleteFile = deleteLocalFile.value && Boolean(current.localPath?.trim())
   deleting.value = true
   deleteError.value = ''
   try {
+    if (deleteFile) {
+      await downloads.deleteLocalFileForItem(current.id, current.localPath!)
+    }
     if (isHidden.value) {
       const removed = await hidden.removeHidden(current.id)
       if (!removed) {
@@ -427,7 +438,7 @@ async function remove(): Promise<void> {
       return
     }
     await library.removeItem(current.id)
-    toast.success('已从资料库删除该项目')
+    toast.success(deleteFile ? '已从资料库删除该项目，本地文件已删除' : '已从资料库删除该项目')
     resetDialogState()
     ui.closeDetail()
   } catch (error) {
@@ -787,8 +798,25 @@ onBeforeUnmount(() => {
 
       <div v-if="deleteStage" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
         <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定从隐藏空间永久删除“{{ item.title }}”吗？删除后无法恢复，也不会回到资料库。</p>
-        <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？已下载到本地的文件不会被删除。</p>
-        <p v-if="deleteError" class="mt-1 text-[11.5px] text-destructive">{{ deleteError }}</p>
+        <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？</p>
+        <label
+          v-if="item.localPath"
+          class="mt-2.5 flex cursor-pointer items-start gap-2 rounded-[5px] border border-border bg-background/60 px-2.5 py-2 text-[11.5px] leading-[18px] text-foreground"
+        >
+          <input
+            v-model="deleteLocalFile"
+            type="checkbox"
+            class="mt-0.5 size-4 shrink-0 accent-primary"
+            :disabled="deleting"
+            data-vv-detail-delete-local-file
+          />
+          <span class="min-w-0">
+            <span class="block font-medium">同时删除已下载的本地文件</span>
+            <span class="mt-0.5 block break-all font-mono text-[11px] text-muted-foreground">{{ item.localPath }}</span>
+            <span class="mt-0.5 block text-destructive">文件会从磁盘删除，无法恢复。</span>
+          </span>
+        </label>
+        <p v-if="deleteError" class="mt-1 break-words text-[11.5px] text-destructive" role="alert" data-vv-detail-delete-error>{{ deleteError }}</p>
         <div class="mt-2.5 flex justify-end gap-2">
           <UiButton variant="outline" size="sm" :disabled="deleting" @click="deleteStage = false">保留项目</UiButton>
           <UiButton variant="destructive" size="sm" :disabled="deleting" @click="remove()">

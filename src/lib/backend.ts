@@ -65,6 +65,8 @@ export interface VvBackend {
   startDownload(request: DownloadRequest): Promise<DownloadJob>
   cancelDownload(id: string): Promise<void>
   removeDownload(id: string, deleteFile: boolean): Promise<void>
+  /** 删除条目已下载的单个本地文件；文件不存在也视为成功。 */
+  deleteLocalFile(path: string): Promise<void>
   subscribeDownloads(listener: (job: DownloadJob) => void): Promise<() => void>
   openExternal(url: string): Promise<void>
   revealPath(path: string): Promise<void>
@@ -472,6 +474,10 @@ function createWebBackend(): VvBackend {
       jobs.delete(id)
     },
 
+    async deleteLocalFile(_path) {
+      // Browser preview has no real local filesystem to touch.
+    },
+
     async subscribeDownloads(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -656,6 +662,10 @@ function createTauriBackend(): VvBackend {
 
     async removeDownload(id, deleteFile) {
       await invoke('remove_download', { id, deleteFile })
+    },
+
+    async deleteLocalFile(path) {
+      await invoke('delete_local_file', { path })
     },
 
     async subscribeDownloads(listener) {

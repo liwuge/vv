@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { CircleAlert, Film, Link2, LoaderCircle, Plus, Sparkles } from '@lucide/vue'
 import type { ResolveResult, SourceId } from '@/lib/types'
-import { SOURCE_META, detectSource, normalizeLinkInput } from '@/lib/sources'
+import { SOURCE_META, detectSource, splitLinkInputs } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
@@ -19,10 +19,20 @@ const link = ref('')
 const preview = ref<ResolveResult | null>(null)
 const formError = ref('')
 const submitting = ref(false)
+const batchFailures = ref<Array<{ link: string; message: string }>>([])
+const importProgress = ref<{ done: number; total: number } | null>(null)
 
-const detectedSource = computed<SourceId>(() => detectSource(link.value.trim()))
+const links = computed(() => splitLinkInputs(link.value))
+const inputRows = computed(() => Math.min(6, Math.max(3, links.value.length + 1)))
+const inputPlaceholder = [
+  '每行一个链接，可一次导入多条',
+  'https://x.com/…',
+  'https://www.instagram.com/reel/…',
+  'https://www.youtube.com/watch?v=…',
+].join('\n')
+const detectedSource = computed<SourceId>(() => detectSource(links.value[0] || ''))
 const detectedMeta = computed(() => SOURCE_META[detectedSource.value])
-const canSubmit = computed(() => Boolean(link.value.trim()) && !submitting.value)
+const canSubmit = computed(() => links.value.length > 0 && !submitting.value)
 
 watch(
   () => ui.importOpen,
@@ -31,47 +41,91 @@ watch(
     link.value = ui.importPrefill
     preview.value = null
     formError.value = ''
+    batchFailures.value = []
+    importProgress.value = null
     submitting.value = false
   },
   { immediate: true },
 )
 
-watch(link, (value) => {
+watch(link, () => {
   formError.value = ''
-  if (preview.value && normalizeLinkInput(value) !== preview.value.sourceUrl) {
+  batchFailures.value = []
+  if (preview.value && (links.value.length !== 1 || links.value[0] !== preview.value.sourceUrl)) {
     preview.value = null
   }
 })
 
 async function previewNow() {
-  if (!link.value.trim()) {
+  if (links.value.length === 0) {
     formError.value = '请先粘贴一个链接'
     return
   }
-  if (/^magnet:/i.test(link.value.trim()) && !link.value.includes('btih:')) {
+  if (links.value.length > 1) {
+    formError.value = '解析预览一次只能查看一条链接，多条链接可以直接导入'
+    return
+  }
+  const single = links.value[0]
+  if (/^magnet:/i.test(single) && !single.includes('btih:')) {
     formError.value = '磁力链接缺少 btih 哈希'
     return
   }
   formError.value = ''
-  const result = await ui.resolvePreview(link.value)
+  const result = await ui.resolvePreview(single)
   if (result) { preview.value = result }
 }
 
 async function submit() {
   if (!canSubmit.value) return
-  if (/^magnet:/i.test(link.value.trim()) && !preview.value && !link.value.includes('btih:')) {
-    formError.value = '磁力链接缺少 btih 哈希'
+  const targets = links.value
+  if (targets.length === 1) {
+    const single = targets[0]
+    if (/^magnet:/i.test(single) && !preview.value && !single.includes('btih:')) {
+      formError.value = '磁力链接缺少 btih 哈希'
+      return
+    }
+    submitting.value = true
+    formError.value = ''
+    try {
+      await ui.importLink(single, preview.value || undefined)
+    } catch (error) {
+      formError.value = errorMessage(error)
+    } finally {
+      submitting.value = false
+    }
     return
   }
+
   submitting.value = true
   formError.value = ''
+  batchFailures.value = []
+  importProgress.value = { done: 0, total: targets.length }
   try {
-    await ui.importLink(link.value, preview.value || undefined)
+    const result = await ui.importLinks(targets.join('\n'), (done, total) => {
+      importProgress.value = { done, total }
+    })
+    if (result.failures.length) {
+      // Keep only the failed lines so a retry cannot import the successful
+      // ones a second time. Wait for the link watcher before restoring errors.
+      link.value = result.failures.map((failure) => failure.link).join('\n')
+      await nextTick()
+      batchFailures.value = result.failures
+    } else {
+      ui.closeImport()
+    }
   } catch (error) {
     formError.value = errorMessage(error)
   } finally {
     submitting.value = false
+    importProgress.value = null
   }
+}
+
+function onLinkKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey)) return
+  event.preventDefault()
+  if (ui.resolving || submitting.value) return
+  void submit()
 }
 </script>
 
@@ -79,7 +133,7 @@ async function submit() {
   <BaseDialog
     :open="ui.importOpen"
     title="导入链接"
-    description="粘贴来源页、视频直链或磁力链接，保存为一个媒体项目。"
+    description="粘贴来源页、视频直链或磁力链接，每行一个，可一次导入多条。"
     size="lg"
     :icon="Link2"
     @update:open="(value) => !value && ui.closeImport()"
@@ -89,6 +143,15 @@ async function submit() {
         <div class="mb-1.5 flex items-center justify-between gap-2">
           <label for="vv-import-link" class="text-[12px] font-medium text-foreground">链接地址</label>
           <span
+            v-if="links.length > 1"
+            class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+            :title="`将逐条导入 ${links.length} 条链接`"
+          >
+            <Link2 class="size-3" />
+            {{ links.length }} 条链接
+          </span>
+          <span
+            v-else
             class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground"
             :title="`将按 ${detectedMeta.label} 来源导入`"
           >
@@ -99,26 +162,41 @@ async function submit() {
         <UiTextarea
           id="vv-import-link"
           v-model="link"
-          :rows="3"
+          :rows="inputRows"
+          :disabled="submitting"
           :invalid="Boolean(formError)"
           class="font-mono text-[12px] leading-5"
-          placeholder="https://x.com/…   https://www.instagram.com/reel/…   https://www.youtube.com/watch?v=…   https://t.me/…"
+          :placeholder="inputPlaceholder"
           spellcheck="false"
           autocomplete="off"
           :title="settings.settings.autoResolveOnImport
-            ? '导入时自动解析标题、封面与媒体地址，也可先解析预览。支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接；一次导入一个链接。'
-            : '导入时自动解析已关闭：将先保存链接与占位信息，之后可在详情页手动解析。支持 X / Twitter、Instagram、Telegram、missav.ai、YouTube / TikTok / Bilibili 等 yt-dlp 站点、普通网页与视频直链，以及带 btih 哈希的磁力链接；一次导入一个链接。'"
-          @keydown.enter.exact.prevent="submit"
+            ? '每行一个链接，可一次导入多条。导入时会自动解析标题、封面与媒体地址；单条链接可先解析预览。'
+            : '每行一个链接，可一次导入多条。导入时自动解析已关闭：将先保存链接与占位信息，之后可在详情页手动解析。'"
+          @keydown="onLinkKeydown"
         />
       </div>
 
       <div
-        v-if="formError"
+        v-if="formError || batchFailures.length"
         class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"
         role="alert"
       >
         <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
-        <span>{{ formError }}</span>
+        <div class="min-w-0 space-y-1">
+          <p v-if="formError">{{ formError }}</p>
+          <template v-if="batchFailures.length">
+            <p>{{ batchFailures.length }} 条链接未导入，已保留在输入框中，请修改后重试：</p>
+            <ul class="space-y-1">
+              <li
+                v-for="(failure, index) in batchFailures"
+                :key="`${failure.link}-${index}`"
+                class="line-clamp-2 break-all"
+              >
+                {{ failure.link }} — {{ failure.message }}
+              </li>
+            </ul>
+          </template>
+        </div>
       </div>
 
       <div v-if="preview" class="overflow-hidden rounded-[6px] border border-border bg-muted/30">
@@ -163,7 +241,7 @@ async function submit() {
 
     <template #footer>
       <UiButton variant="outline" :disabled="submitting" @click="ui.closeImport()">取消</UiButton>
-      <UiButton variant="outline" :disabled="!link.trim() || ui.resolving || submitting" @click="previewNow()">
+      <UiButton variant="outline" :disabled="links.length !== 1 || ui.resolving || submitting" @click="previewNow()">
         <LoaderCircle v-if="ui.resolving" class="size-3.5 animate-spin" />
         <Sparkles v-else class="size-3.5" />
         {{ ui.resolving ? '解析中…' : '解析预览' }}
@@ -171,7 +249,15 @@ async function submit() {
       <UiButton :disabled="!canSubmit || ui.resolving" @click="submit()">
         <LoaderCircle v-if="submitting" class="size-3.5 animate-spin" />
         <Plus v-else class="size-3.5" />
-        {{ submitting ? '正在导入…' : '导入资料库' }}
+        {{
+          submitting
+            ? importProgress
+              ? `正在导入 ${importProgress.done}/${importProgress.total}…`
+              : '正在导入…'
+            : links.length > 1
+              ? `导入 ${links.length} 条`
+              : '导入资料库'
+        }}
       </UiButton>
     </template>
   </BaseDialog>

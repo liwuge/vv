@@ -24,6 +24,7 @@ import {
   parseMagnet,
   playableMediaUrl,
   resolveLinkLocally,
+  splitLinkInputs,
 } from '@/lib/sources'
 import { formatBytes, formatDuration, formatDurationInput, parseDurationInput, splitList, truncate } from '@/lib/utils'
 import { isLegacyDemoItem } from '@/lib/legacySamples'
@@ -38,6 +39,20 @@ describe('link normalization and source detection', () => {
     expect(normalizeLinkInput('x.com/demo/status/123')).toBe('https://x.com/demo/status/123')
     expect(normalizeLinkInput('//cdn.example.com/video.mp4')).toBe('https://cdn.example.com/video.mp4')
     expect(normalizeLinkInput(MAGNET)).toBe(MAGNET)
+  })
+
+  it('splits pasted links by line, normalizes them, and folds duplicates', () => {
+    expect(
+      splitLinkInputs(
+        ' https://example.com/a \n\n x.com/demo/status/123\r\n<https://example.com/a>\n https://example.com/b ',
+      ),
+    ).toEqual([
+      'https://example.com/a',
+      'https://x.com/demo/status/123',
+      'https://example.com/b',
+    ])
+    expect(splitLinkInputs('  \n\r\n\t')).toEqual([])
+    expect(splitLinkInputs(`${MAGNET}\n${MAGNET}`)).toEqual([MAGNET])
   })
 
   it.each([

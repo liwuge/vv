@@ -14,6 +14,7 @@ const backend = vi.hoisted(() => ({
   getHlsProxyUrl: vi.fn(),
   startDownload: vi.fn(),
   listDownloads: vi.fn(),
+  deleteLocalFile: vi.fn(),
   subscribeDownloads: vi.fn(),
 }))
 
@@ -109,6 +110,7 @@ beforeEach(() => {
   backend.getHlsProxyUrl.mockReset().mockImplementation(async (url: string) => url)
   backend.startDownload.mockReset().mockImplementation(async (request: DownloadRequest) => makeJob(request))
   backend.listDownloads.mockReset().mockResolvedValue([])
+  backend.deleteLocalFile.mockReset().mockResolvedValue(undefined)
   backend.subscribeDownloads.mockReset().mockResolvedValue(() => {})
 })
 
@@ -310,5 +312,49 @@ describe('MediaDetailDialog inline video', () => {
     expect(document.querySelector('[data-vv-inline-video] video')?.getAttribute('src')).toBe(
       'http://127.0.0.1:5000/hls/retry/master.m3u8',
     )
+  })
+})
+describe('MediaDetailDialog local file deletion', () => {
+  it('offers to delete the downloaded file but keeps it by default', async () => {
+    const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })
+    await mountDialog([item])
+    const ui = useUiStore()
+    ui.openDetail(item.id)
+    await settle()
+
+    click(buttonByText(document.body, '删除项目')!)
+    await settle(2)
+    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-detail-delete-local-file]')
+    expect(checkbox).not.toBeNull()
+    expect(checkbox?.checked).toBe(false)
+    expect(document.body.textContent).toContain('/Downloads/clip.mp4')
+    expect(document.body.textContent).toContain('同时删除已下载的本地文件')
+
+    click(buttonByText(document.body, '确认删除')!)
+    await settle(8)
+    expect(backend.deleteLocalFile).not.toHaveBeenCalled()
+    expect(useLibraryStore().getItem(item.id)).toBeUndefined()
+    expect(useToastStore().messages.at(-1)?.message).toBe('已从资料库删除该项目')
+  })
+
+  it('deletes the downloaded file when the checkbox is selected', async () => {
+    const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })
+    await mountDialog([item])
+    const ui = useUiStore()
+    ui.openDetail(item.id)
+    await settle()
+
+    click(buttonByText(document.body, '删除项目')!)
+    await settle(2)
+    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-detail-delete-local-file]')!
+    checkbox.checked = true
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    click(buttonByText(document.body, '确认删除')!)
+    await settle(8)
+
+    expect(backend.deleteLocalFile).toHaveBeenCalledWith('/Downloads/clip.mp4')
+    expect(useLibraryStore().getItem(item.id)).toBeUndefined()
+    expect(useToastStore().messages.at(-1)?.message).toBe('已从资料库删除该项目，本地文件已删除')
   })
 })

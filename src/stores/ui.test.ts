@@ -438,3 +438,85 @@ describe('importing an image-only Instagram carousel', () => {
     expect(saved.find((entry) => entry.id === result.id)?.images).toEqual(images)
   })
 })
+
+describe('importing multiple links', () => {
+  it('imports each unique new link in one batch, dedupes existing links, and reports progress', async () => {
+    const library = useLibraryStore()
+    const settings = useSettingsStore()
+    const ui = useUiStore()
+    settings.settings.autoResolveOnImport = false
+    mockBackend.saveLibrary.mockClear()
+
+    const progress: Array<[number, number]> = []
+    const result = await ui.importLinks(
+      [
+        'https://example.com/new-one',
+        'x.com/demo/status/987654321',
+        '',
+        'https://example.com/new-one',
+        item.sourceUrl,
+      ].join('\n'),
+      (done, total) => progress.push([done, total]),
+    )
+    await library.flush()
+
+    expect(result.imported.map((entry) => entry.sourceUrl)).toEqual([
+      'https://example.com/new-one',
+      'https://x.com/demo/status/987654321',
+    ])
+    expect(result.duplicateCount).toBe(1)
+    expect(result.failures).toEqual([])
+    expect(progress).toEqual([
+      [0, 3],
+      [1, 3],
+      [2, 3],
+      [3, 3],
+    ])
+    expect(library.items).toHaveLength(3)
+    expect(mockBackend.saveLibrary).toHaveBeenCalledTimes(1)
+    expect(useToastStore().messages.at(-1)?.message).toBe('已添加 2 个项目到资料库，跳过 1 条已有链接')
+  })
+
+  it('keeps importing valid links when one magnet is malformed and reports the bad line', async () => {
+    const library = useLibraryStore()
+    const settings = useSettingsStore()
+    const ui = useUiStore()
+    settings.settings.autoResolveOnImport = false
+    const invalidMagnet = 'magnet:?xt=urn:btih:not-a-valid-hash&=broken'
+
+    const result = await ui.importLinks(
+      ['https://example.com/new-two', invalidMagnet, 'https://example.com/new-three'].join('\n'),
+    )
+
+    expect(result.imported).toHaveLength(2)
+    expect(result.failures).toEqual([
+      { link: invalidMagnet, message: '磁力链接格式不完整：缺少 btih 哈希或参数' },
+    ])
+    expect(library.items).toHaveLength(3)
+    expect(useToastStore().messages.at(-1)?.message).toBe('已添加 2 个项目到资料库，1 条未导入')
+  })
+
+  it('counts links as duplicates when resolution maps them to the same canonical URL', async () => {
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/same/',
+      title: '同一个帖子',
+      performers: [],
+      tags: [],
+      warnings: [],
+    })
+
+    const result = await ui.importLinks(
+      'https://instagram.com/p/same/\nhttps://www.instagram.com/p/same/?utm_source=copy',
+    )
+
+    expect(mockBackend.resolveUrl).toHaveBeenCalledTimes(2)
+    expect(result.imported).toHaveLength(1)
+    expect(result.imported[0]?.sourceUrl).toBe('https://www.instagram.com/p/same/')
+    expect(result.duplicateCount).toBe(1)
+    expect(library.items).toHaveLength(2)
+    expect(useToastStore().messages.at(-1)?.message).toBe('已添加 1 个项目到资料库，跳过 1 条已有链接')
+  })
+})

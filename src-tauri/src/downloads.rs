@@ -312,6 +312,30 @@ pub async fn remove_download(
     Ok(())
 }
 
+/// Delete one completed local file on behalf of an item. Missing files are okay;
+/// directories and symlinks are rejected so a recorded path can never remove a
+/// folder or follow a link unexpectedly. This keeps the old download record for
+/// the failure case so the user can still see/retry the attachment.
+pub async fn delete_local_file(path: String) -> Result<(), String> {
+    let path = crate::expand_tilde(path.trim())?;
+    if !path.is_absolute() {
+        return Err("只能删除绝对路径的本地文件。".into());
+    }
+    let metadata = match fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法访问本地文件 {}：{error}", path.display())),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(format!("只能删除本地文件（不支持文件夹或符号链接）：{}", path.display()));
+    }
+    match fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("无法删除本地文件 {}：{error}", path.display())),
+    }
+}
+
 async fn abort_task(app: &AppHandle, id: &str) {
     let handle = app.state::<DownloadState>().tasks.lock().await.remove(id);
     if let Some(handle) = handle {
@@ -1307,6 +1331,54 @@ mod tests {
         }
         assert_eq!(jobs["cancelled"].status, "cancelled");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_local_file_removes_regular_files_and_leaves_directories() {
+        let dir = std::env::temp_dir().join(format!("vv-delete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("video.mp4");
+        std::fs::write(&file, b"video").unwrap();
+        let file_arg = file.to_string_lossy().into_owned();
+        let dir_arg = dir.to_string_lossy().into_owned();
+
+        delete_local_file(file_arg.clone()).await.unwrap();
+        assert!(!file.exists());
+        // Repeating the request after the file vanished is harmless.
+        delete_local_file(file_arg).await.unwrap();
+        let error = delete_local_file(dir_arg).await.unwrap_err();
+        assert!(error.contains("不支持文件夹或符号链接"));
+        assert!(dir.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_local_file_rejects_symlinks_without_removing_their_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("vv-symlink-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("keep.mp4");
+        let link = dir.join("link.mp4");
+        std::fs::write(&target, b"keep").unwrap();
+        symlink(&target, &link).unwrap();
+
+        let error = delete_local_file(link.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(error.contains("不支持文件夹或符号链接"));
+        assert!(target.exists());
+        assert!(link.symlink_metadata().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_local_file_requires_an_absolute_path() {
+        let error = delete_local_file("relative/video.mp4".into())
+            .await
+            .unwrap_err();
+        assert!(error.contains("绝对路径"));
     }
 }
 
