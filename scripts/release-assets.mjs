@@ -153,11 +153,11 @@ function matchesAsset(asset, expected) {
   )
 }
 
-function fileExpected(path) {
+function fileExpected(path, name = basename(path)) {
   const data = readFileSync(path)
   if (data.length === 0) throw new Error("拒绝上传空文件：" + path)
   return {
-    name: basename(path),
+    name,
     size: data.length,
     sha256: sha256(data),
     data,
@@ -260,8 +260,8 @@ async function verifyAssets(context, releaseId, expectedAssets) {
   throw new Error("上传后核对失败。")
 }
 
-async function uploadFiles(context, releaseId, paths) {
-  const expectedAssets = paths.map((path) => fileExpected(path))
+async function uploadFiles(context, releaseId, assets) {
+  const expectedAssets = assets.map((asset) => fileExpected(asset.path, asset.name))
   const names = new Set()
   for (const expected of expectedAssets) {
     if (names.has(expected.name)) throw new Error("上传列表有重名文件：" + expected.name)
@@ -279,26 +279,30 @@ async function uploadFiles(context, releaseId, paths) {
   return expectedAssets
 }
 
-function expectedPathsForBuild({ version, platform, arch, target, root }) {
+export function expectedAssetsForBuild({ version, platform, arch, target, root }) {
   const bundleRoot = resolve(root, "src-tauri", "target", target, "release", "bundle")
+  const asset = (path, name = basename(path)) => ({ path, name })
   if (platform === "macos") {
     const fileArch = arch === "arm64" || arch === "aarch64" ? "aarch64" : arch === "x64" || arch === "x86_64" ? "x64" : null
     if (!fileArch) throw new Error("未知 macOS 架构：" + arch)
     const prefix = "vv_" + version + "_" + fileArch
     return [
-      resolve(bundleRoot, "dmg", prefix + ".dmg"),
-      resolve(bundleRoot, "macos", prefix + ".app.tar.gz"),
-      resolve(bundleRoot, "macos", prefix + ".app.tar.gz.sig"),
+      asset(resolve(bundleRoot, "dmg", prefix + ".dmg")),
+      // Tauri names the macOS updater archive vv.app.tar.gz without version or
+      // arch. tauri-action used to rename it on upload; keep that release name
+      // here while reading the file from the path Tauri actually writes.
+      asset(resolve(bundleRoot, "macos", "vv.app.tar.gz"), prefix + ".app.tar.gz"),
+      asset(resolve(bundleRoot, "macos", "vv.app.tar.gz.sig"), prefix + ".app.tar.gz.sig"),
     ]
   }
   if (platform === "windows") {
     if (arch !== "x64" && arch !== "x86_64") throw new Error("未知 Windows 架构：" + arch)
     const prefix = "vv_" + version + "_x64"
     return [
-      resolve(bundleRoot, "nsis", prefix + "-setup.exe"),
-      resolve(bundleRoot, "nsis", prefix + "-setup.exe.sig"),
-      resolve(bundleRoot, "msi", prefix + "_en-US.msi"),
-      resolve(bundleRoot, "msi", prefix + "_en-US.msi.sig"),
+      asset(resolve(bundleRoot, "nsis", prefix + "-setup.exe")),
+      asset(resolve(bundleRoot, "nsis", prefix + "-setup.exe.sig")),
+      asset(resolve(bundleRoot, "msi", prefix + "_en-US.msi")),
+      asset(resolve(bundleRoot, "msi", prefix + "_en-US.msi.sig")),
     ]
   }
   throw new Error("未知平台：" + platform)
@@ -430,13 +434,13 @@ async function main() {
     const platform = requiredOption(values, "platform", process.env.RELEASE_PLATFORM)
     const arch = requiredOption(values, "arch", process.env.RELEASE_ARCH)
     const target = requiredOption(values, "target", process.env.RELEASE_TARGET)
-    const paths = expectedPathsForBuild({ version, platform, arch, target, root: values.root || process.cwd() })
-    const missing = paths.filter((path) => !existsSync(path))
+    const assets = expectedAssetsForBuild({ version, platform, arch, target, root: values.root || process.cwd() })
+    const missing = assets.filter((asset) => !existsSync(asset.path))
     if (missing.length > 0) {
-      throw new Error("找不到本次构建产物：\n" + missing.map((path) => "  " + path).join("\n"))
+      throw new Error("找不到本次构建产物：\n" + missing.map((asset) => "  " + asset.path).join("\n"))
     }
-    console.log("准备上传 " + platform + "/" + arch + "（" + paths.map((path) => relative(process.cwd(), path)).join("、") + "）")
-    await uploadFiles(context, releaseId, paths)
+    console.log("准备上传 " + platform + "/" + arch + "（" + assets.map((asset) => relative(process.cwd(), asset.path)).join("、") + "）")
+    await uploadFiles(context, releaseId, assets)
     return
   }
   if (command === "upload-files") {
@@ -446,7 +450,7 @@ async function main() {
     for (const file of files) {
       if (!existsSync(file)) throw new Error("要上传的文件不存在：" + file)
     }
-    await uploadFiles(context, releaseId, files)
+    await uploadFiles(context, releaseId, files.map((path) => ({ path })))
     return
   }
   if (command === "manifest") {
