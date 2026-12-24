@@ -17,6 +17,7 @@ import type { MediaItem } from '@/lib/types'
 import { SOURCE_META, isImageOnlyMedia, playableMediaUrl } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
 import { DEMO_MODE } from '@/lib/demo'
+import { getBackend } from '@/lib/backend'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
@@ -39,6 +40,8 @@ const emit = defineEmits<{
   delete: []
   hide: []
 }>()
+
+const readonly = getBackend().kind === 'remote'
 
 const coverFailed = ref(false)
 watch(
@@ -157,7 +160,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         </UiButton>
 
         <UiButton
-          v-if="!item.localPath && canDownload"
+          v-if="!readonly && !item.localPath && canDownload"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
@@ -169,7 +172,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           <Download v-else class="size-3.5" />
         </UiButton>
         <UiButton
-          v-else-if="item.localPath"
+          v-else-if="!readonly && item.localPath"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
@@ -181,6 +184,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         </UiButton>
 
         <UiButton
+          v-if="!readonly"
           variant="ghost"
           size="icon-sm"
           class="size-7 focus-visible:ring-white/70"
@@ -195,7 +199,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         </UiButton>
 
         <UiButton
-          v-if="!DEMO_MODE"
+          v-if="!DEMO_MODE && !readonly"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
@@ -208,6 +212,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
         </UiButton>
 
         <UiButton
+          v-if="!readonly"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
@@ -218,6 +223,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           <Pencil class="size-3.5" />
         </UiButton>
         <UiButton
+          v-if="!readonly"
           variant="ghost"
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-destructive/25 hover:text-red-200 focus-visible:ring-white/70"

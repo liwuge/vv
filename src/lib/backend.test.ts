@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSettings, DownloadJob, MediaItem } from './types'
 
-import { getBackend } from './backend'
+import { createRemoteBackend, getBackend } from './backend'
 
 const request = {
   itemId: 'item-web',
@@ -22,6 +22,8 @@ const settings: AppSettings = {
   autoLockMinutes: 30,
   xYtdlpPath: '',
   xFfmpegPath: '',
+  lanServerEnabled: false,
+  lanServerPort: 17890,
 }
 
 beforeEach(() => {
@@ -30,6 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('browser preview download simulation', () => {
@@ -218,6 +221,39 @@ describe('browser preview network info', () => {
     const web = backend.getNetworkInfo('web')
     await vi.advanceTimersByTimeAsync(200)
     expect(await web).toMatchObject({ ...first, source: 'web' })
+  })
+})
+
+describe('LAN read-only backend', () => {
+  it('resolves LAN media endpoints against the page origin and sends same-origin credentials', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [{
+      id: 'video 1', title: '局域网视频', source: 'web', sourceUrl: 'https://example.com/video-1',
+      playbackUrl: '/api/media/video%201', performers: [], tags: [],
+      addedAt: '2026-12-24T00:00:00.000Z', updatedAt: '2026-12-24T00:00:00.000Z',
+    }] })
+    vi.stubGlobal('fetch', fetchMock)
+    const remote = createRemoteBackend()
+    expect(remote.kind).toBe('remote')
+    const items = await remote.loadLibrary()
+    expect(items?.[0].playbackUrl).toBe(new URL('/api/media/video%201', window.location.origin).toString())
+    expect(fetchMock).toHaveBeenCalledWith('/api/library', expect.objectContaining({ credentials: 'same-origin' }))
+    await expect(remote.saveLibrary([])).rejects.toThrow('局域网浏览器仅可查看和播放')
+  })
+
+  it('logs in through the host password and reports a rejected password', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ authenticated: true }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ authenticated: true }) })
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: '访问密码不正确，请重试' }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const remote = createRemoteBackend()
+    await expect(remote.accessSessionActive?.()).resolves.toBe(true)
+    await remote.unlockAccess('page password')
+    expect(fetchMock.mock.calls[1]).toEqual(['/api/login', expect.objectContaining({
+      method: 'POST', credentials: 'same-origin', body: JSON.stringify({ password: 'page password' }),
+    })])
+    await expect(remote.unlockAccess('wrong password')).rejects.toThrow('访问密码不正确，请重试')
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ password: 'wrong password' }))
   })
 })
 

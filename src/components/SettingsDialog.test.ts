@@ -17,6 +17,9 @@ const backend = vi.hoisted(() => ({
   importInstagramCookiesFromBrowser: vi.fn(),
   saveSettings: vi.fn(),
   loadSettings: vi.fn(),
+  lanAccessStatus: vi.fn(),
+  lanAccessStart: vi.fn(),
+  lanAccessStop: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
@@ -93,6 +96,9 @@ beforeEach(() => {
   backend.importInstagramCookiesFromBrowser.mockReset()
   backend.saveSettings.mockReset().mockResolvedValue(undefined)
   backend.loadSettings.mockReset().mockResolvedValue(null)
+  backend.lanAccessStatus.mockReset().mockResolvedValue({ running: false, port: 0, urls: [], error: null })
+  backend.lanAccessStart.mockReset()
+  backend.lanAccessStop.mockReset().mockResolvedValue({ running: false, port: 0, urls: [], error: null })
 })
 
 afterEach(() => {
@@ -329,6 +335,53 @@ describe('SettingsDialog X tool downloads', () => {
     expect(backend.importXCookiesFromBrowser).toHaveBeenLastCalledWith('edge')
     expect(document.body.textContent).toContain('无法读取 Chrome Cookie：钥匙串授权被拒绝')
     expect(document.body.textContent).not.toContain('从 Edge 读取 X Cookie 失败')
+  })
+})
+
+describe('SettingsDialog LAN access', () => {
+  it('validates the port, starts the listener, shows both URLs, and stops without forgetting the chosen port', async () => {
+    backend.lanAccessStart.mockResolvedValue({ running: true, port: 18080, urls: ['http://192.168.50.8:18080', 'http://127.0.0.1:18080'], error: null })
+    backend.lanAccessStop.mockResolvedValue({ running: false, port: 0, urls: [], error: null })
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('security')
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('#vv-settings-lan-port')!
+    expect(document.querySelector('[data-vv-lan-access]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-lan-access]')?.textContent).toContain('请只在可信局域网中开启')
+    input.value = '700'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    click('[data-vv-lan-toggle]')
+    await settle()
+    expect(backend.lanAccessStart).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-vv-lan-access] [role="alert"]')?.textContent).toContain('1024 到 65535')
+    input.value = '18080'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    click('[data-vv-lan-toggle]')
+    await settle(6)
+    expect(backend.lanAccessStart).toHaveBeenCalledWith(18080)
+    expect(Array.from(document.querySelectorAll('[data-vv-lan-url]')).map((node) => node.textContent?.trim())).toEqual(['http://192.168.50.8:18080', 'http://127.0.0.1:18080'])
+    expect(document.querySelector('[data-vv-lan-toggle]')?.textContent).toContain('停止局域网访问')
+    expect(input.disabled).toBe(true)
+    click('[data-vv-lan-toggle]')
+    await settle(6)
+    expect(backend.lanAccessStop).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-vv-lan-url]')).toBeNull()
+    expect(input.value).toBe('18080')
+    expect(input.disabled).toBe(false)
+    expect(document.querySelector('[data-vv-lan-toggle]')?.textContent).toContain('开启局域网访问')
+  })
+
+  it('surfaces the desktop error and stays stopped when starting the listener fails', async () => {
+    backend.lanAccessStart.mockRejectedValue(new Error('无法监听局域网端口 17890：Permission denied'))
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('security')
+    await settle()
+    click('[data-vv-lan-toggle]')
+    await settle(6)
+    expect(document.querySelector('[data-vv-lan-access] [role="alert"]')?.textContent).toContain('无法监听局域网端口 17890')
+    expect(document.querySelector('[data-vv-lan-toggle]')?.textContent).toContain('开启局域网访问')
   })
 })
 

@@ -15,6 +15,7 @@ export const useAuthStore = defineStore('auth', () => {
   const needsSetup = computed(() => mode.value === 'setup')
 
   let initPromise: Promise<void> | null = null
+  let pendingLogout: Promise<void> | null = null
 
   async function init(): Promise<void> {
     if (mode.value !== 'loading' && mode.value !== 'error') return
@@ -28,6 +29,11 @@ export const useAuthStore = defineStore('auth', () => {
       mode.value = 'loading'
       error.value = ''
       try {
+        if (backend.accessSessionActive && (await backend.accessSessionActive())) {
+          // 局域网页面用桌面端签发的 HttpOnly 会话进入，无需再次输入电脑的访问密码。
+          mode.value = 'unlocked'
+          return
+        }
         const configured = await backend.accessConfigured()
         mode.value = configured ? 'locked' : 'setup'
       } catch (cause) {
@@ -70,6 +76,10 @@ export const useAuthStore = defineStore('auth', () => {
     busy.value = true
     error.value = ''
     try {
+      if (pendingLogout) {
+        await pendingLogout
+        pendingLogout = null
+      }
       await backend.unlockAccess(password)
       mode.value = 'unlocked'
       return true
@@ -114,6 +124,9 @@ export const useAuthStore = defineStore('auth', () => {
     if (mode.value === 'unlocked') {
       mode.value = 'locked'
       error.value = ''
+      if (backend.kind === 'remote' && backend.logoutAccess) {
+        pendingLogout = backend.logoutAccess().catch(() => {})
+      }
       // Do not clear busy here: an in-flight password change/unlock owns that
       // flag and will release it in its own finally block. Resetting it would
       // let a second credential operation overlap with the first.

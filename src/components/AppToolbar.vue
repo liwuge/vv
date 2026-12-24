@@ -26,6 +26,7 @@ const ui = useUiStore()
 const downloads = useDownloadsStore()
 const auth = useAuthStore()
 const updates = useUpdatesStore()
+const readonly = computed(() => ui.backendKind === 'remote')
 const showUpdateEntry = computed(() => updates.hasUpdateAvailable || updates.isInstalling)
 const updateEntryTitle = computed(() =>
   updates.isInstalling
@@ -92,7 +93,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <span class="text-[11.5px] font-medium tracking-[0.02em] text-muted-foreground">媒体资料库</span>
         </div>
         <span class="ml-1 rounded-[4px] border border-border bg-secondary px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.05em] text-muted-foreground">
-          LOCAL
+          {{ readonly ? 'LAN' : 'LOCAL' }}
         </span>
       </div>
     </div>
@@ -137,14 +138,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <PanelLeftOpen v-if="ui.sidebarCollapsed" class="size-[17px] stroke-[1.8]" />
           <PanelLeftClose v-else class="size-[17px] stroke-[1.8]" />
         </UiButton>
-        <UiButton size="sm" class="hidden h-8 px-2.5 md:inline-flex" @click="ui.openImport('')">
+        <UiButton v-if="!readonly" size="sm" class="hidden h-8 px-2.5 md:inline-flex" @click="ui.openImport('')">
           <Plus class="size-3.5" />
           导入链接
         </UiButton>
-        <UiButton size="icon" variant="ghost" class="size-8 md:hidden" aria-label="导入链接" title="导入链接" @click="ui.openImport('')">
+        <UiButton v-if="!readonly" size="icon" variant="ghost" class="size-8 md:hidden" aria-label="导入链接" title="导入链接" @click="ui.openImport('')">
           <Plus class="size-[17px]" />
         </UiButton>
         <UiButton
+          v-if="!readonly"
           variant="ghost"
           size="sm"
           class="inline-flex h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
@@ -156,6 +158,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         </UiButton>
 
         <button
+          v-if="!readonly"
           type="button"
           class="relative inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           :title="`下载队列，${downloads.activeCount} 个进行中`"
@@ -178,7 +181,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         </button>
 
         <button
-          v-if="showUpdateEntry"
+          v-if="showUpdateEntry && !readonly"
           type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-primary transition-colors outline-none hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring/40"
           :title="updateEntryTitle"
@@ -190,7 +193,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <span class="hidden sm:inline">{{ updates.isInstalling ? '更新中' : '有更新' }}</span>
         </button>
 
-        <UiButton size="icon" variant="ghost" class="size-8" aria-label="打开设置" title="设置" @click="ui.openSettings()">
+        <UiButton v-if="!readonly" size="icon" variant="ghost" class="size-8" aria-label="打开设置" title="设置" @click="ui.openSettings()">
           <Settings class="size-[17px] stroke-[1.8]" />
         </UiButton>
         <UiButton

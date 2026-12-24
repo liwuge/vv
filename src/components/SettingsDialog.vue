@@ -22,7 +22,7 @@ import {
   Sparkles,
   Sun,
 } from '@lucide/vue'
-import type { BrowserCookieSource, InstagramCookieStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
+import type { BrowserCookieSource, InstagramCookieStatus, LanAccessStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -135,6 +135,14 @@ const passwordDraft = reactive({ current: '', next: '', confirm: '' })
 const showPasswords = ref(false)
 const securityError = ref('')
 const changingPassword = ref(false)
+const lanSupported = computed(
+  () => ui.backendKind === 'tauri' && !DEMO_MODE && Boolean(backend.lanAccessStatus && backend.lanAccessStart && backend.lanAccessStop),
+)
+const lanStatus = ref<LanAccessStatus | null>(null)
+const lanPort = ref(String(DEFAULT_SETTINGS.lanServerPort))
+const lanLoading = ref(false)
+const lanBusy = ref(false)
+const lanError = ref('')
 
 const xStatus = ref<XStatus | null>(null)
 const xStatusLoading = ref(false)
@@ -218,6 +226,9 @@ function fillDraft(): void {
   draft.autoResolveOnImport = current.autoResolveOnImport !== false
   draft.autoLockMinutes = String(current.autoLockMinutes || DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = current.autoCheckUpdates !== false
+  lanPort.value = String(current.lanServerPort || DEFAULT_SETTINGS.lanServerPort)
+  lanStatus.value = null
+  lanError.value = ''
   draft.xYtdlpPath = current.xYtdlpPath || ''
   draft.xFfmpegPath = current.xFfmpegPath || ''
   for (const id of SOURCE_IDS) draft.proxyRules[id] = current.proxyRules?.[id] || ''
@@ -245,12 +256,14 @@ watch(
     fillDraft()
     void refreshXStatus()
     void refreshInstagramStatus()
+    void refreshLanAccess()
   },
   { immediate: true },
 )
 
 watch(tab, (value) => {
   if (value === 'x' && ui.settingsOpen) void refreshInstagramStatus()
+  if (value === 'security' && ui.settingsOpen) void refreshLanAccess()
 })
 
 function restoreDefaults(): void {
@@ -356,6 +369,65 @@ async function changeAccessPassword(): Promise<void> {
   passwordDraft.confirm = ''
   showPasswords.value = false
   toast.success('访问密码已更新')
+}
+
+function applyLanStatus(next: LanAccessStatus): void {
+  lanStatus.value = next
+  settings.settings.lanServerEnabled = next.running
+  if (next.port > 0) {
+    lanPort.value = String(next.port)
+    settings.settings.lanServerPort = next.port
+  }
+  lanError.value = next.error || ''
+}
+
+async function refreshLanAccess(): Promise<void> {
+  if (!lanSupported.value || lanLoading.value) return
+  lanLoading.value = true
+  lanError.value = ''
+  try {
+    applyLanStatus(await backend.lanAccessStatus!())
+  } catch (cause) {
+    lanError.value = xFailureMessage(cause, '读取局域网访问状态失败')
+  } finally {
+    lanLoading.value = false
+  }
+}
+
+async function toggleLanAccess(): Promise<void> {
+  if (lanBusy.value || lanLoading.value || !lanSupported.value) return
+  lanError.value = ''
+  const wasRunning = lanStatus.value?.running === true
+  let port = 0
+  if (!wasRunning) {
+    const value = Number(lanPort.value.trim())
+    if (!/^\d+$/.test(lanPort.value.trim()) || !Number.isInteger(value) || value < 1024 || value > 65535) {
+      lanError.value = '局域网端口需要是 1024 到 65535 之间的整数'
+      return
+    }
+    port = value
+  }
+  lanBusy.value = true
+  try {
+    const next = wasRunning
+      ? await backend.lanAccessStop!()
+      : await backend.lanAccessStart!(port)
+    applyLanStatus(next)
+    if (!next.error) toast.success(wasRunning ? '已停止局域网访问' : '局域网访问已开启')
+  } catch (cause) {
+    lanError.value = xFailureMessage(cause, wasRunning ? '停止局域网访问失败' : '开启局域网访问失败')
+  } finally {
+    lanBusy.value = false
+  }
+}
+
+async function copyLanUrl(url: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(url)
+    toast.success('已复制局域网地址')
+  } catch {
+    toast.error(new Error('无法写入剪贴板，请手动选择地址复制'), '无法复制')
+  }
 }
 
 function lockNow(): void {
@@ -1202,6 +1274,50 @@ onBeforeUnmount(() => {
                 <h3 class="text-[13.5px] font-semibold text-foreground">访问保护已启用</h3>
               </div>
             </div>
+          </section>
+
+          <section v-if="lanSupported" class="border-t border-border pt-4" data-vv-lan-access>
+            <div class="flex items-center gap-2">
+              <Globe class="size-4 text-muted-foreground" />
+              <h3 class="text-[13.5px] font-semibold text-foreground">局域网访问</h3>
+              <span
+                v-if="lanStatus?.running"
+                class="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400"
+              >
+                <CircleCheck class="size-3" /> 已开启
+              </span>
+            </div>
+            <p class="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">手机或同一局域网中的电脑，用浏览器打开下方地址，并使用电脑的访问密码登录。局域网浏览器仅可查看和播放。此地址使用 HTTP 明文传输，请只在可信局域网中开启。</p>
+            <div v-if="lanStatus?.running && lanStatus.urls.length" class="mt-3 space-y-2">
+              <div v-for="url in lanStatus.urls" :key="url" class="flex items-center gap-2 rounded-[6px] border border-border bg-muted/30 py-1.5 pr-1.5 pl-2.5">
+                <code class="min-w-0 grow break-all text-[12.5px] text-foreground" data-vv-lan-url>{{ url }}</code>
+                <UiButton variant="outline" size="sm" :aria-label="`复制地址 ${url}`" @click="copyLanUrl(url)">复制</UiButton>
+              </div>
+            </div>
+            <div class="mt-3 flex flex-wrap items-end gap-2">
+              <div>
+                <label for="vv-settings-lan-port" class="mb-1 block text-[12px] font-medium text-foreground">端口</label>
+                <UiInput
+                  id="vv-settings-lan-port"
+                  v-model="lanPort"
+                  type="number"
+                  min="1024"
+                  max="65535"
+                  step="1"
+                  inputmode="numeric"
+                  class="h-9 w-32 tabular-nums"
+                  :disabled="lanStatus?.running || lanBusy || lanLoading"
+                  title="可设置 1024–65535，默认 17890。端口更改在停止后重新开启时生效。"
+                />
+              </div>
+              <UiButton class="h-9" data-vv-lan-toggle :disabled="lanBusy || lanLoading" @click="toggleLanAccess()">
+                <LoaderCircle v-if="lanBusy || lanLoading" class="size-3.5 animate-spin" />
+                {{ lanBusy || lanLoading ? '处理中…' : lanStatus?.running ? '停止局域网访问' : '开启局域网访问' }}
+              </UiButton>
+            </div>
+            <p v-if="lanLoading && !lanStatus" class="mt-2 text-[12px] text-muted-foreground">正在读取状态…</p>
+            <p v-if="lanError" class="mt-2 rounded-[5px] border border-destructive/20 bg-destructive/6 px-3 py-2 text-[12px] text-destructive" role="alert">{{ lanError }}</p>
+            <p v-if="lanStatus?.running" class="mt-2 text-[12px] text-muted-foreground">隐藏窗口后访问仍会继续；退出 VV 后停止。</p>
           </section>
 
           <section>

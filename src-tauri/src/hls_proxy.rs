@@ -20,6 +20,7 @@ struct HlsSession {
     source: String,
     referer: Option<String>,
     origin: Option<String>,
+    remote: bool,
 }
 
 static PORT: OnceCell<u16> = OnceCell::const_new();
@@ -39,6 +40,33 @@ pub async fn proxy_url(
     source: &str,
     referer: Option<&str>,
 ) -> Result<String, String> {
+    let (sid, port) = register_session(app, url, source, referer, false).await?;
+    Ok(format!("http://127.0.0.1:{port}/hls/{sid}"))
+}
+
+/// Register a session for the cookie-protected LAN API. Playlists point to
+/// same-origin `/api/hls/...` URLs so the browser keeps its auth cookie.
+pub async fn remote_proxy_url(
+    app: &AppHandle,
+    url: &str,
+    source: &str,
+    referer: Option<&str>,
+) -> Result<String, String> {
+    let (sid, _) = register_session(app, url, source, referer, true).await?;
+    Ok(format!("/api/hls/{sid}"))
+}
+
+pub fn server_port() -> Option<u16> {
+    PORT.get().copied()
+}
+
+async fn register_session(
+    app: &AppHandle,
+    url: &str,
+    source: &str,
+    referer: Option<&str>,
+    remote: bool,
+) -> Result<(String, u16), String> {
     let url = url.trim();
     let parsed = Url::parse(url).map_err(|_| "HLS 地址无效".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -69,9 +97,10 @@ pub async fn proxy_url(
             source: source.to_string(),
             referer,
             origin,
+            remote,
         },
     );
-    Ok(format!("http://127.0.0.1:{port}/hls/{sid}"))
+    Ok((sid, port))
 }
 
 async fn start_server(app: AppHandle) -> Result<u16, String> {
@@ -317,7 +346,7 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
                 return Ok(());
             }
         };
-        let rewritten = rewrite_playlist(&text, &final_url, port, &sid);
+        let rewritten = rewrite_playlist(&text, &final_url, port, &sid, session.remote);
         write_http_response(
             &mut stream,
             200,
@@ -387,7 +416,7 @@ async fn read_request_head(stream: &mut TcpStream) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buffer).into_owned())
 }
 
-fn local_url(base: Option<&Url>, raw: &str, port: u16, sid: &str) -> String {
+fn proxied_url(base: Option<&Url>, raw: &str, port: u16, sid: &str, remote: bool) -> String {
     let parsed = match Url::parse(raw) {
         Ok(url) => url,
         Err(_) => match base.and_then(|base| base.join(raw).ok()) {
@@ -396,10 +425,19 @@ fn local_url(base: Option<&Url>, raw: &str, port: u16, sid: &str) -> String {
         },
     };
     let encoded = utf8_percent_encode(parsed.as_str(), NON_ALPHANUMERIC).to_string();
-    format!("http://127.0.0.1:{port}/hls/{sid}?u={encoded}")
+    if remote {
+        format!("/api/hls/{sid}?u={encoded}")
+    } else {
+        format!("http://127.0.0.1:{port}/hls/{sid}?u={encoded}")
+    }
 }
 
-fn rewrite_playlist(text: &str, base_url: &str, port: u16, sid: &str) -> String {
+#[cfg(test)]
+fn local_url(base: Option<&Url>, raw: &str, port: u16, sid: &str) -> String {
+    proxied_url(base, raw, port, sid, false)
+}
+
+fn rewrite_playlist(text: &str, base_url: &str, port: u16, sid: &str, remote: bool) -> String {
     let base = Url::parse(base_url).ok();
     let uri_re = Regex::new(r#"URI="([^"]+)""#).expect("URI attribute regex is valid");
     let mut out = String::with_capacity(text.len() + text.len() / 2);
@@ -418,7 +456,7 @@ fn rewrite_playlist(text: &str, base_url: &str, port: u16, sid: &str) -> String 
                 rewritten.push_str(&line[last..whole.start()]);
                 rewritten.push_str(&format!(
                     "URI=\"{}\"",
-                    local_url(base.as_ref(), raw, port, sid)
+                    proxied_url(base.as_ref(), raw, port, sid, remote)
                 ));
                 last = whole.end();
             }
@@ -426,7 +464,7 @@ fn rewrite_playlist(text: &str, base_url: &str, port: u16, sid: &str) -> String 
             out.push_str(&rewritten);
             out.push('\n');
         } else {
-            out.push_str(&local_url(base.as_ref(), line.trim(), port, sid));
+            out.push_str(&proxied_url(base.as_ref(), line.trim(), port, sid, remote));
             out.push('\n');
         }
     }
@@ -479,6 +517,7 @@ mod tests {
             "https://c.surrit.com/uuid/playlist.m3u8",
             4567,
             "sid",
+            false,
         );
         assert!(out.contains("#EXT-X-TOKEN:abc123"));
         let expected = format!(
@@ -500,6 +539,7 @@ mod tests {
             "https://c.surrit.com/uuid/720p/video.m3u8",
             4567,
             "sid",
+            false,
         );
         assert!(out.contains("URI=\"http://127.0.0.1:4567/hls/sid?u="));
         assert!(out.contains("http://127.0.0.1:4567/hls/sid?u="));
@@ -541,5 +581,20 @@ mod tests {
             utf8_percent_encode("https://c.surrit.com/root/seg.ts", NON_ALPHANUMERIC)
         );
         assert_eq!(relative, expected_relative);
+    }
+
+    #[test]
+    fn remote_playlists_keep_requests_on_the_lan_origin() {
+        let playlist = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4.0,\nseg.ts\n";
+        let out = rewrite_playlist(
+            playlist,
+            "https://c.surrit.com/uuid/720p/video.m3u8",
+            4567,
+            "sid",
+            true,
+        );
+        assert!(out.contains("URI=\"/api/hls/sid?u="));
+        assert!(out.lines().any(|line| line.starts_with("/api/hls/sid?u=")));
+        assert!(!out.contains("127.0.0.1"));
     }
 }

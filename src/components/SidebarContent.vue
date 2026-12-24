@@ -31,6 +31,7 @@ const library = useLibraryStore()
 const downloads = useDownloadsStore()
 const settings = useSettingsStore()
 const hidden = useHiddenStore()
+const readonly = ui.backendKind === 'remote'
 
 interface QuickEntry {
   id: QuickView
@@ -47,6 +48,9 @@ const quickEntries: QuickEntry[] = [
   { id: 'downloading', label: '下载中', icon: ArrowDownToLine },
   { id: 'untagged', label: '未加标签', icon: Tag },
 ]
+const visibleQuickEntries = computed(() =>
+  readonly ? quickEntries.filter((entry) => entry.id !== 'local' && entry.id !== 'downloading') : quickEntries,
+)
 
 function quickCount(id: QuickView): number {
   if (id === 'downloading') return ui.quickCounts.downloading
@@ -131,7 +135,7 @@ function toggleFold(key: FoldKey): void {
         </div>
         <div class="space-y-0.5">
           <button
-            v-for="entry in quickEntries"
+            v-for="entry in visibleQuickEntries"
             :key="entry.id"
             type="button"
             class="group flex h-8 w-full items-center gap-2.5 rounded-[5px] px-2 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -161,7 +165,7 @@ function toggleFold(key: FoldKey): void {
             </span>
           </button>
         </div>
-        <div v-if="!DEMO_MODE" class="mt-1.5 border-t border-sidebar-border/70 pt-1.5">
+        <div v-if="!DEMO_MODE && !readonly" class="mt-1.5 border-t border-sidebar-border/70 pt-1.5">
           <button
             type="button"
             class="group flex h-8 w-full items-center gap-2.5 rounded-[5px] px-2 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -367,14 +371,14 @@ function toggleFold(key: FoldKey): void {
       <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
         <span
           class="size-1.5 shrink-0 rounded-full"
-          :class="ui.backendKind === 'tauri' ? 'bg-emerald-500' : 'bg-amber-500'"
+          :class="ui.backendKind === 'tauri' ? 'bg-emerald-500' : readonly ? 'bg-sky-500' : 'bg-amber-500'"
         />
         <span class="min-w-0 flex-1 truncate">
-          {{ ui.backendKind === 'tauri' ? '桌面模式 · 本地存储' : '浏览器演示 · 本地存储' }}
+          {{ ui.backendKind === 'tauri' ? '桌面模式 · 本地存储' : readonly ? '局域网 · 只读访问' : '浏览器演示 · 本地存储' }}
         </span>
         <span class="text-muted-foreground/60">{{ library.items.length }} 项</span>
       </div>
-      <div class="mt-1.5 text-[10.5px] text-muted-foreground/65">代理：{{ proxyLabel }}</div>
+      <div v-if="!readonly" class="mt-1.5 text-[10.5px] text-muted-foreground/65">代理：{{ proxyLabel }}</div>
     </footer>
   </div>
 </template>

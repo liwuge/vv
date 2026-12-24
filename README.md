@@ -24,6 +24,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 - **下载 yt-dlp / ffmpeg**：打开「设置 → 依赖和 Cookie」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
 - **从已登录浏览器读取 Cookie**：在「设置 → 依赖和 Cookie」点击「从 Chrome 读取」或「从 Edge 读取」，可从本机已登录的 Chrome / Edge 读取 X 或 Instagram Cookie 并保存；支持 macOS 与 Windows（macOS 首次可能需要在系统钥匙串弹窗中点「允许」；Windows 可读取旧版 DPAPI / AES-GCM 的 v10 / v11 Cookie，遇到新版 App-Bound Encryption 的 v20 Cookie 会提示改为手动粘贴）。只读取对应站点 Cookie，不会上传。
 - **后台运行与系统托盘**：点击窗口关闭按钮只隐藏主窗口，应用和下载继续在后台运行；可从系统托盘（或 macOS Dock 图标）重新显示。托盘菜单提供「显示 VV」「隐藏窗口」「退出 VV」，只有托盘「退出 VV」或系统退出命令才会结束进程。仅桌面端提供。
+- **局域网浏览器访问**：在「设置 → 访问与安全」开启「局域网访问」并设置端口（默认 17890），同一局域网内的手机或电脑可用浏览器打开界面显示的 `http://<局域网 IP>:<端口>`，输入电脑的访问密码即可只读浏览资料库、播放本地视频和查看图集；不提供导入、编辑、下载、隐藏空间或设置。电脑需运行 VV，隐藏窗口后仍可访问；停止局域网访问或退出 VV 后关闭。仅桌面端提供。地址使用 HTTP 明文传输，请只在可信局域网中开启。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
 - **在线更新**：已安装的原生桌面端可在「设置 → 在线更新」检查、下载并校验新版本，随后自动打开系统安装器；安装完成会自动重启到新版本。下载的安装包与安装器临时副本会自动清理。浏览器预览和 WebStorm 开发模式不会替换正在运行的程序。
 
@@ -37,7 +38,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 | 后端 | Rust 2021、Tokio、Reqwest（rustls，无 OpenSSL 系统依赖）、Serde、Regex、URL、UUID、Argon2 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
 | 隐藏空间 | ring ChaCha20-Poly1305 + Argon2id；32 字节随机数据密钥、密码与恢复码两个独立密钥槽 |
-| 测试 | Vitest + happy-dom（226 个前端用例）、Rust `cargo test --lib`（115 个后端用例，另有 3 个需联网用例默认忽略） |
+| 测试 | Vitest + happy-dom（230 个前端用例）、Rust `cargo test --lib`（118 个后端用例，另有 3 个需联网用例默认忽略） |
 
 ## 用 WebStorm 启动
 
@@ -149,8 +150,8 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 **发布可被更新的版本：**
 
 1. 当前仓库的 `tauri.conf.json` 已配置更新公钥；请将与之匹配的私钥内容保存到 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，私钥密码保存到 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。如果尚未生成密钥，可运行 `corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key`，再把生成的公钥写入 `plugins.updater.pubkey` 并重新打包。私钥和密码不要提交到仓库。
-2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一起提高（例如 `0.1.10`），运行 `node scripts/release-version.mjs` 确认四处一致，同时更新 [`.github/release-notes.md`](.github/release-notes.md)，然后提交并推送到 `main`。
-3. 创建并推送标签（`git tag -a v0.1.10 -m "VV v0.1.10" && git push origin v0.1.10`），或在 Actions → Release → Run workflow 勾选 `publish=true`。工作流会自动创建/复用草稿 Release，等三个平台全部构建成功并校验 `latest.json`、`.sig`、`SHA256SUMS.txt` 后正式发布、设为 latest，再部署官网；任一平台失败时草稿保持未发布。只要推送标签即可，不必守着 Actions 等打包完成。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
+2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一起提高（例如 `0.1.11`），运行 `node scripts/release-version.mjs` 确认四处一致，同时更新 [`.github/release-notes.md`](.github/release-notes.md)，然后提交并推送到 `main`。
+3. 创建并推送标签（`git tag -a v0.1.11 -m "VV v0.1.11" && git push origin v0.1.11`），或在 Actions → Release → Run workflow 勾选 `publish=true`。工作流会自动创建/复用草稿 Release，等三个平台全部构建成功并校验 `latest.json`、`.sig`、`SHA256SUMS.txt` 后正式发布、设为 latest，再部署官网；任一平台失败时草稿保持未发布。只要推送标签即可，不必守着 Actions 等打包完成。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
 4. 已经安装 `v0.1.1` 或之后版本的客户端，会在下一次检查时看到新版本。更早的 `v0.1.0` 预构建包不包含在线更新功能，需要先手动安装一次 `v0.1.1`。签名私钥必须始终匹配安装包内的公钥，否则更新会被拒绝；详细维护流程见 [`docs/release.md`](docs/release.md)。
 
 ## 两种运行模式
@@ -182,6 +183,7 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 - **X / Instagram**：查看 X Cookie、Instagram Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。X 区可粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`）；Instagram 区同样支持 Cookie-Editor JSON、Cookie 请求头或 Netscape 格式（需要 `sessionid`，建议同时提供 `csrftoken`）。两者可分别随时清除，保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。也可以点「从 Chrome 读取」或「从 Edge 读取」从已登录的浏览器读取 Cookie（支持 macOS 与 Windows，具体方式与限制见下文；只读取对应站点 Cookie，不上传）。Cookie 保存、清除与浏览器读取立即生效，不依赖「保存设置」；公开内容无需 Cookie，敏感或受限内容才需要。
 - **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的公开元数据请求与工具下载按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp`，MissAV 页面解析、HLS 本地代理与下载按 `missav`，HTTP 下载按任务来源选代理。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
+- **访问与安全 · 局域网访问**：可设置 1024–65535 的端口（默认 17890）并开启 / 停止内置局域网访问；开启后列出局域网地址与本机地址，可一键复制，端口在停止后重新开启时生效。开关即时生效，修改访问密码会使已有局域网登录失效。同一局域网中的手机或电脑用浏览器打开地址，并通过电脑的访问密码登录；局域网端是只读的，登录 Cookie 12 小时后过期。此功能使用 HTTP 明文传输，请只在可信局域网中开启。
 - **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
 
 X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmpeg。打开「设置 → 依赖和 Cookie」会自动扫描 PATH 与常见安装位置，已安装的工具路径会写入设置并锁定输入框。未找到时可一键下载：yt-dlp 取 GitHub API 的 latest release 资产与摘要，并与 `SHA2-256SUMS` 交叉校验；ffmpeg 取 `eugeneware/ffmpeg-static` b6.1.1 的固定平台资产，并用内置 SHA-256 与 GitHub Release 摘要核对。也可用 `brew install yt-dlp ffmpeg` 安装或手动填写路径。未安装 yt-dlp 时 X 元数据仍可走公开接口解析，Instagram 帖子会尝试通过网页媒体接口读取封面与元数据，MissAV 解析也不依赖 yt-dlp，但 yt-dlp 多站点解析与视频下载不可用（MissAV 下载需要 yt-dlp 与 ffmpeg）。

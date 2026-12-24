@@ -38,6 +38,8 @@ pub struct AppSettings {
     pub auto_resolve_on_import: bool,
     pub auto_check_updates: bool,
     pub auto_lock_minutes: u32,
+    pub lan_server_enabled: bool,
+    pub lan_server_port: u16,
 }
 
 impl Default for AppSettings {
@@ -53,6 +55,8 @@ impl Default for AppSettings {
             auto_resolve_on_import: true,
             auto_check_updates: true,
             auto_lock_minutes: 30,
+            lan_server_enabled: false,
+            lan_server_port: 17890,
         }
     }
 }

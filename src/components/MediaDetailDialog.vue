@@ -52,6 +52,7 @@ const toast = useToastStore()
 const hidden = useHiddenStore()
 const viewer = useViewerStore()
 const backend = getBackend()
+const readonly = ui.backendKind === 'remote'
 
 const item = computed(() => ui.selectedItem)
 const isHidden = computed(() =>
@@ -517,7 +518,7 @@ onBeforeUnmount(() => {
               v-if="imageOnly"
               class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
               data-vv-image-only-note
-              title="图片帖：已保存封面与元数据，可在下方逐张下载原图"
+              :title="readonly ? '图片帖：点击图片放大查看' : '图片帖：已保存封面与元数据，可在下方逐张下载原图'"
             >
               <Images class="size-3" />
               图片帖
@@ -576,25 +577,25 @@ onBeforeUnmount(() => {
             <Play class="size-3.5 fill-current" />
             播放
           </UiButton>
-          <UiButton v-if="activeJob" variant="outline" @click="viewQueue()">
+          <UiButton v-if="!readonly && activeJob" variant="outline" @click="viewQueue()">
             <LoaderCircle class="size-3.5 animate-spin" />
             查看进度
           </UiButton>
-          <UiButton v-else-if="canDownload && !item.localPath" variant="outline" @click="ui.downloadItem(item)">
+          <UiButton v-else-if="!readonly && canDownload && !item.localPath" variant="outline" @click="ui.downloadItem(item)">
             <Download class="size-3.5" />
             {{ magnetOnly ? '保存磁力' : '下载' }}
           </UiButton>
-          <UiButton v-if="!isHidden" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
+          <UiButton v-if="!isHidden && !readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
             <Pencil class="size-3.5" />
             编辑
           </UiButton>
-          <UiButton v-if="!isHidden" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
+          <UiButton v-if="!isHidden && !readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
             <LoaderCircle v-if="ui.resolvingId === item.id" class="size-3.5 animate-spin" />
             <RefreshCw v-else class="size-3.5" />
             刷新来源
           </UiButton>
           <UiButton
-            v-if="isHidden"
+            v-if="isHidden && !readonly"
             variant="outline"
             data-vv-unhide-item
             :disabled="hidden.busy"
@@ -604,7 +605,7 @@ onBeforeUnmount(() => {
             取消隐藏
           </UiButton>
           <UiButton
-            v-else-if="!DEMO_MODE"
+            v-else-if="!DEMO_MODE && !readonly"
             variant="outline"
             data-vv-hide-item
             :disabled="hidden.busy"
@@ -616,7 +617,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="progressJob" class="rounded-[6px] border border-border bg-muted/30 p-3">
+      <div v-if="progressJob && !readonly" class="rounded-[6px] border border-border bg-muted/30 p-3">
         <div class="flex items-start justify-between gap-3">
           <div class="flex min-w-0 items-center gap-2 text-[12px] font-medium text-foreground">
             <LoaderCircle v-if="progressJob.status === 'queued' || progressJob.status === 'downloading'" class="size-3.5 shrink-0 animate-spin text-primary" />
@@ -662,10 +663,11 @@ onBeforeUnmount(() => {
             <h3 class="text-[12px] font-semibold text-foreground">作品图集</h3>
             <p
               class="mt-0.5 text-[11px] text-muted-foreground"
-              title="点击放大，左右滑动查看，可逐张下载原图"
+              :title="readonly ? '点击放大，左右滑动查看' : '点击放大，左右滑动查看，可逐张下载原图'"
             >共 {{ galleryImages.length }} 张</p>
           </div>
           <UiButton
+            v-if="!readonly"
             variant="outline"
             size="sm"
             data-vv-gallery-download-all
@@ -704,7 +706,7 @@ onBeforeUnmount(() => {
                 放大
               </span>
             </button>
-            <div class="p-2">
+            <div v-if="!readonly" class="p-2">
               <UiButton
                 variant="outline"
                 size="sm"
@@ -796,7 +798,7 @@ onBeforeUnmount(() => {
         </dl>
       </div>
 
-      <div v-if="deleteStage" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
+      <div v-if="deleteStage && !readonly" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
         <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定从隐藏空间永久删除“{{ item.title }}”吗？删除后无法恢复，也不会回到资料库。</p>
         <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？</p>
         <label
@@ -829,7 +831,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template #footer>
-      <UiButton v-if="!deleteStage" variant="ghost" class="mr-auto text-muted-foreground hover:text-destructive" :disabled="deleting" @click="deleteStage = true">
+      <UiButton v-if="!deleteStage && !readonly" variant="ghost" class="mr-auto text-muted-foreground hover:text-destructive" :disabled="deleting" @click="deleteStage = true">
         <Trash2 class="size-3.5" />
         删除项目
       </UiButton>

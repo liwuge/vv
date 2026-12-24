@@ -3,6 +3,7 @@ mod browser_cookies;
 mod downloads;
 mod hidden_vault;
 mod hls_proxy;
+mod lan_server;
 mod missav;
 mod models;
 mod network;
@@ -96,15 +97,18 @@ async fn access_unlock(app: AppHandle, password: String) -> Result<(), String> {
 #[tauri::command]
 async fn access_change_password(
     app: AppHandle,
+    lan_state: tauri::State<'_, lan_server::LanServerState>,
     current_password: String,
     new_password: String,
 ) -> Result<(), String> {
     let path = access_path(&app)?;
-    tokio::task::spawn_blocking(move || {
+    let changed = tokio::task::spawn_blocking(move || {
         access::change_password(&path, &current_password, &new_password)
     })
     .await
-    .map_err(|error| format!("修改访问密码时任务异常：{error}"))?
+    .map_err(|error| format!("修改访问密码时任务异常：{error}"))??;
+    lan_state.clear_sessions().await;
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -582,6 +586,11 @@ pub fn run() {
             app.manage(update::UpdateState::default());
             app.manage(x_tools::XToolsState::default());
             app.manage(hidden_vault::HiddenVaultState::default());
+            app.manage(lan_server::LanServerState::default());
+            let handle_for_lan = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                lan_server::restore(&handle_for_lan).await;
+            });
             if let Err(error) = tray::setup(app) {
                 eprintln!("VV：无法创建系统托盘（{error}），关闭窗口将直接退出。");
             }
@@ -596,6 +605,9 @@ pub fn run() {
             access_setup,
             access_unlock,
             access_change_password,
+            lan_server::lan_access_status,
+            lan_server::lan_access_start,
+            lan_server::lan_access_stop,
             hidden_vault::hidden_vault_status,
             hidden_vault::hidden_vault_setup,
             hidden_vault::hidden_vault_unlock,

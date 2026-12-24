@@ -66,6 +66,9 @@ export interface AppSettings {
   xYtdlpPath: string
   /** ffmpeg 可执行文件路径；留空时自动在 PATH 与常见位置查找。 */
   xFfmpegPath: string
+  /** 在局域网内提供只读浏览器访问；仅桌面端可开启。 */
+  lanServerEnabled: boolean
+  lanServerPort: number
 }
 
 export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'network' | 'updates' | 'security'
@@ -211,4 +214,11 @@ export interface HiddenVaultView {
 export interface HiddenVaultSetupResult {
   recoveryCode: string
   status: HiddenVaultStatus
+}
+
+export interface LanAccessStatus {
+  running: boolean
+  port: number
+  urls: string[]
+  error: string | null
 }

@@ -19,6 +19,7 @@ export const useLibraryStore = defineStore('library', () => {
   let pendingPersist: Promise<void> = Promise.resolve()
 
   function persist(): Promise<void> {
+    if (backend.kind === 'remote') return pendingPersist
     const snapshot = JSON.parse(JSON.stringify(items.value)) as MediaItem[]
     // Serialize writes: a slower earlier IPC call must never finish after a
     // newer one and replace the latest library on disk.
@@ -181,6 +182,7 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function markViewed(id: string): void {
+    if (backend.kind === 'remote') return
     const target = getItem(id)
     if (!target) return
     target.lastViewedAt = new Date().toISOString()

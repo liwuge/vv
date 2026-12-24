@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoLockMinutes: 30,
   xYtdlpPath: '',
   xFfmpegPath: '',
+  lanServerEnabled: false,
+  lanServerPort: 17890,
 }
 
 export function mergeSettings(patch: Partial<AppSettings>): AppSettings {

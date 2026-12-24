@@ -26,6 +26,7 @@ const ui = useUiStore()
 const downloads = useDownloadsStore()
 const toast = useToastStore()
 const backend = getBackend()
+const readonly = ui.backendKind === 'remote'
 
 const item = computed(() => ui.playerItem)
 const videoEl = ref<HTMLVideoElement | null>(null)
@@ -407,7 +408,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex shrink-0 items-center gap-2">
           <button
-            v-if="canSaveMagnet && !activeJob && !item.localPath"
+            v-if="!readonly && canSaveMagnet && !activeJob && !item.localPath"
             type="button"
             class="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-white/15 px-2.5 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/10"
             @click="ui.downloadItem(item)"
@@ -415,7 +416,7 @@ onBeforeUnmount(() => {
             <Download class="size-3" />
             保存磁力
           </button>
-          <span v-else-if="activeJob" class="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
+          <span v-else-if="!readonly && activeJob" class="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
             <LoaderCircle class="size-3 animate-spin" />
             下载中
           </span>

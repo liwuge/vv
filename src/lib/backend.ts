@@ -7,6 +7,7 @@ import type {
   HiddenVaultView,
   BrowserCookieSource,
   InstagramCookieStatus,
+  LanAccessStatus,
   MediaItem,
   NetworkInfo,
   ResolveResult,
@@ -19,6 +20,7 @@ import type {
 } from './types'
 import { SOURCE_IDS } from './types'
 import packageJson from '../../package.json'
+import { mergeSettings } from './settings'
 import { normalizeLinkInput, parseMagnet, resolveLinkLocally } from './sources'
 import {
   createWebAccessRecord,
@@ -29,7 +31,7 @@ import {
 } from './auth'
 
 export interface VvBackend {
-  kind: 'tauri' | 'web'
+  kind: 'tauri' | 'web' | 'remote'
   loadLibrary(): Promise<MediaItem[] | null>
   saveLibrary(items: MediaItem[]): Promise<void>
   loadSettings(): Promise<AppSettings | null>
@@ -51,6 +53,13 @@ export interface VvBackend {
   setupAccess(password: string): Promise<void>
   unlockAccess(password: string): Promise<void>
   changeAccessPassword(currentPassword: string, newPassword: string): Promise<void>
+  /** 局域网客户端使用同源 Cookie 会话，而不是当前浏览器的访问密码记录。 */
+  accessSessionActive?(): Promise<boolean>
+  logoutAccess?(): Promise<void>
+  /** Desktop-only read-only LAN service controls. */
+  lanAccessStatus?(): Promise<LanAccessStatus>
+  lanAccessStart?(port: number): Promise<LanAccessStatus>
+  lanAccessStop?(): Promise<LanAccessStatus>
   hiddenVaultStatus(): Promise<HiddenVaultStatus>
   hiddenVaultSetup(password: string, confirmation: string): Promise<HiddenVaultSetupResult>
   hiddenVaultUnlock(password: string): Promise<HiddenVaultView>
@@ -151,6 +160,11 @@ function normalizeSettings(raw: unknown): AppSettings {
     autoLockMinutes: normalizeAutoLockMinutes(source.autoLockMinutes),
     xYtdlpPath: typeof source.xYtdlpPath === 'string' ? source.xYtdlpPath : '',
     xFfmpegPath: typeof source.xFfmpegPath === 'string' ? source.xFfmpegPath : '',
+    lanServerEnabled: source.lanServerEnabled === true,
+    lanServerPort:
+      typeof source.lanServerPort === 'number' && Number.isInteger(source.lanServerPort) && source.lanServerPort >= 1024 && source.lanServerPort <= 65535
+        ? source.lanServerPort
+        : 17890,
   }
 }
 
@@ -515,6 +529,146 @@ function newIdSafe(): string {
   return `vv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+const REMOTE_READ_ONLY = '局域网浏览器仅可查看和播放，请回到运行 VV 的电脑上修改'
+
+async function remoteJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: {
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init.headers,
+      },
+    })
+  } catch {
+    throw new Error('无法连接到运行 VV 的电脑，请确认电脑端仍开启局域网访问')
+  }
+  let payload: unknown = null
+  try {
+    payload = await response.json()
+  } catch {
+    // 下面按状态码给出错误信息。
+  }
+  if (!response.ok) {
+    const message =
+      payload && typeof payload === 'object' && typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : response.status === 401
+          ? '需要输入访问密码后继续使用'
+          : '局域网服务返回错误（' + response.status + '）'
+    throw new Error(message)
+  }
+  return payload as T
+}
+
+/** 由桌面端内的局域网服务返回的只读页面。 */
+export function createRemoteBackend(): VvBackend {
+  return {
+    kind: 'remote',
+
+    async loadLibrary() {
+      const library = normalizeLibrary(await remoteJson<unknown>('/api/library'))
+      // Resolve relative media endpoints against this LAN origin so players never treat them as local files.
+      const origin = window.location.origin
+      return library.map((item) => {
+        if (!item.playbackUrl?.startsWith('/api/media/')) return item
+        return { ...item, playbackUrl: new URL(item.playbackUrl, origin).toString() }
+      })
+    },
+
+    async saveLibrary() {
+      throw new Error(REMOTE_READ_ONLY)
+    },
+
+    async loadSettings() {
+      // 访问保护、下载与代理等设置只属于运行服务的那台电脑。
+      return mergeSettings({ lanServerEnabled: false, lanServerPort: 17890 })
+    },
+
+    async saveSettings() {
+      throw new Error(REMOTE_READ_ONLY)
+    },
+
+    async resolveUrl() {
+      throw new Error(REMOTE_READ_ONLY)
+    },
+
+    async getHlsProxyUrl(url, source, referer) {
+      const result = await remoteJson<{ url?: unknown }>('/api/hls', {
+        method: 'POST',
+        body: JSON.stringify({ url, source, referer }),
+      })
+      if (typeof result.url !== 'string') throw new Error('局域网视频代理返回了无效地址')
+      return result.url
+    },
+
+    async getXStatus() {
+      return {
+        cookieSaved: false, cookieCount: 0, hasAuthToken: false, hasCt0: false,
+        ytdlpAvailable: false, ytdlpPath: '', ytdlpVersion: null,
+        ffmpegAvailable: false, ffmpegPath: '', ffmpegVersion: null,
+      }
+    },
+    async saveXCookies() { throw new Error(REMOTE_READ_ONLY) },
+    async clearXCookies() { throw new Error(REMOTE_READ_ONLY) },
+    async importXCookiesFromBrowser() { throw new Error(REMOTE_READ_ONLY) },
+    async getInstagramCookieStatus() {
+      return { cookieSaved: false, cookieCount: 0, hasSessionId: false, hasCsrftoken: false }
+    },
+    async saveInstagramCookies() { throw new Error(REMOTE_READ_ONLY) },
+    async clearInstagramCookies() { throw new Error(REMOTE_READ_ONLY) },
+    async importInstagramCookiesFromBrowser() { throw new Error(REMOTE_READ_ONLY) },
+    async downloadXTool() { throw new Error(REMOTE_READ_ONLY) },
+    async subscribeXToolProgress() { return () => {} },
+
+    async accessConfigured() {
+      return true
+    },
+    async accessSessionActive() {
+      const result = await remoteJson<{ authenticated?: unknown }>('/api/session')
+      return result.authenticated === true
+    },
+    async setupAccess() { throw new Error(REMOTE_READ_ONLY) },
+    async unlockAccess(password) {
+      await remoteJson('/api/login', { method: 'POST', body: JSON.stringify({ password }) })
+    },
+    async changeAccessPassword() { throw new Error(REMOTE_READ_ONLY) },
+    async logoutAccess() {
+      await remoteJson('/api/logout', { method: 'POST' })
+    },
+
+    async hiddenVaultStatus() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultSetup() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultUnlock() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultList() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultLock() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultAdd() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultRemove() { throw new Error(REMOTE_READ_ONLY) },
+    async hiddenVaultRecover() { throw new Error(REMOTE_READ_ONLY) },
+    async pickDirectory() { throw new Error(REMOTE_READ_ONLY) },
+    async listDownloads() { return [] },
+    async getNetworkInfo() { throw new Error(REMOTE_READ_ONLY) },
+    async startDownload() { throw new Error(REMOTE_READ_ONLY) },
+    async cancelDownload() { throw new Error(REMOTE_READ_ONLY) },
+    async removeDownload() { throw new Error(REMOTE_READ_ONLY) },
+    async deleteLocalFile() { throw new Error(REMOTE_READ_ONLY) },
+    async subscribeDownloads() { return () => {} },
+    async openExternal(url) {
+      const opened = window.open(url, '_blank', 'noopener,noreferrer')
+      if (!opened) throw new Error('浏览器阻止了新窗口，请检查弹窗设置')
+    },
+    async revealPath() { throw new Error(REMOTE_READ_ONLY) },
+    async getAppVersion() {
+      return (await remoteJson<{ version?: unknown }>('/api/meta')).version as string
+    },
+    async checkForUpdate() { return null },
+    async installUpdate() { throw new Error(REMOTE_READ_ONLY) },
+    async subscribeUpdateProgress() { return () => {} },
+  }
+}
+
 /** Tauri backend talks to the Rust commands and listens to download progress events. */
 function createTauriBackend(): VvBackend {
   const invoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
@@ -606,6 +760,18 @@ function createTauriBackend(): VvBackend {
 
     async changeAccessPassword(currentPassword, newPassword) {
       await invoke('access_change_password', { currentPassword, newPassword })
+    },
+
+    async lanAccessStatus() {
+      return invoke<LanAccessStatus>('lan_access_status')
+    },
+
+    async lanAccessStart(port) {
+      return invoke<LanAccessStatus>('lan_access_start', { port })
+    },
+
+    async lanAccessStop() {
+      return invoke<LanAccessStatus>('lan_access_stop')
     },
 
     async hiddenVaultStatus() {
@@ -717,7 +883,10 @@ export function resetWebLibraryForDemo(): void {
 }
 
 export function getBackend(): VvBackend {
-  if (!cached) cached = isTauriRuntime() ? createTauriBackend() : createWebBackend()
+  if (!cached) {
+    const lanClient = typeof window !== 'undefined' && (window as Window & { __VV_LAN_CLIENT__?: boolean }).__VV_LAN_CLIENT__ === true
+    cached = lanClient ? createRemoteBackend() : isTauriRuntime() ? createTauriBackend() : createWebBackend()
+  }
   return cached
 }
 

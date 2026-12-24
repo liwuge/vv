@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import {
   CircleAlert,
   Clapperboard,
@@ -45,6 +45,7 @@ const updates = useUpdatesStore()
 const toast = useToastStore()
 const hidden = useHiddenStore()
 const viewer = useViewerStore()
+const readonly = computed(() => ui.backendKind === 'remote')
 
 const skeletonCards = Array.from({ length: 8 }, (_, index) => index)
 const activityEvents = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart', 'focusin'] as const
@@ -67,9 +68,11 @@ async function startWorkspace(): Promise<void> {
   if (workspaceStarted) return
   workspaceStarted = true
   await Promise.allSettled([library.init(), settings.init()])
-  await downloads.init()
-  await updates.init()
-  if (settings.settings.autoCheckUpdates) void runAutoUpdateCheck()
+  if (!readonly.value) {
+    await downloads.init()
+    await updates.init()
+    if (settings.settings.autoCheckUpdates) void runAutoUpdateCheck()
+  }
 }
 
 async function runAutoUpdateCheck(): Promise<void> {
@@ -98,7 +101,7 @@ function stopIdleWatch(): void {
 function lockAfterIdle(): void {
   viewer.close()
   ui.closeAllOverlays()
-  void hidden.lockNow()
+  if (!readonly.value) void hidden.lockNow()
   auth.lockNow()
 }
 
@@ -142,7 +145,7 @@ watch(
     if (wasUnlocked) {
       viewer.close()
       ui.closeAllOverlays()
-      void hidden.lockNow()
+      if (!readonly.value) void hidden.lockNow()
     }
   },
 )
@@ -150,7 +153,7 @@ watch(
 watch(
   () => settings.settings.autoCheckUpdates,
   (enabled) => {
-    if (enabled && auth.isUnlocked && updates.phase === 'idle') void runAutoUpdateCheck()
+    if (enabled && !readonly.value && auth.isUnlocked && updates.phase === 'idle') void runAutoUpdateCheck()
   },
 )
 
@@ -175,7 +178,7 @@ onBeforeUnmount(() => {
       <AppSidebar />
 
       <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        <HiddenVaultPanel v-if="hidden.browsing" />
+        <HiddenVaultPanel v-if="hidden.browsing && !readonly" />
         <template v-else>
         <LibraryHeader />
 
@@ -213,7 +216,7 @@ onBeforeUnmount(() => {
               v-else-if="library.items.length === 0"
               :icon="Clapperboard"
               title="资料库还是空的"
-              action-label="导入第一个链接"
+              :action-label="readonly ? '' : '导入第一个链接'"
               @action="openImportFromEmpty"
             >
             </EmptyState>
@@ -223,7 +226,7 @@ onBeforeUnmount(() => {
               v-else-if="ui.filteredItems.length === 0"
               :icon="SearchX"
               title="没有符合条件的项目"
-              :action-label="ui.anyFilter ? '清除全部筛选' : '导入链接'"
+              :action-label="ui.anyFilter ? '清除全部筛选' : readonly ? '' : '导入链接'"
               @action="ui.anyFilter ? ui.clearAllFilters() : openImportFromEmpty()"
             >
             </EmptyState>
@@ -261,14 +264,14 @@ onBeforeUnmount(() => {
     </div>
 
     <MediaDetailDialog />
-    <MediaEditorDialog />
+    <MediaEditorDialog v-if="!readonly" />
     <PlayerDialog />
-    <ImportLinkDialog />
-    <DownloadQueueDialog />
-    <SettingsDialog />
-    <HiddenVaultDialog />
+    <ImportLinkDialog v-if="!readonly" />
+    <DownloadQueueDialog v-if="!readonly" />
+    <SettingsDialog v-if="!readonly" />
+    <HiddenVaultDialog v-if="!readonly" />
     <MediaViewer />
-    <DeleteConfirmDialog />
+    <DeleteConfirmDialog v-if="!readonly" />
     <ToastHost />
     </template>
     <LockScreen v-else />
