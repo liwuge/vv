@@ -15,7 +15,7 @@
 | 触发 | 准备草稿 / 发布 | 三平台构建 | 部署官网 |
 | --- | --- | --- | --- |
 | push `v*` 标签 | 读取版本号并校验标签，创建或复用草稿，构建成功后自动发布 | 带更新签名，直传 Release 资产 | 发布成功后自动部署 |
-| Actions → Release → Run workflow，`publish=false`（默认）且 `deploy_only=false` | 不创建、不发布 | 只验证测试与打包（unsigned，不生成签名更新包，也不上传任何资产） | 不部署 |
+| Actions → Release → Run workflow，`publish=false`（默认）且 `deploy_only=false` | 不创建、不发布 | 只验证打包（unsigned，不生成签名更新包；CI 不运行前端与 Rust 测试，也不上传任何资产） | 不部署 |
 | 同上，`publish=true` | 用所选分支的 `package.json` 版本走完整发布；已有标签必须指向当前提交 | 带更新签名，直传 Release 资产 | 发布成功后自动部署 |
 | 同上，`deploy_only=true` | 不打包、不发 Release | 跳过 | 用 `site_version`（留空时取 `package.json` 版本）对应的已发布 Release 重建官网并部署 |
 
@@ -24,18 +24,18 @@
 ## 各任务做了什么
 
 - **准备 Release**（`prepare`）：`node scripts/release-version.mjs` 读取 `package.json` 的版本，并要求 `src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 里的 `vv` 包版本全部一致。标签推送要求标签正好是 `v<版本>`；手动发布时若该标签已存在，也要求它指向当前提交。然后使用 [`.github/release-notes.md`](../.github/release-notes.md) 创建草稿 `VV v<版本>`；同标签已有草稿会复用并刷新说明。已正式发布的版本会令任务失败，避免覆盖。任务输出 `version`、`tag` 与 Release 的数值 `release_id`。
-- **macOS arm64 / macOS x64**（`build-macos` 矩阵）：两行分别为 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`，都使用 `macos-15-intel`（在 Intel 托管 runner 上交叉编译 arm64，避开 arm64 runner 的排队）。每个构建任务先运行 `pnpm check`（类型检查、Vitest、前端构建）与 `cargo test --manifest-path src-tauri/Cargo.toml --lib --locked`，再由 `tauri-action` 打包并上传 `.dmg`、更新用的 `.app.tar.gz`、对应 `.sig` 和合并后的 `latest.json`。
-- **Windows x64**（`build-windows`）：在 `windows-latest` 上以 `x86_64-pc-windows-msvc` 运行同一组测试并打包上传 `setup.exe`、`.msi` 及对应 `.sig`，并合并 `latest.json`。`updaterJsonPreferNsn: true` 让 Windows 在线更新优先使用带 `/UPDATE` 的 NSIS `setup.exe`。
-- **发布 Release**（`publish`）：需要 `prepare`、`build-macos`、`build-windows` 全部成功。它要求草稿 `isDraft=true`，校验 11 个必需资产各恰好一个、均为 `uploaded` 且带 `sha256:` 摘要，核对 `latest.json` 的版本与全部平台条目；生成并上传 `SHA256SUMS.txt`，再执行 `gh release edit "$TAG" --draft=false --latest=true`。最后验证 `isDraft=false` 且 `releases/latest` 的标签就是它。任一平台失败时草稿保持未发布。
+- **macOS arm64 / macOS x64**（`build-macos` 矩阵）：两行分别为 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`，都使用 `macos-15-intel`（在 Intel 托管 runner 上交叉编译 arm64，避开 arm64 runner 的排队）。CI 只负责打包，不运行前端检查和 Rust 测试。`tauri-action` 负责构建（`uploadWorkflowArtifacts: false`），每个平台构建成功后由 `node scripts/release-assets.mjs upload` 把该平台的 `.dmg`、更新用 `.app.tar.gz` 与 `.sig` 直接上传到草稿 Release；上传失败或超时会退避重试，并在重试前重新列出资产清单，已成功且摘要一致的资产会跳过。
+- **Windows x64**（`build-windows`）：在 `windows-latest` 上以 `x86_64-pc-windows-msvc` 构建并上传 `setup.exe`、`.msi` 及对应 `.sig`；同样只打包，不在 CI 运行测试。`latest.json` 将 `windows-x86_64` 与 `windows-x86_64-nsis` 都指向带 `/UPDATE` 的 NSIS `setup.exe`，`windows-x86_64-msi` 指向 MSI；这个映射由发布任务的清单生成器明确写出。
+- **发布 Release**（`publish`）：需要 `prepare`、`build-macos`、`build-windows` 全部成功。它要求草稿 `isDraft=true`，校验 10 个构建资产各恰好一个、均为 `uploaded` 且带 `sha256:` 摘要；然后由 `node scripts/release-assets.mjs manifest` 读取四个 `.sig` 统一生成 `latest.json`，用 `jq` 核对 `version` 与七个平台条目的 `url` / `signature` 非空；把 `latest.json` 的 SHA-256 追加到 `SHA256SUMS.txt`，经 `scripts/release-assets.mjs upload-files` 上传这两项，再执行 `gh release edit "$TAG" --draft=false --latest=true`。最后验证 `isDraft=false` 且 `releases/latest` 的标签就是它。任一平台失败时草稿保持未发布。
 - **部署下载页**（`pages`）：`发布 Release` 成功后运行；或手动 `deploy_only` 运行。先 `pnpm build:pages`，再把 `dist-pages` 经 `actions/configure-pages@v5`、`actions/upload-pages-artifact@v3`、`actions/deploy-pages@v4` 部署到 `github-pages` environment。这个任务不能单独触发，也不依赖 `workflow_run`。
 
-三个构建任务共用 `prepare` 生成的同一个 `releaseId` 直接向草稿 Release 上传，不经过 Actions Artifacts（`uploadWorkflowArtifacts: false`）；并行写入 `latest.json` 时依赖 `retryAttempts: 5` 重试并合并其它平台已经写入的条目。没有草稿的验证构建（`releaseId` 为空）会带 `--config src-tauri/tauri.unsigned.conf.json`，不生成签名更新包，`tauri-action` 只打包、不上传。
+三个构建任务（`build-macos` 两行与 `build-windows`）共用 `prepare` 生成的同一个 `release_id` 向草稿 Release 直传各自平台的资产，不经过 Actions Artifacts（`uploadWorkflowArtifacts: false`）。`tauri-action` 只负责打包；上传由 `scripts/release-assets.mjs upload` 完成，API 请求和上传都有超时、退避重试与结果复核，避免单个平台因一次 GitHub API 连接超时使整次发布失败。`latest.json` 不再由各平台并行合并，而是在三个平台全部构建成功后，由发布任务读取四个 `.sig` 一次生成。没有草稿的验证构建（`release_id` 为空）会带 `--config src-tauri/tauri.unsigned.conf.json`，不生成签名更新包，也跳过上传。
 
 > 仓库 Settings → Pages → Source 必须选择 **GitHub Actions**。发布后下载卡片里的版本、体积和 SHA-256 由 `scripts/build-pages.mjs` 从已正式发布的 Release 读取，无需手改 `site/index.html`。
 
 ## 一次正式发版需要哪些资产
 
-以版本 `X.Y.Z`（即当前 `package.json` 的版本）为例，草稿中必须有下面 11 项；发布时会再上传 `SHA256SUMS.txt`，最终为 12 项。
+以版本 `X.Y.Z`（即当前 `package.json` 的版本）为例，构建任务只上传下表中的 10 个构建资产（两个 `.dmg`、两个 `.app.tar.gz` 及 `.sig`、`setup.exe` 及 `.sig`、`msi` 及 `.sig`）。发布任务校验通过后，再生成并上传 `latest.json` 与 `SHA256SUMS.txt`，最终为 12 项。
 
 | 资产 | 用途 |
 | --- | --- |
@@ -143,7 +143,7 @@ corepack pnpm preview:pages                      # http://127.0.0.1:4180/vv/ 与
 
 ### 手动验证和补部署
 
-- **只验证打包**：Actions → Release → Run workflow，保持 `publish=false`、`deploy_only=false`。它会运行 `pnpm check`、Rust 测试，并用 unsigned 配置在三个平台打包；不创建 Release、不上传资产、不部署 Pages。适合在不提升版本号的情况下确认改动能通过。
+- **只验证打包**：Actions → Release → Run workflow，保持 `publish=false`、`deploy_only=false`。它会用 unsigned 配置在三个平台打包；不创建 Release、不上传资产、不部署 Pages。CI 不再运行前端检查或 Rust 测试，因此这一步只验证各平台能打包；发布前仍请在本地运行上面的检查命令。
 - **重试失败或继续已有草稿**：若标签构建中只有某个平台因网络/runner 临时失败，先查看日志；同一提交可重跑失败的构建。需要从 Actions 手动触发时，切到该标签对应的提交/标签，勾选 `publish=true`，工作流会复用已有草稿。不要在已有正式版发布后再以 `publish=true`/重新运行全部任务，否则 `准备 Release` 会拒绝覆盖正式版。
 - **只补官网（不重新打包）**：
 
@@ -158,7 +158,7 @@ corepack pnpm preview:pages                      # http://127.0.0.1:4180/vv/ 与
 ## 发布后检查清单
 
 - [ ] `准备 Release`、macOS arm64、macOS x64、Windows x64、`发布 Release` 全部为绿色；页面任务为绿色或已用 `deploy_only` 补部署。
-- [ ] Release 不是草稿、`isLatest` 为 true，资产数为 12（11 个构建资产 + `SHA256SUMS.txt`），`.sig` 文件非空。
+- [ ] Release 不是草稿、`isLatest` 为 true，资产数为 12（10 个构建资产 + `latest.json` + `SHA256SUMS.txt`），`.sig` 文件非空。
 - [ ] `latest.json` 的 `version` 等于标签去掉 `v` 的版本；七个平台键的 `url` 与 `signature` 都非空。
 - [ ] `https://github.com/liwuge/vv/releases/latest/download/latest.json` 返回 200 和正确版本，`https://github.com/liwuge/vv/releases/latest/download/SHA256SUMS.txt` 与下载卡片一致。
 - [ ] 官网与 `/vv/demo/` 已更新：下载卡片的版本、体积和 SHA-256 都为新版本，三组摘要都可复制。
@@ -167,8 +167,9 @@ corepack pnpm preview:pages                      # http://127.0.0.1:4180/vv/ 与
 
 ## 失败与回滚
 
-- **某个平台失败或 runner 排队超时**：草稿保持未发布，`发布 Release` 与 `部署下载页` 都会跳过。先查看对应构建日志，在同一提交上重跑失败任务，或修复后提升版本号重新发版。不要发布只有部分资产的草稿。
-- **`latest.json` 缺少平台条目**：通常是某个平台上传失败或并发冲突。确认该平台构建成功并重试上传；`tauri-action` 会合并其他平台写入的条目，但仍应人工核对最终 `latest.json`。
+- **某个平台失败、runner 排队超时或上传失败**：草稿保持未发布，`发布 Release` 与 `部署下载页` 都会跳过。检查日志后，在同一提交上重跑失败任务或整个 Release 运行；上传器会自动重试超时，并在重跑时跳过已经上传且摘要一致的资产。不要同时重跑同一个平台的多个任务，也不要手动发布只有部分资产的草稿。
+- **`Connect Timeout Error` 或 `api.github.com` 超时**：安装包上传已在构建任务内完成，`scripts/release-assets.mjs` 默认对 API 请求和上传做最多 6 次退避重试；可以用 `VV_RELEASE_HTTP_TIMEOUT_MS` / `VV_RELEASE_UPLOAD_TIMEOUT_MS` 调整超时。若重试后仍失败，重跑失败的构建任务即可；脚本会先重新列出 Release 资产，已上传且 SHA-256 一致的不会重复上传。构建任务不生成也不上传 `latest.json`，因此单个平台的网络故障不会写坏其它平台或更新清单。
+- **`latest.json` 生成失败或缺少平台条目**：`latest.json` 只在三个平台全部构建成功后由发布任务统一读取四个 `.sig` 生成；先确认草稿里的 10 个构建资产与四个 `.sig` 非空。常见原因是某个平台的更新包或签名没上传成功；重跑失败的构建/上传后，再重跑 `发布 Release`。不要手工拼接清单绕过校验。
 - **`准备 Release` 提示已有正式发布**：说明该版本的 Release 已发布，不要覆盖；提升版本号重新走流程。
 - **`发布 Release` 失败在资产校验**：在 Actions 日志里看缺哪个文件/哪个摘要异常；退回修复构建或补重试，不要绕过校验手动把草稿设为正式。
 - **Release 已发布但官网没更新**：用以上 `deploy_only=true` 只重建下载页。`build:pages` 的 API 请求失败或占位符未替换时会失败退出，不会把坏页面发出去。

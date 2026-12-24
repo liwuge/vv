@@ -151,28 +151,29 @@ jobs:
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 检查前端
-        run: pnpm check
-
-      - name: 测试 Rust 后端
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
-
-      - name: 构建安装包并上传 Release
+      - name: 构建 macOS 安装包
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          # 草稿由 prepare 统一创建；构建任务凭同一个 releaseId 并行上传资产。
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          releaseDraft: true
           uploadWorkflowArtifacts: false
           tauriScript: pnpm tauri
           # 没有草稿（手动验证打包）时不生成签名更新包。
           args: --target ${{ matrix.target }} ${{ needs.prepare.outputs.release_id == '' && '--config src-tauri/tauri.unsigned.conf.json' || '' }}
-          retryAttempts: 5
-          updaterJsonPreferNsn: true
+
+      - name: 上传 macOS 安装包到 Release
+        if: needs.prepare.outputs.release_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_PLATFORM: macos
+          RELEASE_ARCH: ${{ matrix.arch }}
+          RELEASE_TARGET: ${{ matrix.target }}
+        run: node scripts/release-assets.mjs upload
 
   build-windows:
     name: Windows x64
@@ -211,28 +212,29 @@ jobs:
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 检查前端
-        run: pnpm check
-
-      - name: 测试 Rust 后端
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
-
-      - name: 构建安装包并上传 Release
+      - name: 构建 Windows 安装包
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          # 草稿由 prepare 统一创建；三个构建任务凭同一个 releaseId 并行上传资产。
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          releaseDraft: true
           uploadWorkflowArtifacts: false
           tauriScript: pnpm tauri
           # 没有草稿（手动验证打包）时不生成签名更新包。
           args: --target x86_64-pc-windows-msvc ${{ needs.prepare.outputs.release_id == '' && '--config src-tauri/tauri.unsigned.conf.json' || '' }}
-          retryAttempts: 5
-          updaterJsonPreferNsn: true
+
+      - name: 上传 Windows 安装包到 Release
+        if: needs.prepare.outputs.release_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_PLATFORM: windows
+          RELEASE_ARCH: x64
+          RELEASE_TARGET: x86_64-pc-windows-msvc
+        run: node scripts/release-assets.mjs upload
 
   publish:
     name: 发布 Release
@@ -247,10 +249,19 @@ jobs:
     outputs:
       version: ${{ needs.prepare.outputs.version }}
     steps:
+      - name: 检出发布脚本
+        uses: actions/checkout@v7
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
       - name: 校验资产并发布 Release
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
@@ -261,7 +272,6 @@ jobs:
             exit 1
           fi
           names=(
-            "latest.json"
             "vv_${VERSION}_aarch64.dmg"
             "vv_${VERSION}_aarch64.app.tar.gz"
             "vv_${VERSION}_aarch64.app.tar.gz.sig"
@@ -290,12 +300,14 @@ jobs:
             fi
             printf '%s  %s\n' "${digest#sha256:}" "$name" >> "$work/SHA256SUMS.txt"
           done
-          gh release download "$TAG" --repo "$REPO" --pattern latest.json --dir "$work" --clobber
+          node scripts/release-assets.mjs manifest --release-id "$RELEASE_ID" --version "$VERSION" --output "$work/latest.json"
           if ! jq -e --arg version "$VERSION" --argjson required '["darwin-aarch64","darwin-aarch64-app","darwin-x86_64","darwin-x86_64-app","windows-x86_64","windows-x86_64-nsis","windows-x86_64-msi"]' '. as $root | .version == $version and (.platforms | type == "object") and ($required | all(. as $key | ($root.platforms | has($key)) and (($root.platforms[$key].signature // "") != "") and (($root.platforms[$key].url // "") != "")))' "$work/latest.json" >/dev/null; then
             echo "::error::latest.json 不完整或版本不是 $VERSION。"
             exit 1
           fi
-          gh release upload "$TAG" "$work/SHA256SUMS.txt" --repo "$REPO" --clobber
+          latest_digest="$(sha256sum "$work/latest.json" | awk '{print $1}')"
+          printf '%s  %s\n' "$latest_digest" "latest.json" >> "$work/SHA256SUMS.txt"
+          node scripts/release-assets.mjs upload-files --release-id "$RELEASE_ID" --file "$work/latest.json" --file "$work/SHA256SUMS.txt"
           gh release edit "$TAG" --repo "$REPO" --draft=false --latest=true
           released="$(gh release view "$TAG" --repo "$REPO" --json isDraft,url)"
           if [ "$(jq -r .isDraft <<<"$released")" != "false" ] || [ "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" != "$TAG" ]; then

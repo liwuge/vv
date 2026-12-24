@@ -122,13 +122,13 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 | 触发 / 输入 | 行为 |
 | --- | --- |
 | push `v*` 标签 | 读取版本号、校验标签并创建/复用草稿 Release；三平台构建并直传资产；全部成功后发布、设为 latest 并部署官网 |
-| Actions → Release → Run workflow，`publish=false`（默认） | 只验证三平台打包：运行测试并使用 unsigned 配置，不上传资产、不创建 Release |
+| Actions → Release → Run workflow，`publish=false`（默认） | 只验证 unsigned 打包（CI 不运行前端与 Rust 测试），不上传资产、不创建 Release |
 | 同上，`publish=true` | 用 `package.json` 的版本走完整发布；该标签若已存在必须指向当前提交 |
 | 同上，`deploy_only=true` | 不打包、不发 Release，只用 `site_version`（留空时取 `package.json` 版本）对应的已发布 Release 元数据重新构建并部署 GitHub Pages |
 
 - **准备 Release**：`node scripts/release-version.mjs` 校验 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一致；标签发布时要求标签为 `v<版本>`。随后用 [`.github/release-notes.md`](.github/release-notes.md) 创建草稿 `VV v<版本>`，已有草稿则复用并刷新说明；已正式发布的版本不会被覆盖。打标签前请把所有版本一起改好，安装包与 `latest.json` 的版本取自 `tauri.conf.json`。
-- **三平台构建**：macOS Apple Silicon 在 `macos-15-intel` 上交叉编译 `aarch64-apple-darwin`（避开 arm64 托管 runner 的排队），macOS Intel 用 `macos-15-intel` / `x86_64-apple-darwin`，Windows x64 用 `windows-latest` / `x86_64-pc-windows-msvc`。每个矩阵任务都先运行 `pnpm check`（类型检查、Vitest、前端构建）和 `cargo test --lib --locked`，再由 `tauri-action` 用同一个 `releaseId` 上传安装包、更新用 `.app.tar.gz`、`.sig` 与合并后的 `latest.json`；不经过 Actions Artifacts，`retryAttempts: 5` 用于并行上传时保留其它平台刚写入的 `latest.json` 条目。Windows 更新包优先使用支持 `/UPDATE` 的 NSIS `setup.exe`。
-- **发布 Release**：只有 `prepare` 与三个构建任务全部成功才运行。它要求草稿资产齐全（`latest.json`、两个 `.dmg`、两个 `.app.tar.gz`、`setup.exe`、`msi` 及四个 `.sig`，每个都有 `sha256:` 摘要），再核对 `latest.json` 的版本与七个平台条目，上传 `SHA256SUMS.txt`，并且 `gh release edit --draft=false --latest=true`。任一平台失败时不会发布，草稿不会被客户端看到；可在同一提交上重跑失败的 Release 任务，或修复后提升版本号重新发版。已正式发布的版本不会被覆盖。
+- **三平台构建**：macOS Apple Silicon 在 `macos-15-intel` 上交叉编译 `aarch64-apple-darwin`（避开 arm64 托管 runner 的排队），macOS Intel 用 `macos-15-intel` / `x86_64-apple-darwin`，Windows x64 用 `windows-latest` / `x86_64-pc-windows-msvc`。CI 只负责打包，不运行前端检查和 Rust 测试；发版前请按 [`docs/release.md`](docs/release.md) 在本地完成验证。`tauri-action` 负责构建（`uploadWorkflowArtifacts: false`），每个平台的构建成功后由 `scripts/release-assets.mjs upload` 把该平台的安装包、更新用 `.app.tar.gz` 与 `.sig` 直接上传到草稿 Release；上传遇到 GitHub API 超时会退避重试，并在重试前重新核对资产清单。Windows 的 `.exe` 来自 NSIS，在线更新优先使用它。
+- **发布 Release**：只有 `prepare`、`build-macos`（arm64 / x64）与 `build-windows` 全部成功才运行。它要求草稿 `isDraft=true`，校验 10 个构建资产各恰好一个、均已 `uploaded` 且有 `sha256:` 摘要，再用 `scripts/release-assets.mjs manifest` 从四个 `.sig` 统一生成 `latest.json` 并核对版本与七个平台条目；随后把 `latest.json` 摘要追加到 `SHA256SUMS.txt`，经 `scripts/release-assets.mjs upload-files` 上传这两项，最后执行 `gh release edit --draft=false --latest=true`。任一平台失败时不会发布，草稿不会被客户端看到；可在同一提交上重跑失败任务，或修复后提升版本号重新发版。已正式发布的版本不会被覆盖。
 - **部署下载页**：`发布 Release` 成功后自动运行；也可以用 `deploy_only` 单独补部署。它执行 `pnpm build:pages`（读取已发布 Release 的版本、大小、SHA-256 填入 `site/index.html`，同时构建 `VITE_VV_DEMO=1` 的在线示例），再用 `actions/configure-pages`、`actions/upload-pages-artifact`、`actions/deploy-pages` 部署。
 - 发布标签还需在 **Settings → Secrets and variables → Actions** 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容，不是路径）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。这是 Tauri 更新包的签名密钥，与 Apple 公证 / Windows 代码签名证书是两件事；私钥和密码不要提交到仓库，并请离线备份。
 - 当前产物未配置 Apple 公证和 Windows 代码签名证书，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
