@@ -1,5 +1,7 @@
 import type {
   AppSettings,
+  BackupInfo,
+  DatabaseInfo,
   DownloadJob,
   DownloadRequest,
   HiddenVaultSetupResult,
@@ -9,11 +11,17 @@ import type {
   InstagramCookieStatus,
   LanAccessStatus,
   MediaItem,
+  MediaCacheEntry,
+  MediaCacheStats,
   NetworkInfo,
   ResolveResult,
+  RestoreResult,
+  SqlExportResult,
+  SqlImportResult,
   SourceId,
   UpdateInfo,
   UpdateProgressEvent,
+  VvMediaCacheApi,
   XStatus,
   XToolId,
   XToolProgressEvent,
@@ -83,6 +91,18 @@ export interface VvBackend {
   checkForUpdate(): Promise<UpdateInfo | null>
   installUpdate(version: string): Promise<void>
   subscribeUpdateProgress(listener: (event: UpdateProgressEvent) => void): Promise<() => void>
+  /** 桌面端封面 / 图集图片的本地缓存；浏览器预览与局域网只读端不提供。 */
+  mediaCache?: VvMediaCacheApi
+  /** 以下为桌面端专有的 SQLite 数据管理功能，浏览器预览与局域网只读端不提供。 */
+  databaseInfo?(): Promise<DatabaseInfo>
+  databaseListBackups?(): Promise<BackupInfo[]>
+  databaseCreateBackup?(): Promise<BackupInfo>
+  databaseDeleteBackup?(name: string): Promise<void>
+  databaseRestoreBackup?(name: string): Promise<RestoreResult>
+  /** 打开保存对话框并导出标准 SQLite SQL 文件；取消时返回 null。 */
+  exportSqlFile?(): Promise<SqlExportResult | null>
+  /** 打开文件选择器并导入 .sql 文件；取消时返回 null。 */
+  importSqlFile?(): Promise<SqlImportResult | null>
 }
 
 const LIBRARY_KEY = 'vv.library.v1'
@@ -156,6 +176,7 @@ function normalizeSettings(raw: unknown): AppSettings {
     downloadDir: typeof source.downloadDir === 'string' ? source.downloadDir : '',
     resolverUrl: typeof source.resolverUrl === 'string' ? source.resolverUrl : '',
     autoResolveOnImport: source.autoResolveOnImport !== false,
+    videoLoadMode: source.videoLoadMode === 'detail' ? 'detail' : 'click',
     autoCheckUpdates: source.autoCheckUpdates !== false,
     autoLockMinutes: normalizeAutoLockMinutes(source.autoLockMinutes),
     xYtdlpPath: typeof source.xYtdlpPath === 'string' ? source.xYtdlpPath : '',
@@ -367,35 +388,35 @@ function createWebBackend(): VvBackend {
     },
 
     async hiddenVaultStatus() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultSetup() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultUnlock() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultList() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultLock() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultAdd() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultRemove() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async hiddenVaultRecover() {
-      throw new Error('浏览器预览不支持隐藏空间，请使用桌面端')
+      throw new Error('浏览器预览不支持隐藏项目，请使用桌面端')
     },
 
     async pickDirectory() {
@@ -703,6 +724,57 @@ function createTauriBackend(): VvBackend {
 
     async getHlsProxyUrl(url, source, referer) {
       return invoke<string>('hls_proxy_url', { url, source, referer: referer ?? null })
+    },
+
+    mediaCache: {
+      async fetch(url, source, referer) {
+        return invoke<MediaCacheEntry>('media_cache_fetch', {
+          url,
+          source,
+          referer: referer ?? null,
+        })
+      },
+      async lookup(url) {
+        return invoke<MediaCacheEntry | null>('media_cache_lookup', { url })
+      },
+      async stats() {
+        return invoke<MediaCacheStats>('media_cache_stats')
+      },
+      async clear() {
+        return invoke<MediaCacheStats>('media_cache_clear')
+      },
+      async fileUrl(path) {
+        const { convertFileSrc } = await import('@tauri-apps/api/core')
+        return convertFileSrc(path)
+      },
+    },
+
+    async databaseInfo() {
+      return invoke<DatabaseInfo>('database_info')
+    },
+
+    async databaseListBackups() {
+      return invoke<BackupInfo[]>('database_list_backups')
+    },
+
+    async databaseCreateBackup() {
+      return invoke<BackupInfo>('database_create_backup')
+    },
+
+    async databaseDeleteBackup(name) {
+      await invoke('database_delete_backup', { name })
+    },
+
+    async databaseRestoreBackup(name) {
+      return invoke<RestoreResult>('database_restore_backup', { name })
+    },
+
+    async exportSqlFile() {
+      return invoke<SqlExportResult | null>('export_sql_file')
+    },
+
+    async importSqlFile() {
+      return invoke<SqlImportResult | null>('import_sql_file')
     },
 
     async getXStatus() {

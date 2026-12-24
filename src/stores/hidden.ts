@@ -26,7 +26,6 @@ export const useHiddenStore = defineStore('hidden', () => {
   const configured = ref(false)
   const unlocked = ref(false)
   const items = ref<MediaItem[]>([])
-  const browsing = ref(false)
   const dialog = ref<HiddenVaultDialog>(null)
   const pendingHide = ref<MediaItem | null>(null)
   const recoveryCode = ref('')
@@ -44,7 +43,6 @@ export const useHiddenStore = defineStore('hidden', () => {
     unlocked.value = Boolean(status.unlocked)
     if (!unlocked.value) {
       items.value = []
-      browsing.value = false
     }
   }
 
@@ -63,7 +61,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     if (ui.detailId === id) ui.closeDetail()
   }
 
-  /** Sidebar entry: set up, unlock, or enter the hidden view. */
+  /** Sidebar entry: set up the hidden lock or unlock hidden items into the catalog. */
   async function open(): Promise<void> {
     if (busy.value) return
     pendingHide.value = null
@@ -87,13 +85,12 @@ export const useHiddenStore = defineStore('hidden', () => {
       applyView(view)
       if (unlocked.value) {
         dialog.value = null
-        browsing.value = true
       } else {
         dialog.value = 'unlock'
       }
     } catch (err) {
       if (token !== epoch) return
-      useToastStore().error(err, '无法打开隐藏空间')
+      useToastStore().error(err, '无法打开隐藏项目')
     } finally {
       if (token === epoch) busy.value = false
     }
@@ -119,7 +116,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     } catch (err) {
       if (token !== epoch) return
       pendingHide.value = null
-      useToastStore().error(err, '无法打开隐藏空间')
+      useToastStore().error(err, '无法打开隐藏项目')
     } finally {
       if (token === epoch) busy.value = false
     }
@@ -135,7 +132,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       applyView(view)
       useLibraryStore().removeItem(item.id)
       if (pendingHide.value?.id === item.id) pendingHide.value = null
-      useToastStore().success(`已隐藏「${item.title}」（在“隐藏”中查看）`)
+      useToastStore().success(`已隐藏「${item.title}」`)
       await closeDetailIfOpen(item.id)
       return true
     } catch (err) {
@@ -148,9 +145,39 @@ export const useHiddenStore = defineStore('hidden', () => {
     }
   }
 
+  /** Replace one hidden item's metadata without restoring it to the library. */
+  async function updateHiddenItem(
+    id: string,
+    patch: Partial<MediaItem>,
+  ): Promise<MediaItem | undefined> {
+    if (!unlocked.value || busy.value) return undefined
+    const target = items.value.find((entry) => entry.id === id)
+    if (!target) {
+      error.value = '未找到该隐藏项目'
+      return undefined
+    }
+    const token = epoch
+    busy.value = true
+    error.value = ''
+    try {
+      const next: MediaItem = { ...target, ...patch, id: target.id }
+      delete next.hidden
+      const view = await getBackend().hiddenVaultAdd(next)
+      if (token !== epoch) return undefined
+      applyView(view)
+      return items.value.find((entry) => entry.id === id)
+    } catch (err) {
+      if (token !== epoch) return undefined
+      error.value = errorMessage(err)
+      useToastStore().error(err, '更新隐藏项目失败')
+      return undefined
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
   async function hideItem(item: MediaItem): Promise<boolean> {
     if (!unlocked.value) {
-      error.value = '隐藏空间已上锁，请先解锁'
+      error.value = '隐藏项目已锁定，请先解锁'
       return false
     }
     return addToVault(item)
@@ -200,9 +227,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     pendingHide.value = null
     if (pending) {
       await addToVault(pending)
-      return
     }
-    browsing.value = true
   }
 
   async function submitUnlock(password: string): Promise<boolean> {
@@ -333,7 +358,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     }
   }
 
-  async function removeHidden(id: string): Promise<boolean> {
+  async function removeHidden(id: string, options?: { silent?: boolean }): Promise<boolean> {
     if (busy.value) return false
     const target = items.value.find((entry) => entry.id === id)
     const token = epoch
@@ -343,7 +368,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       const view = await getBackend().hiddenVaultRemove(id)
       if (token !== epoch) return false
       applyView(view)
-      useToastStore().success(`已从隐藏空间删除「${target?.title ?? '该项目'}」`)
+      if (!options?.silent) useToastStore().success(`已从隐藏项目永久删除「${target?.title ?? '该项目'}」`)
       await closeDetailIfOpen(id)
       return true
     } catch (err) {
@@ -361,7 +386,6 @@ export const useHiddenStore = defineStore('hidden', () => {
     epoch += 1
     unlocked.value = false
     items.value = []
-    browsing.value = false
     dialog.value = null
     pendingHide.value = null
     recoveryCode.value = ''
@@ -379,7 +403,6 @@ export const useHiddenStore = defineStore('hidden', () => {
     configured,
     unlocked,
     items,
-    browsing,
     dialog,
     pendingHide,
     recoveryCode,
@@ -397,6 +420,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     switchToUnlock,
     cancelDialog,
     hideItem,
+    updateHiddenItem,
     refresh,
     unhide,
     removeHidden,

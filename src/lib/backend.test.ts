@@ -18,6 +18,7 @@ const settings: AppSettings = {
   downloadDir: '',
   resolverUrl: '',
   autoResolveOnImport: true,
+  videoLoadMode: 'click',
   autoCheckUpdates: true,
   autoLockMinutes: 30,
   xYtdlpPath: '',
@@ -120,14 +121,18 @@ describe('browser preview storage integrity', () => {
     expect(window.localStorage.getItem(key)).toBe('null')
   })
 
-  it('round-trips xFfmpegPath and defaults missing values for older settings', async () => {
+  it('round-trips xFfmpegPath and videoLoadMode, and defaults missing values for older settings', async () => {
     const backend = getBackend()
     await backend.saveSettings({ ...settings, xFfmpegPath: '/opt/homebrew/bin/ffmpeg' })
     expect((await backend.loadSettings())?.xFfmpegPath).toBe('/opt/homebrew/bin/ffmpeg')
+    await backend.saveSettings({ ...settings, videoLoadMode: 'detail' })
+    expect((await backend.loadSettings())?.videoLoadMode).toBe('detail')
 
-    const { xFfmpegPath: _omitted, ...legacy } = settings
+    const { xFfmpegPath: _omitted, videoLoadMode: _modeOmitted, ...legacy } = settings
     await backend.saveSettings(legacy as AppSettings)
-    expect((await backend.loadSettings())?.xFfmpegPath).toBe('')
+    const restored = await backend.loadSettings()
+    expect(restored?.xFfmpegPath).toBe('')
+    expect(restored?.videoLoadMode).toBe('click')
   })
 
   it('keeps a damaged access record locked instead of allowing password replacement', async () => {
@@ -270,7 +275,7 @@ describe('browser preview hidden vault', () => {
       addedAt: '2026-12-23T00:00:00.000Z',
       updatedAt: '2026-12-23T00:00:00.000Z',
     }
-    const expected = '浏览器预览不支持隐藏空间，请使用桌面端'
+    const expected = '浏览器预览不支持隐藏项目，请使用桌面端'
     const calls = [
       () => backend.hiddenVaultStatus(),
       () => backend.hiddenVaultSetup('secret-1', 'secret-1'),

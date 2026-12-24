@@ -20,7 +20,7 @@ import {
   Users,
 } from '@lucide/vue'
 import Hls from 'hls.js'
-import type { DownloadJob, MediaItem } from '@/lib/types'
+import type { DownloadJob, MediaItem, VideoLoadMode } from '@/lib/types'
 import {
   SOURCE_META,
   downloadableVideoUrl,
@@ -37,9 +37,11 @@ import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useLibraryStore } from '@/stores/library'
+import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useHiddenStore } from '@/stores/hidden'
 import { useViewerStore } from '@/stores/viewer'
+import { useMediaCacheStore } from '@/stores/mediaCache'
 import { DEMO_MODE } from '@/lib/demo'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -48,18 +50,30 @@ import SourceIcon from '@/components/ui/SourceIcon.vue'
 const ui = useUiStore()
 const downloads = useDownloadsStore()
 const library = useLibraryStore()
+const settings = useSettingsStore()
 const toast = useToastStore()
 const hidden = useHiddenStore()
 const viewer = useViewerStore()
+const mediaCache = useMediaCacheStore()
 const backend = getBackend()
 const readonly = ui.backendKind === 'remote'
 
 const item = computed(() => ui.selectedItem)
 const isHidden = computed(() =>
-  Boolean(item.value && hidden.items.some((entry) => entry.id === item.value?.id)),
+  Boolean(
+    item.value && (item.value.hidden || hidden.items.some((entry) => entry.id === item.value?.id)),
+  ),
 )
 const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
 const coverFailed = ref(false)
+const coverSrc = computed(() => {
+  const url = item.value?.coverUrl
+  if (!url) return ''
+  return mediaCache.srcFor(url) || url
+})
+function gallerySrc(url: string): string {
+  return mediaCache.srcFor(url) || url
+}
 const deleting = ref(false)
 const deleteStage = ref(false)
 const deleteLocalFile = ref(false)
@@ -108,6 +122,20 @@ watch(
     deleteLocalFile.value = false
     deleteError.value = ''
   },
+)
+
+watch(coverSrc, () => {
+  // A cached cover can become available after the remote image already errored; retry it.
+  coverFailed.value = false
+})
+
+watch(
+  () => [ui.detailOpen, item.value?.id] as const,
+  ([open]) => {
+    if (!open || !item.value) return
+    void mediaCache.prepareItem(item.value)
+  },
+  { immediate: true },
 )
 
 watch(deleteStage, (open) => {
@@ -277,6 +305,7 @@ async function downloadAllGalleryImages(): Promise<void> {
 const inlineVideoEl = ref<HTMLVideoElement | null>(null)
 const inlineLoading = ref(false)
 const inlineError = ref('')
+const inlineActivated = ref(false)
 let inlineHls: Hls | null = null
 let inlineSetupToken = 0
 
@@ -286,6 +315,14 @@ const inlineRawUrl = computed(() => {
   if (isTauri.value && current.localPath) return current.localPath
   return ui.playableUrlFor(current) || ''
 })
+
+/** 默认（click）只在显式点击后才把 <video> 挂载并设置 src。 */
+const inlineLoadMode = computed<VideoLoadMode>(() =>
+  settings.settings.videoLoadMode === 'detail' ? 'detail' : 'click',
+)
+const inlineWaitingForClick = computed(
+  () => Boolean(inlineRawUrl.value) && inlineLoadMode.value === 'click' && !inlineActivated.value,
+)
 
 function inlineIsLocalSource(url: string): boolean {
   return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(url)
@@ -310,6 +347,7 @@ function resetInlineState(): void {
 }
 
 async function setupInlineVideo(): Promise<void> {
+  if (!inlineActivated.value && inlineLoadMode.value !== 'detail') return
   const token = ++inlineSetupToken
   teardownInlineVideo()
   resetInlineState()
@@ -409,7 +447,16 @@ function onInlineVideoError(): void {
   }
 }
 
+async function activateInlineVideo(): Promise<void> {
+  if (inlineActivated.value || !inlineRawUrl.value) return
+  inlineActivated.value = true
+  await nextTick()
+  if (!ui.detailOpen || !item.value || !inlineRawUrl.value) return
+  await setupInlineVideo()
+}
+
 function retryInlineVideo(): void {
+  inlineActivated.value = true
   void setupInlineVideo()
 }
 
@@ -452,17 +499,28 @@ async function remove(): Promise<void> {
 watch(
   () => [ui.detailOpen, item.value?.id, item.value?.sourceUrl, item.value?.source, inlineRawUrl.value] as const,
   async ([open]) => {
-    if (open) {
-      await nextTick()
-      await setupInlineVideo()
-    } else {
-      inlineSetupToken += 1
-      teardownInlineVideo()
-      resetInlineState()
-    }
+    inlineSetupToken += 1
+    inlineActivated.value = false
+    teardownInlineVideo()
+    resetInlineState()
+    if (!open || inlineLoadMode.value !== 'detail') return
+    // 设置为“打开详情页时加载”时保留原有自动加载行为。
+    inlineActivated.value = true
+    await nextTick()
+    if (!ui.detailOpen || !item.value) return
+    await setupInlineVideo()
   },
   { immediate: true, flush: 'post' },
 )
+
+watch(inlineLoadMode, async (mode) => {
+  if (mode !== 'detail' || !ui.detailOpen || !item.value || !inlineRawUrl.value) return
+  if (inlineActivated.value || inlineLoading.value || inlineError.value) return
+  inlineActivated.value = true
+  await nextTick()
+  if (!ui.detailOpen || !item.value) return
+  await setupInlineVideo()
+})
 
 onBeforeUnmount(() => {
   inlineSetupToken += 1
@@ -486,7 +544,7 @@ onBeforeUnmount(() => {
         <div class="relative aspect-video w-full overflow-hidden rounded-[7px] border border-border bg-muted sm:w-[220px]">
           <img
             v-if="item.coverUrl && !coverFailed"
-            :src="item.coverUrl"
+            :src="coverSrc"
             :alt="`${item.title} 封面`"
             class="size-full object-cover"
             @error="coverFailed = true"
@@ -527,9 +585,13 @@ onBeforeUnmount(() => {
               <CircleCheck class="size-3" />
               本地已缓存
             </span>
-            <span v-if="isHidden" class="inline-flex items-center gap-1 rounded-[4px] bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+            <span
+              v-if="isHidden"
+              class="inline-flex items-center gap-1 rounded-[4px] bg-fuchsia-500/12 px-2 py-0.5 text-[11px] font-medium text-fuchsia-700 dark:text-fuchsia-300"
+              data-vv-hidden-badge
+            >
               <EyeOff class="size-3" />
-              隐藏空间
+              已隐藏
             </span>
           </div>
 
@@ -585,11 +647,11 @@ onBeforeUnmount(() => {
             <Download class="size-3.5" />
             {{ magnetOnly ? '保存磁力' : '下载' }}
           </UiButton>
-          <UiButton v-if="!isHidden && !readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
+          <UiButton v-if="!readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
             <Pencil class="size-3.5" />
             编辑
           </UiButton>
-          <UiButton v-if="!isHidden && !readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
+          <UiButton v-if="!readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="ui.refreshItem(item.id)">
             <LoaderCircle v-if="ui.resolvingId === item.id" class="size-3.5 animate-spin" />
             <RefreshCw v-else class="size-3.5" />
             刷新来源
@@ -693,7 +755,7 @@ onBeforeUnmount(() => {
               @click="openViewerImage(index)"
             >
               <img
-                :src="imageUrl"
+                :src="gallerySrc(imageUrl)"
                 :alt="`${item.title} 第 ${index + 1} 张`"
                 loading="lazy"
                 class="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -739,28 +801,49 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="relative bg-black">
-          <video
-            v-if="!inlineError"
-            ref="inlineVideoEl"
-            class="aspect-video w-full bg-black object-contain outline-none"
-            controls
-            playsinline
-            preload="metadata"
-            :poster="item.coverUrl || undefined"
-            :aria-label="`${item.title} 内嵌播放`"
-            @loadedmetadata="inlineLoading = false"
-            @canplay="inlineLoading = false"
-            @playing="inlineLoading = false"
-            @waiting="inlineLoading = true"
-            @error="onInlineVideoError"
-          ></video>
-          <div v-else class="flex flex-col items-center gap-2 px-4 py-8 text-center">
-            <p class="text-[12px] leading-[18px] text-destructive">{{ inlineError }}</p>
-            <UiButton variant="outline" size="sm" @click="retryInlineVideo()">
-              <RefreshCw class="size-3" />
-              重试
-            </UiButton>
-          </div>
+          <button
+            v-if="inlineWaitingForClick"
+            type="button"
+            data-vv-inline-play
+            class="group relative flex aspect-video w-full items-center justify-center overflow-hidden bg-black text-white outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            :aria-label="`点击加载视频：${item.title}`"
+            @click="activateInlineVideo()"
+          >
+            <img
+              v-if="item.coverUrl && !coverFailed"
+              :src="coverSrc"
+              alt=""
+              class="absolute inset-0 size-full object-cover opacity-55 transition-opacity group-hover:opacity-65"
+            />
+            <span class="relative inline-flex items-center gap-2 rounded-full bg-black/75 px-3.5 py-2 text-[12px] font-medium shadow-lg backdrop-blur-sm">
+              <Play class="size-4 fill-current" />
+              点击加载视频
+            </span>
+          </button>
+          <template v-else>
+            <video
+              v-if="!inlineError"
+              ref="inlineVideoEl"
+              class="aspect-video w-full bg-black object-contain outline-none"
+              controls
+              playsinline
+              preload="metadata"
+              :poster="coverSrc || undefined"
+              :aria-label="`${item.title} 内嵌播放`"
+              @loadedmetadata="inlineLoading = false"
+              @canplay="inlineLoading = false"
+              @playing="inlineLoading = false"
+              @waiting="inlineLoading = true"
+              @error="onInlineVideoError"
+            ></video>
+            <div v-else class="flex flex-col items-center gap-2 px-4 py-8 text-center">
+              <p class="text-[12px] leading-[18px] text-destructive">{{ inlineError }}</p>
+              <UiButton variant="outline" size="sm" @click="retryInlineVideo()">
+                <RefreshCw class="size-3" />
+                重试
+              </UiButton>
+            </div>
+          </template>
         </div>
       </section>
 
@@ -799,7 +882,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="deleteStage && !readonly" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
-        <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定从隐藏空间永久删除“{{ item.title }}”吗？删除后无法恢复，也不会回到资料库。</p>
+        <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定永久删除已隐藏项目“{{ item.title }}”吗？删除后无法恢复。</p>
         <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？</p>
         <label
           v-if="item.localPath"

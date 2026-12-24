@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowUp, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ListChecks, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import type { SourceId } from '@/lib/types'
 import { QUICK_META, SORT_OPTIONS } from '@/lib/library'
@@ -60,6 +60,18 @@ const activeChips = computed(() => {
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-2" data-vv-sort-controls>
+        <UiButton
+          v-if="ui.backendKind !== 'remote'"
+          :variant="ui.batchMode ? 'secondary' : 'outline'"
+          size="sm"
+          :aria-pressed="ui.batchMode"
+          :title="ui.batchMode ? '退出批量编辑，清空已选项目' : '批量选择项目并编辑标签、收藏、删除或缓存'"
+          data-vv-batch-toggle
+          @click="ui.toggleBatchMode()"
+        >
+          <ListChecks class="size-3.5" />
+          {{ ui.batchMode ? '退出批量' : '批量管理' }}
+        </UiButton>
         <span id="vv-sort-label" class="text-[11.5px] text-muted-foreground">排序</span>
         <div
           class="inline-flex flex-wrap items-center rounded-[6px] border border-border bg-muted/30 p-0.5"

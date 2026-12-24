@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: '',
   resolverUrl: '',
   autoResolveOnImport: true,
+  videoLoadMode: 'click',
   autoCheckUpdates: true,
   autoLockMinutes: 30,
   xYtdlpPath: '',
@@ -22,6 +23,7 @@ export function mergeSettings(patch: Partial<AppSettings>): AppSettings {
     ...DEFAULT_SETTINGS,
     ...patch,
     proxyRules,
+    videoLoadMode: patch.videoLoadMode === 'detail' ? 'detail' : 'click',
     autoCheckUpdates: patch.autoCheckUpdates !== false,
     autoLockMinutes: normalizeAutoLockMinutes(patch.autoLockMinutes),
   }

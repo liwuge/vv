@@ -228,6 +228,18 @@ pub async fn restore(app: &AppHandle) {
     }
 }
 
+/// Stop the old listener and restart from the replaced database. Existing LAN
+/// sessions are bound to the previous access password and must not survive.
+pub async fn reload_after_database_change(app: &AppHandle) {
+    {
+        let state = app.state::<LanServerState>();
+        state.stop().await;
+        state.clear_sessions().await;
+        *state.last_error.lock().await = None;
+    }
+    restore(app).await;
+}
+
 #[tauri::command]
 pub async fn lan_access_status(
     state: tauri::State<'_, LanServerState>,
@@ -599,8 +611,10 @@ fn content_type_for_path(path: &Path) -> &'static str {
 }
 
 async fn handle_library(stream: &mut TcpStream, app: &AppHandle) -> Result<(), String> {
-    let items = crate::read_json::<Vec<MediaItem>>(&crate::library_path(app)?)
-        .await?
+    let path = crate::database_path(app)?;
+    let items = tokio::task::spawn_blocking(move || crate::db::load_library(&path))
+        .await
+        .map_err(|error| format!("读取媒体库时任务异常：{error}"))??
         .unwrap_or_default();
     let items: Vec<MediaItem> = items
         .into_iter()
@@ -629,8 +643,10 @@ async fn handle_local_media(
         Ok(value) => value.into_owned(),
         Err(_) => return send_json_error(stream, 400, "无效的项目编号").await,
     };
-    let items = crate::read_json::<Vec<MediaItem>>(&crate::library_path(app)?)
-        .await?
+    let path = crate::database_path(app)?;
+    let items = tokio::task::spawn_blocking(move || crate::db::load_library(&path))
+        .await
+        .map_err(|error| format!("读取媒体库时任务异常：{error}"))??
         .unwrap_or_default();
     let Some(path) = items
         .into_iter()

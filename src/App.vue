@@ -5,8 +5,6 @@ import {
   Clapperboard,
   SearchX,
 } from '@lucide/vue'
-import type { MediaItem } from '@/lib/types'
-import { clampPercent } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useLibraryStore } from '@/stores/library'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -20,7 +18,8 @@ import LockScreen from '@/components/LockScreen.vue'
 import AppToolbar from '@/components/AppToolbar.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
 import LibraryHeader from '@/components/LibraryHeader.vue'
-import MediaCard from '@/components/MediaCard.vue'
+import VirtualMediaGrid from '@/components/VirtualMediaGrid.vue'
+import BatchToolbar from '@/components/BatchToolbar.vue'
 import MediaDetailDialog from '@/components/MediaDetailDialog.vue'
 import MediaEditorDialog from '@/components/MediaEditorDialog.vue'
 import PlayerDialog from '@/components/PlayerDialog.vue'
@@ -28,7 +27,7 @@ import ImportLinkDialog from '@/components/ImportLinkDialog.vue'
 import DownloadQueueDialog from '@/components/DownloadQueueDialog.vue'
 import SettingsDialog from '@/components/SettingsDialog.vue'
 import HiddenVaultDialog from '@/components/HiddenVaultDialog.vue'
-import HiddenVaultPanel from '@/components/HiddenVaultPanel.vue'
+import TagEditorDialog from '@/components/TagEditorDialog.vue'
 import MediaViewer from '@/components/MediaViewer.vue'
 import DeleteConfirmDialog from '@/components/DeleteConfirmDialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -52,13 +51,6 @@ const activityEvents = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touch
 let idleTimer: ReturnType<typeof setInterval> | undefined
 let lastActivity = Date.now()
 let workspaceStarted = false
-
-function progressFor(item: MediaItem): number | undefined {
-  const job = downloads.activeJobForItem(item.id)
-  if (!job) return undefined
-  if (!job.totalBytes || job.totalBytes <= 0) return job.status === 'queued' ? 0 : undefined
-  return Math.round(clampPercent((job.bytesDownloaded / job.totalBytes) * 100))
-}
 
 function openImportFromEmpty(): void {
   ui.openImport('')
@@ -178,9 +170,8 @@ onBeforeUnmount(() => {
       <AppSidebar />
 
       <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        <HiddenVaultPanel v-if="hidden.browsing && !readonly" />
-        <template v-else>
         <LibraryHeader />
+        <BatchToolbar v-if="!readonly && ui.batchMode" />
 
         <div
           v-if="library.storageError"
@@ -194,7 +185,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="vv-workspace-scrollbar min-h-0 flex-1 overflow-y-auto">
+        <div class="vv-workspace-scrollbar min-h-0 flex-1 overflow-y-auto" data-vv-scroll-region>
           <div class="mx-auto w-full max-w-[1760px] px-3 pt-4 pb-10 sm:px-5">
             <!-- First-loading skeleton; the shell itself never blocks. -->
             <div
@@ -213,7 +204,7 @@ onBeforeUnmount(() => {
 
             <!-- Truly empty library: guide toward the primary action. -->
             <EmptyState
-              v-else-if="library.items.length === 0"
+              v-else-if="ui.catalogItems.length === 0"
               :icon="Clapperboard"
               title="资料库还是空的"
               :action-label="readonly ? '' : '导入第一个链接'"
@@ -232,34 +223,14 @@ onBeforeUnmount(() => {
             </EmptyState>
 
             <template v-else>
-              <div
-                class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3.5"
-                data-vv-library-grid
-              >
-                <MediaCard
-                  v-for="item in ui.filteredItems"
-                  :key="item.id"
-                  :item="item"
-                  :downloading="Boolean(downloads.activeJobForItem(item.id))"
-                  :progress="progressFor(item)"
-                  @detail="ui.openDetail(item.id)"
-                  @play="ui.openPlayer(item.id)"
-                  @download="ui.downloadItem(item)"
-                   @edit="ui.openEditor(item.id)"
-                   @reveal="ui.revealItem(item)"
-                   @favorite="ui.toggleFavorite(item.id)"
-                   @delete="ui.requestDelete(item)"
-                   @hide="hidden.requestHide(item)"
-                />
-              </div>
+              <VirtualMediaGrid :items="ui.filteredItems" />
 
               <div class="mt-7 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground/75">
-                <span>已显示 {{ ui.filteredItems.length }} / {{ library.items.length }} 个项目</span>
+                <span>已显示 {{ ui.filteredItems.length }} / {{ ui.catalogItems.length }} 个项目</span>
               </div>
             </template>
           </div>
         </div>
-        </template>
       </main>
     </div>
 
@@ -270,6 +241,7 @@ onBeforeUnmount(() => {
     <DownloadQueueDialog v-if="!readonly" />
     <SettingsDialog v-if="!readonly" />
     <HiddenVaultDialog v-if="!readonly" />
+    <TagEditorDialog v-if="!readonly" />
     <MediaViewer />
     <DeleteConfirmDialog v-if="!readonly" />
     <ToastHost />

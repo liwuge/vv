@@ -1,7 +1,16 @@
 import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { InstagramCookieStatus, XStatus, XToolProgressEvent } from '@/lib/types'
+import type {
+  BackupInfo,
+  DatabaseInfo,
+  InstagramCookieStatus,
+  RestoreResult,
+  SqlExportResult,
+  SqlImportResult,
+  XStatus,
+  XToolProgressEvent,
+} from '@/lib/types'
 
 const backend = vi.hoisted(() => ({
   kind: 'tauri',
@@ -20,6 +29,13 @@ const backend = vi.hoisted(() => ({
   lanAccessStatus: vi.fn(),
   lanAccessStart: vi.fn(),
   lanAccessStop: vi.fn(),
+  databaseInfo: vi.fn(),
+  databaseListBackups: vi.fn(),
+  databaseCreateBackup: vi.fn(),
+  databaseDeleteBackup: vi.fn(),
+  databaseRestoreBackup: vi.fn(),
+  exportSqlFile: vi.fn(),
+  importSqlFile: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
@@ -62,6 +78,29 @@ function makeInstagramStatus(overrides: Partial<InstagramCookieStatus> = {}): In
   }
 }
 
+function makeDatabaseInfo(overrides: Partial<DatabaseInfo> = {}): DatabaseInfo {
+  return {
+    path: '/tmp/vv-library/vv.db',
+    sizeBytes: 8192,
+    backupDir: '/tmp/vv-library/backups',
+    sqliteVersion: '3.46.1',
+    libraryCount: 3,
+    downloadCount: 2,
+    hiddenVaultConfigured: true,
+    ...overrides,
+  }
+}
+
+function makeBackup(overrides: Partial<BackupInfo> = {}): BackupInfo {
+  return {
+    name: 'vv-manual-20261224.db',
+    sizeBytes: 8192,
+    createdAt: '2026-12-24T12:00:00Z',
+    kind: 'manual',
+    ...overrides,
+  }
+}
+
 function mountDialog(): ReturnType<typeof createApp> {
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -99,6 +138,25 @@ beforeEach(() => {
   backend.lanAccessStatus.mockReset().mockResolvedValue({ running: false, port: 0, urls: [], error: null })
   backend.lanAccessStart.mockReset()
   backend.lanAccessStop.mockReset().mockResolvedValue({ running: false, port: 0, urls: [], error: null })
+  backend.databaseInfo.mockReset().mockResolvedValue(makeDatabaseInfo())
+  backend.databaseListBackups.mockReset().mockResolvedValue([makeBackup()])
+  backend.databaseCreateBackup.mockReset().mockResolvedValue(makeBackup({ name: 'vv-manual-20261224-2.db' }))
+  backend.databaseDeleteBackup.mockReset().mockResolvedValue(undefined)
+  backend.databaseRestoreBackup.mockReset().mockResolvedValue({
+    backupName: 'vv-manual-20261224.db',
+    safetyBackupName: 'vv-before-restore-20261224.db',
+    libraryCount: 3,
+    downloadCount: 2,
+  } satisfies RestoreResult)
+  backend.exportSqlFile.mockReset().mockResolvedValue({
+    path: '/tmp/vv-library/vv-export.sql',
+    sizeBytes: 16384,
+  } satisfies SqlExportResult)
+  backend.importSqlFile.mockReset().mockResolvedValue({
+    safetyBackupName: 'vv-before-import-20261224.db',
+    libraryCount: 12,
+    downloadCount: 4,
+  } satisfies SqlImportResult)
 })
 
 afterEach(() => {
@@ -477,5 +535,188 @@ describe('SettingsDialog Instagram cookies', () => {
     await settle(8)
     expect(document.body.textContent).toContain('未找到 Chrome 的 Cookies 数据库')
     expect(document.body.textContent).not.toContain('从 Chrome 读取 Instagram Cookie 失败')
+  })
+})
+
+describe('SettingsDialog SQLite database', () => {
+  it('shows database information, backup history, and the migration note in the data tab', async () => {
+    backend.databaseListBackups.mockResolvedValue([
+      makeBackup(),
+      makeBackup({ name: 'vv-before-import-20261224.db', kind: 'before-import', sizeBytes: 4096 }),
+    ])
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    expect(backend.databaseInfo).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-vv-settings-data]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-database-path]')?.textContent).toBe('/tmp/vv-library/vv.db')
+    expect(document.querySelector('[data-vv-database-sqlite-version]')?.textContent).toBe('3.46.1')
+    expect(document.querySelector('[data-vv-database-library-count]')?.textContent).toBe('3')
+    expect(document.querySelector('[data-vv-database-download-count]')?.textContent).toBe('2')
+    expect(document.querySelector('[data-vv-database-info]')?.textContent).toContain('已配置')
+    expect(document.querySelector('[data-vv-database-info]')?.textContent).toContain('/tmp/vv-library/backups')
+    expect(document.querySelectorAll('li[data-vv-database-backup]')).toHaveLength(2)
+    expect(document.querySelector('[data-vv-database-backup="vv-before-import-20261224.db"]')?.textContent)
+      .toContain('导入前自动保存')
+    expect(document.querySelector('[data-vv-settings-data]')?.textContent).toContain('旧版 vv 的 JSON 数据')
+    expect(document.body.textContent).toContain('vv.db')
+  })
+
+  it('creates a manual SQLite backup and refreshes the backup list', async () => {
+    const created = makeBackup({ name: 'vv-manual-20261224-new.db' })
+    backend.databaseListBackups.mockResolvedValueOnce([makeBackup()]).mockResolvedValue([makeBackup(), created])
+    backend.databaseCreateBackup.mockResolvedValue(created)
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    click('[data-vv-database-backup]')
+    await settle(10)
+
+    expect(backend.databaseCreateBackup).toHaveBeenCalledTimes(1)
+    expect(backend.databaseListBackups).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-vv-database-notice]')?.textContent).toContain('vv-manual-20261224-new.db')
+    expect(document.querySelector('[data-vv-database-backup="vv-manual-20261224-new.db"]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-database-error]')).toBeNull()
+  })
+
+  it('exports a standard SQL file and reports its path', async () => {
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    click('[data-vv-database-export]')
+    await settle(8)
+
+    expect(backend.exportSqlFile).toHaveBeenCalledTimes(1)
+    expect(backend.importSqlFile).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-vv-database-notice]')?.textContent).toContain('/tmp/vv-library/vv-export.sql')
+    expect(document.querySelector('[data-vv-database-confirm]')).toBeNull()
+  })
+
+  it('asks for confirmation before importing SQL, can cancel, and reloads after a successful import', async () => {
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    click('[data-vv-database-import]')
+    await settle()
+    expect(document.querySelector('[data-vv-database-confirm]')?.textContent).toContain('导入会完全替换当前媒体库、设置、下载记录与访问配置')
+    expect(backend.importSqlFile).not.toHaveBeenCalled()
+
+    click('[data-vv-database-confirm-cancel]')
+    await settle()
+    expect(document.querySelector('[data-vv-database-confirm]')).toBeNull()
+    expect(backend.importSqlFile).not.toHaveBeenCalled()
+
+    click('[data-vv-database-import]')
+    await settle()
+    const timeoutSpy = vi.spyOn(window, 'setTimeout').mockReturnValue(0 as unknown as ReturnType<typeof setTimeout>)
+    try {
+      click('[data-vv-database-confirm-ok]')
+      await settle(10)
+      expect(backend.importSqlFile).toHaveBeenCalledTimes(1)
+      const notice = document.querySelector('[data-vv-database-notice]')?.textContent ?? ''
+      expect(notice).toContain('12 条媒体条目')
+      expect(notice).toContain('4 条下载记录')
+      expect(notice).toContain('vv-before-import-20261224.db')
+      expect(document.querySelector('[data-vv-database-confirm]')).toBeNull()
+      expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 700)
+      expect(document.querySelector<HTMLButtonElement>('[data-vv-database-refresh]')?.disabled).toBe(true)
+    } finally {
+      timeoutSpy.mockRestore()
+    }
+  })
+
+  it('restores a SQLite backup only after confirmation and reports the restored counts', async () => {
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    click('[data-vv-database-restore]')
+    await settle()
+    expect(document.querySelector('[data-vv-database-confirm]')?.textContent).toContain('vv-manual-20261224.db')
+    expect(document.querySelector('[data-vv-database-confirm]')?.textContent).toContain('恢复前')
+    expect(backend.databaseRestoreBackup).not.toHaveBeenCalled()
+
+    const timeoutSpy = vi.spyOn(window, 'setTimeout').mockReturnValue(0 as unknown as ReturnType<typeof setTimeout>)
+    try {
+      click('[data-vv-database-confirm-ok]')
+      await settle(10)
+      expect(backend.databaseRestoreBackup).toHaveBeenCalledWith('vv-manual-20261224.db')
+      const notice = document.querySelector('[data-vv-database-notice]')?.textContent ?? ''
+      expect(notice).toContain('已恢复备份 vv-manual-20261224.db')
+      expect(notice).toContain('3 条媒体条目')
+      expect(notice).toContain('2 条下载记录')
+      expect(notice).toContain('vv-before-restore-20261224.db')
+      expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 700)
+    } finally {
+      timeoutSpy.mockRestore()
+    }
+  })
+
+  it('deletes a backup after confirmation and shows an empty backup history', async () => {
+    backend.databaseListBackups.mockResolvedValueOnce([makeBackup()]).mockResolvedValue([])
+    mountDialog()
+    useUiStore().openSettings('data')
+    await settle(8)
+
+    click('[data-vv-database-delete]')
+    await settle()
+    expect(document.querySelector('[data-vv-database-confirm]')?.textContent).toContain('确定删除备份 vv-manual-20261224.db')
+    expect(backend.databaseDeleteBackup).not.toHaveBeenCalled()
+
+    click('[data-vv-database-confirm-ok]')
+    await settle(10)
+    expect(backend.databaseDeleteBackup).toHaveBeenCalledWith('vv-manual-20261224.db')
+    expect(document.querySelector('[data-vv-database-notice]')?.textContent).toContain('已删除备份 vv-manual-20261224.db')
+    expect(document.querySelector('[data-vv-database-backups-empty]')).not.toBeNull()
+  })
+})
+
+describe('SettingsDialog inline video loading', () => {
+  it('defaults to click-to-load and saves the detail-load choice', async () => {
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('downloads')
+    await settle()
+
+    const clickOption = document.querySelector<HTMLButtonElement>('[data-vv-video-load-mode="click"]')
+    const detailOption = document.querySelector<HTMLButtonElement>('[data-vv-video-load-mode="detail"]')
+    expect(clickOption?.getAttribute('aria-checked')).toBe('true')
+    expect(detailOption?.getAttribute('aria-checked')).toBe('false')
+    expect(document.querySelector('[data-vv-video-load]')?.textContent).toContain('点击视频时加载')
+    expect(document.querySelector('[data-vv-video-load]')?.textContent).toContain('打开详情页时加载')
+
+    click('[data-vv-video-load-mode="detail"]')
+    await nextTick()
+    expect(detailOption?.getAttribute('aria-checked')).toBe('true')
+    expect(clickOption?.getAttribute('aria-checked')).toBe('false')
+
+    document.querySelector<HTMLFormElement>('#vv-settings-form')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true }),
+    )
+    await settle(8)
+    expect(backend.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ videoLoadMode: 'detail' }))
+    const settings = (await import('@/stores/settings')).useSettingsStore()
+    expect(settings.settings.videoLoadMode).toBe('detail')
+  })
+
+  it('restores click-to-load when restoring defaults', async () => {
+    mountDialog()
+    const settings = (await import('@/stores/settings')).useSettingsStore()
+    settings.settings.videoLoadMode = 'detail'
+    const ui = useUiStore()
+    ui.openSettings('downloads')
+    await settle()
+    expect(document.querySelector('[data-vv-video-load-mode="detail"]')?.getAttribute('aria-checked')).toBe('true')
+
+    const restore = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+      button.textContent?.includes('恢复默认值'),
+    )
+    restore!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[data-vv-video-load-mode="click"]')?.getAttribute('aria-checked')).toBe('true')
   })
 })

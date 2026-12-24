@@ -4,11 +4,13 @@ import {
   CircleAlert,
   CircleCheck,
   Cookie,
+  Database,
   Download,
   Eye,
   EyeOff,
   FolderOpen,
   Globe,
+  HardDrive,
   KeyRound,
   LoaderCircle,
   Monitor,
@@ -21,8 +23,10 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Trash2,
+  Upload,
 } from '@lucide/vue'
-import type { BrowserCookieSource, InstagramCookieStatus, LanAccessStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
+import type { BackupInfo, BrowserCookieSource, DatabaseInfo, InstagramCookieStatus, LanAccessStatus, ProxyMode, SettingsTab, SourceId, ThemeMode, VideoLoadMode, XStatus, XToolId, XToolProgressEvent } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META } from '@/lib/sources'
 import {
@@ -32,6 +36,7 @@ import {
   validateResolverUrl,
 } from '@/lib/settings'
 import { parseAutoLockMinutesDraft } from '@/lib/auth'
+import { flattenReleaseNoteItems, parseReleaseNotes } from '@/lib/releaseNotes'
 import { DEMO_MODE } from '@/lib/demo'
 import { getBackend } from '@/lib/backend'
 import { errorMessage, formatBytes } from '@/lib/utils'
@@ -41,6 +46,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 import { useUpdatesStore } from '@/stores/updates'
+import { useMediaCacheStore } from '@/stores/mediaCache'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
@@ -52,8 +58,24 @@ const settings = useSettingsStore()
 const auth = useAuthStore()
 const toast = useToastStore()
 const updates = useUpdatesStore()
+const mediaCache = useMediaCacheStore()
 const backend = getBackend()
 const { theme, setTheme } = useTheme()
+
+const databaseSupported = computed(
+  () =>
+    ui.backendKind === 'tauri' &&
+    !DEMO_MODE &&
+    Boolean(
+      backend.databaseInfo &&
+        backend.databaseListBackups &&
+        backend.databaseCreateBackup &&
+        backend.databaseDeleteBackup &&
+        backend.databaseRestoreBackup &&
+        backend.exportSqlFile &&
+        backend.importSqlFile,
+    ),
+)
 
 const tab = ref<SettingsTab>('appearance')
 const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
@@ -63,9 +85,15 @@ const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'network', label: '网络与代理', icon: Globe },
   { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
+  { id: 'data', label: '数据与备份', icon: Database },
 ]
 // 在线示例不设访问密码，隐藏密码与锁定相关的入口。
-const visibleTabs = computed(() => (DEMO_MODE ? tabs.filter((entry) => entry.id !== 'security') : tabs))
+const visibleTabs = computed(() =>
+  tabs.filter(
+    (entry) =>
+      !(DEMO_MODE && entry.id === 'security') && !(entry.id === 'data' && !databaseSupported.value),
+  ),
+)
 
 const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun; swatch: string }[] = [
   { value: 'light', label: '浅色', icon: Sun, swatch: '#faf9f7' },
@@ -79,6 +107,11 @@ const proxyModes: { value: ProxyMode; label: string; title: string }[] = [
   { value: 'off', label: '不使用代理', title: '全局直连，分来源规则仍可单独指定代理' },
 ]
 
+const videoLoadOptions: { value: VideoLoadMode; label: string; hint: string }[] = [
+  { value: 'click', label: '点击视频时加载', hint: '默认；打开详情页先显示封面，点击播放区域后才加载视频' },
+  { value: 'detail', label: '打开详情页时加载', hint: '打开详情页后立即加载内嵌播放器的视频资源' },
+]
+
 interface SettingsDraft {
   proxyMode: ProxyMode
   proxyUrl: string
@@ -86,6 +119,7 @@ interface SettingsDraft {
   downloadDir: string
   resolverUrl: string
   autoResolveOnImport: boolean
+  videoLoadMode: VideoLoadMode
   autoLockMinutes: string
   autoCheckUpdates: boolean
   xYtdlpPath: string
@@ -99,6 +133,7 @@ const draft = reactive<SettingsDraft>({
   downloadDir: '',
   resolverUrl: '',
   autoResolveOnImport: DEFAULT_SETTINGS.autoResolveOnImport,
+  videoLoadMode: DEFAULT_SETTINGS.videoLoadMode,
   autoLockMinutes: String(DEFAULT_SETTINGS.autoLockMinutes),
   autoCheckUpdates: DEFAULT_SETTINGS.autoCheckUpdates,
   xYtdlpPath: DEFAULT_SETTINGS.xYtdlpPath,
@@ -108,6 +143,7 @@ const draft = reactive<SettingsDraft>({
 const formError = ref('')
 const saving = ref(false)
 const pickingDirectory = ref(false)
+const cacheClearStage = ref(false)
 const updateStatusTitle = computed(() => {
   const version = updates.info ? ` v${updates.info.version}` : ''
   switch (updates.phase) {
@@ -130,6 +166,7 @@ const updateSizeLabel = computed(() => {
 const updateProgressStyle = computed(() => ({
   width: `${updates.phase === 'downloading' ? (updates.progressPercent ?? 0) : 100}%`,
 }))
+const updateNotes = computed(() => parseReleaseNotes(updates.info?.notes ?? ''))
 
 const passwordDraft = reactive({ current: '', next: '', confirm: '' })
 const showPasswords = ref(false)
@@ -143,6 +180,55 @@ const lanPort = ref(String(DEFAULT_SETTINGS.lanServerPort))
 const lanLoading = ref(false)
 const lanBusy = ref(false)
 const lanError = ref('')
+
+type DatabaseConfirm =
+  | { action: 'import' }
+  | { action: 'restore' | 'delete'; backupName: string }
+
+const databaseInfo = ref<DatabaseInfo | null>(null)
+const databaseBackups = ref<BackupInfo[]>([])
+const databaseLoading = ref(false)
+const databaseBusy = ref<'backup' | 'export' | 'import' | 'restore' | 'delete' | null>(null)
+const databaseError = ref('')
+const databaseNotice = ref('')
+const databaseConfirm = ref<DatabaseConfirm | null>(null)
+const databaseReloadPending = ref(false)
+const databaseLocked = computed(() => databaseBusy.value !== null || databaseReloadPending.value)
+const databaseConfirmTitle = computed(() => {
+  switch (databaseConfirm.value?.action) {
+    case 'import':
+      return '导入 SQL 数据'
+    case 'restore':
+      return '恢复 SQLite 备份'
+    case 'delete':
+      return '删除备份'
+    default:
+      return ''
+  }
+})
+const databaseConfirmMessage = computed(() => {
+  const pending = databaseConfirm.value
+  if (!pending) return ''
+  if (pending.action === 'import') {
+    return '导入会完全替换当前媒体库、设置、下载记录与访问配置，并先自动保存一份“导入前”安全备份。Cookie、媒体缓存和已下载到磁盘的文件不会被改动。'
+  }
+  if (pending.action === 'restore') {
+    return `将用备份 ${pending.backupName} 替换当前数据库，并先自动保存一份“恢复前”安全备份。Cookie、媒体缓存和已下载到磁盘的文件不会被改动。`
+  }
+  return `确定删除备份 ${pending.backupName}？此操作不能撤销。`
+})
+const databaseConfirmLabel = computed(() => {
+  switch (databaseConfirm.value?.action) {
+    case 'import':
+      return '选择 SQL 并导入'
+    case 'restore':
+      return '恢复此备份'
+    case 'delete':
+      return '删除此备份'
+    default:
+      return ''
+  }
+})
 
 const xStatus = ref<XStatus | null>(null)
 const xStatusLoading = ref(false)
@@ -224,6 +310,7 @@ function fillDraft(): void {
   draft.downloadDir = current.downloadDir || ''
   draft.resolverUrl = current.resolverUrl || ''
   draft.autoResolveOnImport = current.autoResolveOnImport !== false
+  draft.videoLoadMode = current.videoLoadMode === 'detail' ? 'detail' : 'click'
   draft.autoLockMinutes = String(current.autoLockMinutes || DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = current.autoCheckUpdates !== false
   lanPort.value = String(current.lanServerPort || DEFAULT_SETTINGS.lanServerPort)
@@ -246,6 +333,10 @@ function fillDraft(): void {
   instagramCookieDraft.value = ''
   instagramStatusError.value = ''
   instagramCookieNotice.value = ''
+  databaseConfirm.value = null
+  databaseError.value = ''
+  databaseNotice.value = ''
+  cacheClearStage.value = false
 }
 
 watch(
@@ -257,6 +348,8 @@ watch(
     void refreshXStatus()
     void refreshInstagramStatus()
     void refreshLanAccess()
+    if (tab.value === 'data') void refreshDatabase()
+    void mediaCache.refreshStats()
   },
   { immediate: true },
 )
@@ -264,6 +357,9 @@ watch(
 watch(tab, (value) => {
   if (value === 'x' && ui.settingsOpen) void refreshInstagramStatus()
   if (value === 'security' && ui.settingsOpen) void refreshLanAccess()
+  if (value === 'data' && ui.settingsOpen) void refreshDatabase()
+  if (value === 'downloads' && ui.settingsOpen) void mediaCache.refreshStats()
+  if (value !== 'data') databaseConfirm.value = null
 })
 
 function restoreDefaults(): void {
@@ -272,6 +368,7 @@ function restoreDefaults(): void {
   draft.downloadDir = DEFAULT_SETTINGS.downloadDir
   draft.resolverUrl = DEFAULT_SETTINGS.resolverUrl
   draft.autoResolveOnImport = DEFAULT_SETTINGS.autoResolveOnImport
+  draft.videoLoadMode = DEFAULT_SETTINGS.videoLoadMode
   draft.autoLockMinutes = String(DEFAULT_SETTINGS.autoLockMinutes)
   draft.autoCheckUpdates = DEFAULT_SETTINGS.autoCheckUpdates
   // 已自动检测到的工具路径属于本机状态，不随“恢复默认值”清空。
@@ -281,6 +378,17 @@ function restoreDefaults(): void {
   setTheme('system')
   formError.value = ''
   toast.info('已填入默认值，点击“保存设置”后生效')
+}
+
+async function confirmClearMediaCache(): Promise<void> {
+  if (!mediaCache.available || mediaCache.clearing) return
+  try {
+    const next = await mediaCache.clearCache()
+    cacheClearStage.value = false
+    toast.success(next.count ? `缓存已清空，剩余 ${next.count} 个文件` : '媒体缓存已清空')
+  } catch (error) {
+    toast.error(errorMessage(error) || '清空媒体缓存失败')
+  }
 }
 
 function validateDraft(): string | null {
@@ -323,6 +431,7 @@ async function save(): Promise<void> {
       downloadDir: draft.downloadDir.trim(),
       resolverUrl: draft.resolverUrl.trim(),
       autoResolveOnImport: draft.autoResolveOnImport,
+      videoLoadMode: draft.videoLoadMode,
       autoLockMinutes: parseAutoLockMinutesDraft(draft.autoLockMinutes)!,
       autoCheckUpdates: draft.autoCheckUpdates,
       xYtdlpPath: draft.xYtdlpPath.trim(),
@@ -436,10 +545,154 @@ function lockNow(): void {
   auth.lockNow()
 }
 
+function databaseBackupKindLabel(kind: string): string {
+  if (kind === 'before-import') return '导入前自动保存'
+  if (kind === 'before-restore') return '恢复前自动保存'
+  return '手动备份'
+}
+
+function formatDatabaseBackupTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+async function refreshDatabase(): Promise<void> {
+  if (!databaseSupported.value || databaseLoading.value) return
+  databaseLoading.value = true
+  databaseError.value = ''
+  try {
+    const [info, backups] = await Promise.all([
+      backend.databaseInfo!(),
+      backend.databaseListBackups!(),
+    ])
+    databaseInfo.value = info
+    databaseBackups.value = backups
+  } catch (cause) {
+    databaseError.value = xFailureMessage(cause, '读取数据库信息失败')
+  } finally {
+    databaseLoading.value = false
+  }
+}
+
+async function createDatabaseBackup(): Promise<void> {
+  if (databaseLocked.value || !databaseSupported.value) return
+  databaseBusy.value = 'backup'
+  databaseError.value = ''
+  databaseNotice.value = ''
+  try {
+    const backup = await backend.databaseCreateBackup!()
+    await refreshDatabase()
+    databaseNotice.value = `已创建备份 ${backup.name}（${formatBytes(backup.sizeBytes)}）。`
+    toast.success('数据库备份已创建')
+  } catch (cause) {
+    databaseError.value = xFailureMessage(cause, '创建数据库备份失败')
+  } finally {
+    databaseBusy.value = null
+  }
+}
+
+async function exportDatabaseSql(): Promise<void> {
+  if (databaseLocked.value || !databaseSupported.value) return
+  databaseBusy.value = 'export'
+  databaseError.value = ''
+  databaseNotice.value = ''
+  try {
+    const result = await backend.exportSqlFile!()
+    if (!result) return
+    databaseNotice.value = `已导出 SQL 文件：${result.path}（${formatBytes(result.sizeBytes)}）。`
+    toast.success('SQL 文件已导出')
+  } catch (cause) {
+    databaseError.value = xFailureMessage(cause, '导出 SQL 文件失败')
+  } finally {
+    databaseBusy.value = null
+  }
+}
+
+function requestDatabaseImport(): void {
+  if (databaseLocked.value) return
+  databaseError.value = ''
+  databaseNotice.value = ''
+  databaseConfirm.value = { action: 'import' }
+}
+
+function requestDatabaseRestore(backupName: string): void {
+  if (databaseLocked.value) return
+  databaseError.value = ''
+  databaseNotice.value = ''
+  databaseConfirm.value = { action: 'restore', backupName }
+}
+
+function requestDatabaseDelete(backupName: string): void {
+  if (databaseLocked.value) return
+  databaseError.value = ''
+  databaseNotice.value = ''
+  databaseConfirm.value = { action: 'delete', backupName }
+}
+
+function cancelDatabaseConfirm(): void {
+  if (databaseLocked.value) return
+  databaseConfirm.value = null
+}
+
+async function confirmDatabaseAction(): Promise<void> {
+  const pending = databaseConfirm.value
+  if (!pending || databaseLocked.value || !databaseSupported.value) return
+  databaseBusy.value = pending.action
+  databaseError.value = ''
+  databaseNotice.value = ''
+  try {
+    if (pending.action === 'import') {
+      const result = await backend.importSqlFile!()
+      databaseConfirm.value = null
+      if (!result) return
+      databaseReloadPending.value = true
+      const safety = result.safetyBackupName ? ` 导入前安全备份：${result.safetyBackupName}。` : ''
+      databaseNotice.value = `已导入 SQL 数据：${result.libraryCount} 条媒体条目、${result.downloadCount} 条下载记录。${safety}正在刷新界面…`
+      toast.success('SQL 数据导入完成，正在重新载入…')
+      window.setTimeout(() => window.location.reload(), 700)
+      return
+    }
+    if (pending.action === 'restore') {
+      const result = await backend.databaseRestoreBackup!(pending.backupName)
+      databaseConfirm.value = null
+      databaseReloadPending.value = true
+      const safety = result.safetyBackupName ? ` 恢复前安全备份：${result.safetyBackupName}。` : ''
+      databaseNotice.value = `已恢复备份 ${result.backupName}：${result.libraryCount} 条媒体条目、${result.downloadCount} 条下载记录。${safety}正在刷新界面…`
+      toast.success('备份已恢复，正在重新载入…')
+      window.setTimeout(() => window.location.reload(), 700)
+      return
+    }
+    await backend.databaseDeleteBackup!(pending.backupName)
+    const deleted = pending.backupName
+    databaseConfirm.value = null
+    await refreshDatabase()
+    databaseNotice.value = `已删除备份 ${deleted}。`
+  } catch (cause) {
+    const fallback =
+      pending.action === 'import'
+        ? '导入 SQL 数据失败'
+        : pending.action === 'restore'
+          ? '恢复数据库备份失败'
+          : '删除数据库备份失败'
+    databaseError.value = xFailureMessage(cause, fallback)
+  } finally {
+    databaseBusy.value = null
+  }
+}
+
 function close(): void {
   // BaseDialog still handles Escape/overlay clicks while a credential write
   // is in progress; keep the dialog mounted until that operation settles.
-  if (saving.value || changingPassword.value) return
+  if (saving.value || changingPassword.value || databaseLocked.value) return
   formError.value = ''
   securityError.value = ''
   ui.closeSettings()
@@ -702,7 +955,7 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="min-h-0 overflow-y-auto px-5 py-5">
-        <form v-if="tab !== 'security'" id="vv-settings-form" class="space-y-5" novalidate @submit.prevent="save">
+        <form v-if="tab !== 'security' && tab !== 'data'" id="vv-settings-form" class="space-y-5" novalidate @submit.prevent="save">
           <div
             v-if="formError"
             class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"
@@ -775,9 +1028,91 @@ onBeforeUnmount(() => {
               </div>
               <UiSwitch id="vv-settings-auto-resolve" v-model="draft.autoResolveOnImport" label="导入链接时自动解析" />
             </div>
+
+            <div class="border-t border-border pt-4" data-vv-video-load>
+              <p id="vv-settings-video-load-label" class="text-[12.5px] font-medium text-foreground">详情页内嵌视频加载</p>
+              <p class="mt-0.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                默认只在点击内嵌视频区域后才加载；也可以选择打开详情页时立即加载。全屏播放器始终由点击“全屏播放”触发。
+              </p>
+              <div class="mt-2.5 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="vv-settings-video-load-label">
+                <button
+                  v-for="option in videoLoadOptions"
+                  :key="option.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="draft.videoLoadMode === option.value"
+                  :data-vv-video-load-mode="option.value"
+                  class="rounded-[6px] border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  :class="draft.videoLoadMode === option.value ? 'border-primary bg-primary/5 ring-1 ring-primary/20' : 'border-border hover:border-foreground/25'"
+                  @click="draft.videoLoadMode = option.value"
+                >
+                  <span class="flex items-center gap-1.5 text-[12.5px] font-medium text-foreground">
+                    <span
+                      class="inline-flex size-3.5 items-center justify-center rounded-full border"
+                      :class="draft.videoLoadMode === option.value ? 'border-primary' : 'border-muted-foreground/50'"
+                    >
+                      <span v-if="draft.videoLoadMode === option.value" class="size-1.5 rounded-full bg-primary" />
+                    </span>
+                    {{ option.label }}
+                    <span v-if="option.value === 'click'" class="rounded-[4px] bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">默认</span>
+                  </span>
+                  <span class="mt-1 block text-[11px] leading-[17px] text-muted-foreground">{{ option.hint }}</span>
+                </button>
+              </div>
+            </div>
+            <div class="border-t border-border pt-4" data-vv-media-cache>
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <p class="text-[12.5px] font-medium text-foreground">项目图片缓存</p>
+                  <p class="mt-0.5 text-[11.5px] leading-[18px] text-muted-foreground">
+                    封面会在卡片加载时自动缓存到本机；批量工具中的“缓存图片”可下载所选项目的封面与图集。清空缓存不会删除项目或已下载的本地文件。
+                  </p>
+                  <p v-if="!mediaCache.available" class="mt-2 text-[11.5px] text-muted-foreground" data-vv-media-cache-unavailable>
+                    当前环境不支持本地媒体缓存，请使用桌面端。
+                  </p>
+                  <template v-else>
+                    <p class="mt-2 text-[12px] font-medium text-foreground tabular-nums" data-vv-media-cache-stats>
+                      <template v-if="mediaCache.stats">已缓存 {{ mediaCache.stats.count }} 张图片 · {{ formatBytes(mediaCache.stats.bytes) }}</template>
+                      <template v-else-if="mediaCache.statsLoading">正在统计缓存…</template>
+                      <template v-else>尚未统计缓存</template>
+                    </p>
+                    <p v-if="mediaCache.stats?.dir" class="mt-1 break-all font-mono text-[10.5px] leading-4 text-muted-foreground">{{ mediaCache.stats.dir }}</p>
+                    <p v-if="mediaCache.error" class="mt-1 break-words text-[11.5px] text-destructive" role="alert">{{ mediaCache.error }}</p>
+                  </template>
+                </div>
+                <div v-if="mediaCache.available" class="flex shrink-0 items-center gap-1.5">
+                  <UiButton variant="outline" size="sm" :disabled="mediaCache.statsLoading || mediaCache.clearing" data-vv-media-cache-refresh @click="mediaCache.refreshStats()">
+                    <LoaderCircle v-if="mediaCache.statsLoading" class="size-3.5 animate-spin" />
+                    <RefreshCw v-else class="size-3.5" />
+                    刷新
+                  </UiButton>
+                  <UiButton
+                    variant="destructive-outline"
+                    size="sm"
+                    :disabled="mediaCache.clearing || !mediaCache.stats?.count"
+                    data-vv-media-cache-clear
+                    @click="cacheClearStage = true"
+                  >
+                    <Trash2 class="size-3.5" /> 清除缓存
+                  </UiButton>
+                </div>
+              </div>
+              <div v-if="cacheClearStage" class="mt-3 rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3" data-vv-media-cache-clear-stage>
+                <p class="text-[12px] leading-5 text-foreground">确定清空本机所有图片缓存吗？之后图片会重新从远程加载，30 秒内不会自动重试失败过的封面。此操作无法撤销。</p>
+                <div class="mt-2.5 flex items-center gap-2">
+                  <UiButton variant="outline" size="sm" :disabled="mediaCache.clearing" @click="cacheClearStage = false">取消</UiButton>
+                  <UiButton variant="destructive" size="sm" :disabled="mediaCache.clearing" data-vv-media-cache-clear-confirm @click="confirmClearMediaCache()">
+                    <LoaderCircle v-if="mediaCache.clearing" class="size-3.5 animate-spin" />
+                    <Trash2 v-else class="size-3.5" />
+                    {{ mediaCache.clearing ? '正在清空…' : '确认清空缓存' }}
+                  </UiButton>
+                </div>
+              </div>
+            </div>
           </section>
 
           <section v-else-if="tab === 'x'" class="space-y-5" data-vv-settings-x>
+
             <div>
               <h3 class="text-[14px] font-semibold text-foreground">依赖和 Cookie</h3>
             </div>
@@ -1203,9 +1538,53 @@ onBeforeUnmount(() => {
                   下载并安装
                 </UiButton>
               </div>
-              <p v-if="updates.info.notes" class="mt-3 whitespace-pre-line rounded-[5px] bg-background/60 px-3 py-2 text-[12px] leading-[19px] text-foreground/85">
-                {{ updates.info.notes }}
-              </p>
+              <div
+                v-if="updates.info.notes && updateNotes.sections.length"
+                class="mt-3 space-y-3 rounded-[5px] bg-background/60 px-3 py-2.5 text-[12px] leading-[19px] text-foreground/85"
+                data-vv-update-notes
+              >
+                <section
+                  v-for="(section, sectionIndex) in updateNotes.sections"
+                  :key="sectionIndex"
+                  :class="sectionIndex > 0 ? 'border-t border-border/60 pt-3' : ''"
+                >
+                  <h4 v-if="section.title" class="text-[11.5px] font-semibold text-primary">
+                    {{ section.title }}
+                  </h4>
+                  <div class="space-y-2" :class="section.title ? 'mt-1.5' : ''">
+                    <template v-for="(block, blockIndex) in section.blocks" :key="blockIndex">
+                      <p v-if="block.kind === 'paragraph'" class="break-words">
+                        <template v-for="(span, spanIndex) in block.inline" :key="spanIndex">
+                          <code v-if="span.kind === 'code'" class="break-all rounded-[3px] bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">{{ span.text }}</code>
+                          <strong v-else-if="span.kind === 'strong'" class="font-semibold text-foreground">{{ span.text }}</strong>
+                          <template v-else>{{ span.text }}</template>
+                        </template>
+                      </p>
+                      <ul v-else class="space-y-1.5">
+                        <li
+                          v-for="(item, itemIndex) in flattenReleaseNoteItems(block.items)"
+                          :key="itemIndex"
+                          class="flex gap-1.5"
+                          :style="{ paddingLeft: `${item.depth * 14}px` }"
+                        >
+                          <span
+                            class="mt-[7px] size-1 shrink-0 rounded-full"
+                            :class="item.depth === 0 ? 'bg-primary/60' : 'bg-muted-foreground/40'"
+                            aria-hidden="true"
+                          />
+                          <span class="min-w-0 break-words">
+                            <template v-for="(span, spanIndex) in item.inline" :key="spanIndex">
+                              <code v-if="span.kind === 'code'" class="break-all rounded-[3px] bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">{{ span.text }}</code>
+                              <strong v-else-if="span.kind === 'strong'" class="font-semibold text-foreground">{{ span.text }}</strong>
+                              <template v-else>{{ span.text }}</template>
+                            </template>
+                          </span>
+                        </li>
+                      </ul>
+                    </template>
+                  </div>
+                </section>
+              </div>
             </div>
 
             <div
@@ -1264,7 +1643,7 @@ onBeforeUnmount(() => {
           </section>
         </form>
 
-        <div v-else class="space-y-5">
+        <div v-else-if="tab === 'security'" class="space-y-5">
           <section class="rounded-[7px] border border-emerald-500/25 bg-emerald-500/5 p-4">
             <div class="flex items-start gap-3">
               <span class="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
@@ -1397,16 +1776,143 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </div>
+
+        <div v-else class="space-y-5" data-vv-settings-data>
+          <section class="rounded-[7px] border border-border bg-muted/20 p-4" data-vv-database-info>
+            <div class="flex items-start gap-3">
+              <span class="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-primary/10 text-primary">
+                <HardDrive class="size-[18px]" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 class="text-[13.5px] font-semibold text-foreground">本地 SQLite 数据库</h3>
+                    <p class="mt-1 text-[11.5px] leading-[18px] text-muted-foreground">媒体库、设置、下载记录、访问锁与已加密的隐藏空间配置保存在这个文件中。</p>
+                  </div>
+                  <UiButton variant="outline" size="sm" class="shrink-0" :disabled="databaseLoading || databaseLocked" data-vv-database-refresh @click="refreshDatabase()">
+                    <LoaderCircle v-if="databaseLoading" class="size-3.5 animate-spin" />
+                    <RefreshCw v-else class="size-3.5" />
+                    刷新
+                  </UiButton>
+                </div>
+                <p v-if="databaseLoading && !databaseInfo" class="mt-3 text-[11.5px] text-muted-foreground">正在读取数据库信息…</p>
+                <p v-else-if="!databaseInfo" class="mt-3 text-[11.5px] text-muted-foreground">尚未读取数据库信息。</p>
+                <template v-else-if="databaseInfo">
+                  <p class="mt-3 text-[11px] font-medium text-muted-foreground">数据库文件</p>
+                  <code class="mt-1 block break-all font-mono text-[11.5px] leading-[17px] text-foreground" data-vv-database-path>{{ databaseInfo.path }}</code>
+                  <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 text-[11.5px] sm:grid-cols-3">
+                    <div>
+                      <dt class="text-muted-foreground">占用空间</dt>
+                      <dd class="mt-0.5 font-medium text-foreground" data-vv-database-size>{{ formatBytes(databaseInfo.sizeBytes) }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-muted-foreground">SQLite 版本</dt>
+                      <dd class="mt-0.5 font-medium text-foreground" data-vv-database-sqlite-version>{{ databaseInfo.sqliteVersion }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-muted-foreground">媒体条目</dt>
+                      <dd class="mt-0.5 font-medium text-foreground" data-vv-database-library-count>{{ databaseInfo.libraryCount }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-muted-foreground">下载记录</dt>
+                      <dd class="mt-0.5 font-medium text-foreground" data-vv-database-download-count>{{ databaseInfo.downloadCount }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-muted-foreground">隐藏空间</dt>
+                      <dd class="mt-0.5 font-medium text-foreground">{{ databaseInfo.hiddenVaultConfigured ? '已配置' : '未配置' }}</dd>
+                    </div>
+                  </dl>
+                  <p class="mt-3 break-all text-[11px] leading-[17px] text-muted-foreground">备份目录 <code class="font-mono text-[11px]">{{ databaseInfo.backupDir }}</code></p>
+                </template>
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-3">
+            <div>
+              <h3 class="text-[13.5px] font-semibold text-foreground">备份与 SQL 导入导出</h3>
+              <p class="mt-1 text-[12px] leading-[19px] text-muted-foreground">“立即备份”会创建完整的 SQLite 快照；“导出 SQL”会生成带表结构、事务和 INSERT 语句的标准 SQLite SQL 文件。导入与恢复前都会先自动保存一份安全备份，允许随时回退。</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <UiButton :disabled="databaseLocked || databaseConfirm !== null" data-vv-database-backup @click="createDatabaseBackup()">
+                <LoaderCircle v-if="databaseBusy === 'backup'" class="size-3.5 animate-spin" />
+                <HardDrive v-else class="size-3.5" />
+                {{ databaseBusy === 'backup' ? '正在备份…' : '立即备份' }}
+              </UiButton>
+              <UiButton variant="outline" :disabled="databaseLocked || databaseConfirm !== null" data-vv-database-export @click="exportDatabaseSql()">
+                <LoaderCircle v-if="databaseBusy === 'export'" class="size-3.5 animate-spin" />
+                <Upload v-else class="size-3.5" />
+                {{ databaseBusy === 'export' ? '正在导出…' : '导出 SQL…' }}
+              </UiButton>
+              <UiButton variant="outline" :disabled="databaseLocked || databaseConfirm !== null" data-vv-database-import @click="requestDatabaseImport()">
+                <Download class="size-3.5" />
+                导入 SQL…
+              </UiButton>
+            </div>
+            <p class="text-[11.5px] leading-[18px] text-muted-foreground">数据库包含媒体库、设置、下载记录、访问锁与已加密的隐藏空间配置。Cookie 仍保存在独立的 x_cookies.txt / instagram_cookies.txt 文件中；Cookie、媒体缓存和已下载的媒体文件不包含在数据库备份或 SQL 导出中。</p>
+            <p class="text-[11.5px] leading-[18px] text-muted-foreground">导入 SQL 会替换当前数据，可使用本应用导出的标准 SQL 文件。存在正在进行的下载任务时，需要先等待完成或取消。</p>
+          </section>
+
+          <div v-if="databaseError" class="flex items-start gap-2 rounded-[6px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive" role="alert" data-vv-database-error>
+            <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
+            <span class="min-w-0 break-words">{{ databaseError }}</span>
+          </div>
+          <p v-if="databaseNotice" class="flex items-start gap-2 rounded-[6px] border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5 text-[12px] leading-[18px] text-emerald-700 dark:text-emerald-400" role="status" aria-live="polite" data-vv-database-notice>
+            <CircleCheck class="mt-0.5 size-3.5 shrink-0" />
+            <span class="min-w-0 break-all">{{ databaseNotice }}</span>
+          </p>
+
+          <div v-if="databaseConfirm" class="rounded-[7px] border border-amber-500/30 bg-amber-500/5 p-3.5" role="group" aria-label="数据库操作确认" data-vv-database-confirm>
+            <p class="text-[12.5px] font-semibold text-foreground">{{ databaseConfirmTitle }}</p>
+            <p class="mt-1 break-words text-[12px] leading-[19px] text-muted-foreground">{{ databaseConfirmMessage }}</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <UiButton variant="outline" class="h-8" :disabled="databaseLocked" data-vv-database-confirm-cancel @click="cancelDatabaseConfirm()">取消</UiButton>
+              <UiButton class="h-8" :disabled="databaseLocked" data-vv-database-confirm-ok @click="confirmDatabaseAction()">
+                <LoaderCircle v-if="databaseBusy !== null" class="size-3.5 animate-spin" />
+                {{ databaseConfirmLabel }}
+              </UiButton>
+            </div>
+          </div>
+
+          <section class="border-t border-border pt-4" data-vv-database-backups>
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <h3 class="text-[13px] font-semibold text-foreground">备份历史</h3>
+                <p class="mt-0.5 text-[11.5px] leading-[18px] text-muted-foreground">SQLite 快照保存在本机备份目录。导入前、恢复前的自动备份也会列在这里。</p>
+              </div>
+              <span class="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">共 {{ databaseBackups.length }} 份</span>
+            </div>
+            <p v-if="databaseLoading && !databaseBackups.length" class="mt-3 text-[11.5px] text-muted-foreground">正在读取备份历史…</p>
+            <p v-else-if="!databaseBackups.length" class="mt-3 text-[11.5px] text-muted-foreground" data-vv-database-backups-empty>还没有数据库备份。</p>
+            <ul v-else class="mt-3 divide-y divide-border overflow-hidden rounded-[6px] border border-border">
+              <li v-for="backup in databaseBackups" :key="backup.name" class="flex flex-wrap items-center gap-3 bg-background px-3 py-2.5" :data-vv-database-backup="backup.name">
+                <div class="min-w-0 flex-1">
+                  <p class="break-all font-mono text-[11.5px] leading-[17px] text-foreground">{{ backup.name }}</p>
+                  <p class="mt-1 text-[11px] text-muted-foreground">{{ databaseBackupKindLabel(backup.kind) }} · {{ formatDatabaseBackupTime(backup.createdAt) }} · {{ formatBytes(backup.sizeBytes) }}</p>
+                </div>
+                <div class="flex shrink-0 gap-1.5">
+                  <UiButton variant="outline" class="h-8" :disabled="databaseLocked || databaseConfirm !== null" data-vv-database-restore @click="requestDatabaseRestore(backup.name)">恢复</UiButton>
+                  <UiButton variant="ghost" class="h-8 text-muted-foreground hover:text-destructive" :disabled="databaseLocked || databaseConfirm !== null" :aria-label="`删除备份 ${backup.name}`" data-vv-database-delete @click="requestDatabaseDelete(backup.name)">
+                    <Trash2 class="size-3.5" />
+                    删除
+                  </UiButton>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          <p class="border-t border-border pt-4 text-[11px] leading-[18px] text-muted-foreground">首次启动时，旧版 vv 的 JSON 数据（library.json、settings.json、downloads.json、access.json、hidden_vault.json）会自动迁移到 SQLite，原文件会保留。SQL 文件属于标准 SQLite SQL 转储，适合备份、审阅及迁移。</p>
+        </div>
       </div>
     </div>
 
     <template #footer>
-      <UiButton v-if="tab !== 'security'" variant="ghost" class="mr-auto text-muted-foreground" :disabled="saving" @click="restoreDefaults()">
+      <UiButton v-if="tab !== 'security' && tab !== 'data'" variant="ghost" class="mr-auto text-muted-foreground" :disabled="saving" @click="restoreDefaults()">
         <RotateCw class="size-3.5" />
         恢复默认值
       </UiButton>
-      <UiButton variant="outline" :disabled="saving || changingPassword" @click="close()">{{ tab === 'security' ? '关闭' : '取消' }}</UiButton>
-      <UiButton v-if="tab !== 'security'" :disabled="saving" @click="save()">
+      <UiButton variant="outline" :disabled="saving || changingPassword || databaseLocked" @click="close()">{{ tab === 'security' || tab === 'data' ? '关闭' : '取消' }}</UiButton>
+      <UiButton v-if="tab !== 'security' && tab !== 'data'" :disabled="saving" @click="save()">
         <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
         {{ saving ? '保存中…' : '保存设置' }}
       </UiButton>

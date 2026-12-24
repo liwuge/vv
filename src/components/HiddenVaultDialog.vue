@@ -27,27 +27,27 @@ const dialogTitle = computed(() => {
     case 'setup':
       return '设置隐藏密码'
     case 'unlock':
-      return '解锁隐藏空间'
+      return '解锁隐藏项目'
     case 'recover':
       return '使用恢复码重置隐藏密码'
     case 'recovery':
-      return '请保存你的隐藏空间恢复码'
+      return '请保存你的隐藏恢复码'
     default:
-      return '隐藏空间'
+      return '隐藏项目'
   }
 })
 const dialogDescription = computed(() => {
   switch (hidden.dialog) {
     case 'setup':
-      return '隐藏空间使用独立于访问密码的二次密码。'
+      return '隐藏项目使用独立于访问密码的二次密码，设置后可从全部项目中隐藏项目。'
     case 'unlock':
-      return '输入隐藏密码后查看隐藏空间。'
+      return '输入隐藏密码后，已隐藏项目会在全部项目中显示，也可以搜索“已隐藏”。'
     case 'recover':
       return '输入首次设置时生成的恢复码，并设置新的隐藏密码。'
     case 'recovery':
       return '恢复码只显示一次，请立即保存到安全的地方。'
     default:
-      return '隐藏空间'
+      return '隐藏项目'
   }
 })
 const dialogIcon = computed(() => (hidden.dialog === 'recovery' ? ShieldCheck : KeyRound))
@@ -205,7 +205,7 @@ function cancel(): void {
         </p>
       </div>
       <div class="rounded-[7px] border border-border bg-muted/30 p-3">
-        <p class="text-[11.5px] font-medium text-muted-foreground">隐藏空间恢复码 · 256 位随机</p>
+        <p class="text-[11.5px] font-medium text-muted-foreground">隐藏恢复码 · 256 位随机</p>
         <div
           class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[16px] font-semibold leading-7 tracking-wide text-foreground select-all sm:text-[18px]"
           data-vv-hidden-recovery-code
@@ -248,7 +248,7 @@ function cancel(): void {
           <label
             for="vv-hidden-unlock-password"
             class="mb-1 block text-[12px] font-medium text-foreground"
-            title="隐藏空间使用独立于访问密码的二次密码"
+            title="隐藏项目使用独立于访问密码的二次密码"
           >隐藏密码</label>
           <UiInput
             id="vv-hidden-unlock-password"
@@ -281,7 +281,7 @@ function cancel(): void {
           <UiButton variant="outline" :disabled="hidden.busy" @click="cancel">取消</UiButton>
           <UiButton type="submit" :disabled="hidden.busy" data-vv-hidden-unlock>
             <LoaderCircle v-if="hidden.busy" class="size-3.5 animate-spin" />
-            {{ hidden.busy ? '正在解锁…' : '解锁隐藏空间' }}
+            {{ hidden.busy ? '正在解锁…' : '解锁隐藏项目' }}
           </UiButton>
         </div>
       </form>

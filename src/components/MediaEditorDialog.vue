@@ -80,7 +80,7 @@ function validateHttp(value: string, label: string, allowRelative = false): stri
   }
 }
 
-function save() {
+async function save() {
   const title = form.title.trim()
   if (!title) {
     formError.value = '请填写项目标题'
@@ -160,12 +160,12 @@ function save() {
     }
 
     if (ui.editorId) {
-      const updated = library.updateItem(ui.editorId, common)
+      const updated = await ui.updateCatalogItem(ui.editorId, common)
       if (!updated) {
-        formError.value = '项目已不存在，可能已被删除'
+        formError.value = '项目已不存在或当前暂时无法更新，请重试'
         return
       }
-      toast.success('项目信息已更新')
+      toast.success(updated.hidden ? '已隐藏项目信息已更新' : '项目信息已更新')
     } else {
       // 若填写了视频直链但未填下载地址，自动作为下载地址，省去重复粘贴。
       if (

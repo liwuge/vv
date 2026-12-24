@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  Check,
   Clock,
   Download,
   EyeOff,
@@ -18,6 +19,7 @@ import { SOURCE_META, isImageOnlyMedia, playableMediaUrl } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
 import { DEMO_MODE } from '@/lib/demo'
 import { getBackend } from '@/lib/backend'
+import { useMediaCacheStore } from '@/stores/mediaCache'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
@@ -26,8 +28,10 @@ const props = withDefaults(
     item: MediaItem
     downloading?: boolean
     progress?: number
+    selectable?: boolean
+    selected?: boolean
   }>(),
-  { downloading: false, progress: undefined },
+  { downloading: false, progress: undefined, selectable: false, selected: false },
 )
 
 const emit = defineEmits<{
@@ -39,20 +43,45 @@ const emit = defineEmits<{
   favorite: []
   delete: []
   hide: []
+  select: []
 }>()
 
 const readonly = getBackend().kind === 'remote'
+const mediaCache = useMediaCacheStore()
 
 const coverFailed = ref(false)
+const useCachedCover = ref(true)
 watch(
   () => props.item.coverUrl,
   () => {
     coverFailed.value = false
+    useCachedCover.value = true
   },
+)
+const cachedCoverSrc = computed(() => (props.item.coverUrl ? mediaCache.srcFor(props.item.coverUrl) : undefined))
+const coverSrc = computed(() => (useCachedCover.value && cachedCoverSrc.value ? cachedCoverSrc.value : props.item.coverUrl))
+watch(cachedCoverSrc, (value) => {
+  if (!value) return
+  useCachedCover.value = true
+  coverFailed.value = false
+})
+function onCoverError(): void {
+  if (useCachedCover.value && cachedCoverSrc.value && coverSrc.value === cachedCoverSrc.value) {
+    useCachedCover.value = false
+    return
+  }
+  coverFailed.value = true
+}
+watch(
+  [() => props.item.id, () => props.item.coverUrl, () => props.item.hidden],
+  () => {
+    void mediaCache.ensureCover(props.item)
+  },
+  { immediate: true },
 )
 
 const meta = computed(() => SOURCE_META[props.item.source])
-const showCover = computed(() => Boolean(props.item.coverUrl) && !coverFailed.value)
+const showCover = computed(() => Boolean(coverSrc.value) && !coverFailed.value)
 const durationText = computed(() => formatDuration(props.item.durationSec))
 const performersText = computed(() => props.item.performers.join(' / '))
 const detailLine = computed(() => {
@@ -68,23 +97,26 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
 
 <template>
   <article
-    class="group relative min-w-0 overflow-hidden rounded-[6px] border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-px hover:border-foreground/20 hover:shadow-[0_10px_30px_rgba(0,0,0,0.09)] dark:hover:shadow-[0_12px_32px_rgba(0,0,0,0.35)]"
+    class="group relative min-w-0 overflow-hidden rounded-[6px] border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-px hover:border-foreground/20 hover:shadow-[0_10px_30px_rgba(0,0,0,0.09)] dark:hover:shadow-[0_12px_32px_rgba(0,0,0,0.35)]"
+    :class="selected ? 'border-primary ring-2 ring-primary/35' : 'border-border'"
   >
     <button
       type="button"
       class="relative block aspect-video w-full shrink-0 cursor-pointer overflow-hidden bg-muted text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      :aria-label="`查看「${item.title}」详情`"
-      @click="emit('detail')"
+      :aria-label="selectable ? `${selected ? '取消选择' : '选择'}「${item.title}」` : `查看「${item.title}」详情`"
+      :aria-pressed="selectable ? selected : undefined"
+      :data-vv-card-selectable="selectable ? 'true' : undefined"
+      @click="selectable ? emit('select') : emit('detail')"
     >
       <img
         v-if="showCover"
-        :src="item.coverUrl"
+        :src="coverSrc"
         alt=""
         loading="lazy"
         decoding="async"
         draggable="false"
         class="absolute inset-0 size-full object-cover transition-transform duration-[600ms] ease-out group-hover:scale-[1.035]"
-        @error="coverFailed = true"
+        @error="onCoverError"
       />
       <template v-else>
         <div :class="['absolute inset-0 bg-linear-to-br', meta.placeholderGradient]" />
@@ -96,17 +128,37 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
 
       <div class="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-black/35 to-transparent" />
 
-      <span class="pointer-events-none absolute top-2.5 left-2.5 inline-flex h-5.5 items-center gap-1 rounded-[4px] bg-black/58 px-1.5 text-[10px] font-medium text-white ring-1 ring-white/10 backdrop-blur-[6px]">
-        <SourceIcon :source="item.source" class="size-3 text-white/90" />
-        {{ meta.label }}
-      </span>
+      <div class="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[calc(100%-5rem)] items-center gap-1">
+        <span class="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-[4px] bg-black/58 px-1.5 text-[10px] font-medium text-white ring-1 ring-white/10 backdrop-blur-[6px]">
+          <SourceIcon :source="item.source" class="size-3 text-white/90" />
+          {{ meta.label }}
+        </span>
+        <span
+          v-if="item.hidden"
+          class="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-[4px] bg-fuchsia-950/80 px-1.5 text-[10px] font-medium text-fuchsia-100 ring-1 ring-white/10 backdrop-blur-[6px]"
+          data-vv-hidden-badge
+        >
+          <EyeOff class="size-3 text-fuchsia-100/90" />
+          已隐藏
+        </span>
+      </div>
 
       <span
         v-if="durationText"
-        class="pointer-events-none absolute top-2.5 right-2.5 inline-flex h-5.5 items-center gap-1 rounded-[4px] bg-black/58 px-1.5 text-[10.5px] font-medium text-white tabular-nums ring-1 ring-white/10 backdrop-blur-[6px]"
+        class="pointer-events-none absolute top-2.5 inline-flex h-5.5 items-center gap-1 rounded-[4px] bg-black/58 px-1.5 text-[10.5px] font-medium text-white tabular-nums ring-1 ring-white/10 backdrop-blur-[6px]"
+        :class="selectable ? 'right-11' : 'right-2.5'"
       >
         <Clock class="size-2.5 stroke-[2]" />
         {{ durationText }}
+      </span>
+      <span
+        v-if="selectable"
+        class="pointer-events-none absolute top-2.5 right-2.5 inline-flex size-5.5 items-center justify-center rounded-[4px] ring-1 backdrop-blur-[6px]"
+        :class="selected ? 'bg-primary text-primary-foreground ring-primary' : 'bg-black/58 text-white ring-white/20'"
+        aria-hidden="true"
+        data-vv-card-check
+      >
+        <Check v-if="selected" class="size-3.5 stroke-[2.5]" />
       </span>
 
       <span
@@ -132,6 +184,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
     </button>
 
     <div
+      v-if="!selectable"
       class="pointer-events-none invisible absolute inset-0 flex flex-col justify-end bg-linear-to-t from-black/90 via-black/45 to-transparent p-2.5 opacity-0 transition-opacity duration-200 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
     >
       <button
@@ -204,7 +257,7 @@ const canDownload = computed(() => !isImageOnlyMedia(props.item))
           size="icon-sm"
           class="size-7 text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/70"
           :aria-label="`隐藏 ${item.title}`"
-          title="隐藏（移入隐藏空间）"
+          title="隐藏（在全部项目中隐藏此项目）"
           data-vv-hide-card
           @click="emit('hide')"
         >

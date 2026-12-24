@@ -300,9 +300,13 @@ jobs:
             fi
             printf '%s  %s\n' "${digest#sha256:}" "$name" >> "$work/SHA256SUMS.txt"
           done
-          node scripts/release-assets.mjs manifest --release-id "$RELEASE_ID" --version "$VERSION" --output "$work/latest.json"
+          node scripts/release-assets.mjs manifest --release-id "$RELEASE_ID" --version "$VERSION" --output "$work/latest.json" --notes-file .github/release-notes.md
           if ! jq -e --arg version "$VERSION" --argjson required '["darwin-aarch64","darwin-aarch64-app","darwin-x86_64","darwin-x86_64-app","windows-x86_64","windows-x86_64-nsis","windows-x86_64-msi"]' '. as $root | .version == $version and (.platforms | type == "object") and ($required | all(. as $key | ($root.platforms | has($key)) and (($root.platforms[$key].signature // "") != "") and (($root.platforms[$key].url // "") != "")))' "$work/latest.json" >/dev/null; then
             echo "::error::latest.json 不完整或版本不是 $VERSION。"
+            exit 1
+          fi
+          if [ -f .github/release-notes.md ] && ! jq -e '(.notes | type == "string") and (.notes | gsub("\\s+"; "") | length > 0)' "$work/latest.json" >/dev/null; then
+            echo "::error::latest.json 的 notes 为空：未能从 .github/release-notes.md 写入更新说明。"
             exit 1
           fi
           latest_digest="$(sha256sum "$work/latest.json" | awk '{print $1}')"

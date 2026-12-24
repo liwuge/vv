@@ -9,7 +9,9 @@ import {
   HardDrive,
   LayoutGrid,
   Lock,
+  Pencil,
   Play,
+  Plus,
   Tag,
   User,
   Users,
@@ -23,6 +25,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useSettingsStore } from '@/stores/settings'
 import { useHiddenStore } from '@/stores/hidden'
+import { useToastStore } from '@/stores/toast'
 import { DEMO_MODE } from '@/lib/demo'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
@@ -31,6 +34,7 @@ const library = useLibraryStore()
 const downloads = useDownloadsStore()
 const settings = useSettingsStore()
 const hidden = useHiddenStore()
+const toast = useToastStore()
 const readonly = ui.backendKind === 'remote'
 
 interface QuickEntry {
@@ -58,13 +62,25 @@ function quickCount(id: QuickView): number {
 }
 
 function isQuickActive(id: QuickView): boolean {
-  return !hidden.browsing && ui.filters.quick === id
+  return ui.filters.quick === id
 }
 
-function openHidden(): void {
+/** Unlock the hidden property, or lock it again to remove hidden items from the catalog. */
+function toggleHiddenLock(): void {
   if (hidden.busy) return
   ui.closeMobileSidebar()
-  void hidden.open()
+  if (hidden.unlocked) {
+    void hidden.lockNow()
+    toast.info('隐藏项目已锁定，已从全部项目中移除')
+  } else {
+    void hidden.open()
+  }
+}
+
+function editTag(tag: string | null = null): void {
+  if (readonly) return
+  ui.closeMobileSidebar()
+  ui.openTagEditor(tag)
 }
 
 interface Row {
@@ -170,25 +186,26 @@ function toggleFold(key: FoldKey): void {
             type="button"
             class="group flex h-8 w-full items-center gap-2.5 rounded-[5px] px-2 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             :class="
-              hidden.browsing
+              hidden.unlocked
                 ? 'bg-sidebar-accent text-sidebar-accent-foreground'
                 : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground'
             "
-            :aria-current="hidden.browsing ? 'page' : undefined"
+            :aria-pressed="hidden.unlocked"
+            :aria-label="hidden.unlocked ? '锁定隐藏项目' : '解锁隐藏项目'"
+            :title="hidden.unlocked ? '隐藏已解锁，点击锁定；隐藏项目当前作为“已隐藏”属性显示在全部项目中' : '解锁后，隐藏项目会以“已隐藏”属性显示在全部项目中，可搜索已隐藏'"
             data-vv-hidden-entry
-            @click="openHidden()"
+            @click="toggleHiddenLock()"
           >
             <EyeOff
               class="size-4 shrink-0 stroke-[1.7]"
-              :class="hidden.browsing ? 'text-primary' : 'text-muted-foreground'"
+              :class="hidden.unlocked ? 'text-primary' : 'text-muted-foreground'"
             />
             <span class="flex-1 truncate text-left">隐藏</span>
             <span
               v-if="hidden.unlocked"
-              class="rounded-[4px] px-1 text-[10.5px] font-medium tabular-nums"
-              :class="hidden.browsing ? 'bg-background/80 text-foreground' : 'text-muted-foreground'"
+              class="rounded-[4px] bg-background/80 px-1.5 text-[10.5px] font-medium tabular-nums text-foreground"
             >
-              {{ hidden.itemCount }}
+              已解锁 · {{ hidden.itemCount }}
             </span>
             <Lock v-else class="size-3.5 shrink-0 text-muted-foreground/70" />
           </button>
@@ -337,30 +354,58 @@ function toggleFold(key: FoldKey): void {
             <ChevronRight class="size-3 transition-transform duration-150" :class="!folded.tags && 'rotate-90'" />
             标签
           </button>
-          <button
-            v-if="ui.filters.tags.length"
-            type="button"
-            class="text-[10.5px] text-muted-foreground hover:text-foreground"
-            @click="ui.clearFacet('tags')"
-          >
-            清除
-          </button>
+          <div v-if="ui.filters.tags.length || !readonly" class="flex items-center gap-1">
+            <button
+              v-if="ui.filters.tags.length"
+              type="button"
+              class="h-6 rounded-[4px] px-1 text-[10.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              @click="ui.clearFacet('tags')"
+            >
+              清除
+            </button>
+            <button
+              v-if="!readonly"
+              type="button"
+              class="flex size-6 items-center justify-center rounded-[4px] text-muted-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              title="新建标签"
+              aria-label="新建标签"
+              data-vv-add-tag
+              @click="editTag(null)"
+            >
+              <Plus class="size-3.5" />
+            </button>
+          </div>
         </div>
         <div v-show="!folded.tags" id="vv-sidebar-tags">
         <div v-if="tagRows.length" class="space-y-0.5">
-          <button
+          <div
             v-for="row in tagRows"
             :key="row.value"
-            type="button"
-            class="flex h-7.5 w-full items-center gap-2 rounded-[4px] px-2 text-[12.5px] transition-colors outline-none hover:bg-sidebar-accent/50 focus-visible:ring-2 focus-visible:ring-ring/40"
+            class="group flex h-7.5 w-full items-center rounded-[4px] text-[12.5px] transition-colors"
             :class="ui.filters.tags.includes(row.value) ? 'bg-primary/7 font-medium text-sidebar-foreground' : 'text-muted-foreground'"
-            :aria-pressed="ui.filters.tags.includes(row.value)"
-            @click="ui.toggleFacet('tags', row.value)"
           >
-            <span class="w-3.5 shrink-0 text-center text-[12px] font-medium text-muted-foreground/70">#</span>
-            <span class="min-w-0 flex-1 truncate text-left">{{ row.value }}</span>
-            <span class="text-[10.5px] tabular-nums text-muted-foreground/75">{{ row.count }}</span>
-          </button>
+            <button
+              type="button"
+              class="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[4px] px-2 text-left transition-colors outline-none hover:bg-sidebar-accent/50 focus-visible:ring-2 focus-visible:ring-ring/40"
+              :aria-pressed="ui.filters.tags.includes(row.value)"
+              @click="ui.toggleFacet('tags', row.value)"
+            >
+              <span class="w-3.5 shrink-0 text-center text-[12px] font-medium text-muted-foreground/70">#</span>
+              <span class="min-w-0 flex-1 truncate text-left">{{ row.value }}</span>
+              <span class="text-[10.5px] tabular-nums text-muted-foreground/75">{{ row.count }}</span>
+            </button>
+            <button
+              v-if="!readonly"
+              type="button"
+              class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-[3.5px] text-muted-foreground/60 outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              :title="`编辑标签 #${row.value}`"
+              :aria-label="`编辑标签 #${row.value}`"
+              :data-vv-edit-tag="row.value"
+              @click.stop="editTag(row.value)"
+            >
+              <Pencil class="size-3" />
+            </button>
+          </div>
         </div>
         <p v-else class="px-2 text-[11.5px] text-muted-foreground/60">暂无标签</p>
         </div>
@@ -376,7 +421,7 @@ function toggleFold(key: FoldKey): void {
         <span class="min-w-0 flex-1 truncate">
           {{ ui.backendKind === 'tauri' ? '桌面模式 · 本地存储' : readonly ? '局域网 · 只读访问' : '浏览器演示 · 本地存储' }}
         </span>
-        <span class="text-muted-foreground/60">{{ library.items.length }} 项</span>
+        <span class="text-muted-foreground/60">{{ ui.catalogItems.length }} 项</span>
       </div>
       <div v-if="!readonly" class="mt-1.5 text-[10.5px] text-muted-foreground/65">代理：{{ proxyLabel }}</div>
     </footer>

@@ -34,6 +34,8 @@ export interface MediaItem {
   localPath?: string
   /** 下载文件名（不含目录）。 */
   fileName?: string
+  /** 仅渲染层使用：由已解锁的隐藏保险库合并进来的项目标记，不持久化。 */
+  hidden?: boolean
 }
 
 export interface LibraryFilters {
@@ -49,6 +51,9 @@ export interface LibraryFilters {
 
 export type ProxyMode = 'system' | 'custom' | 'off'
 
+/** 详情页内嵌视频何时开始加载：默认点击视频后才加载。 */
+export type VideoLoadMode = 'click' | 'detail'
+
 export interface AppSettings {
   proxyMode: ProxyMode
   proxyUrl: string
@@ -58,6 +63,8 @@ export interface AppSettings {
   /** 可选的外部解析服务，见 README 的接口约定。 */
   resolverUrl: string
   autoResolveOnImport: boolean
+  /** 详情页内嵌视频加载时机；旧设置缺少该字段时默认点击视频后加载。 */
+  videoLoadMode: VideoLoadMode
   /** 解锁后自动检查一次新版本，只提示，不自动安装。 */
   autoCheckUpdates: boolean
   /** 连续多少分钟没有操作后锁定资料库，默认 30。 */
@@ -71,7 +78,44 @@ export interface AppSettings {
   lanServerPort: number
 }
 
-export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'network' | 'updates' | 'security'
+export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'network' | 'updates' | 'security' | 'data'
+
+/** 本地 SQLite 数据库的概况（仅桌面端提供）。 */
+export interface DatabaseInfo {
+  path: string
+  sizeBytes: number
+  backupDir: string
+  sqliteVersion: string
+  libraryCount: number
+  downloadCount: number
+  hiddenVaultConfigured: boolean
+}
+
+/** backups 目录中的一份 SQLite 一致性快照。kind: manual | before-import | before-restore。 */
+export interface BackupInfo {
+  name: string
+  sizeBytes: number
+  createdAt: string
+  kind: string
+}
+
+export interface SqlExportResult {
+  path: string
+  sizeBytes: number
+}
+
+export interface SqlImportResult {
+  safetyBackupName?: string | null
+  libraryCount: number
+  downloadCount: number
+}
+
+export interface RestoreResult {
+  backupName: string
+  safetyBackupName?: string | null
+  libraryCount: number
+  downloadCount: number
+}
 
 /** 桌面端 X / Twitter 能力状态（Cookie jar 与 yt-dlp / ffmpeg 探测结果）。 */
 export interface XStatus {
@@ -221,4 +265,27 @@ export interface LanAccessStatus {
   port: number
   urls: string[]
   error: string | null
+}
+
+/** 一张已缓存到本机缓存目录的封面 / 图集图片。 */
+export interface MediaCacheEntry {
+  url: string
+  path: string
+  bytes: number
+  contentType?: string | null
+}
+
+export interface MediaCacheStats {
+  count: number
+  bytes: number
+  dir: string
+}
+
+/** 桌面端媒体缓存的本地文件访问接口；仅 Tauri 后端提供。 */
+export interface VvMediaCacheApi {
+  fetch(url: string, source: SourceId, referer?: string): Promise<MediaCacheEntry>
+  lookup(url: string): Promise<MediaCacheEntry | null>
+  stats(): Promise<MediaCacheStats>
+  clear(): Promise<MediaCacheStats>
+  fileUrl(path: string): Promise<string>
 }

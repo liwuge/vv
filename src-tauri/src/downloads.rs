@@ -14,10 +14,8 @@ use uuid::Uuid;
 use crate::models::{AppSettings, DownloadJob, DownloadRequest};
 use crate::network::build_client;
 use crate::resolver::parse_magnet;
-use crate::storage::{data_dir, read_json_sync, write_json, write_json_sync};
 
 pub const DOWNLOAD_EVENT: &str = "download://update";
-const DOWNLOADS_FILE: &str = "downloads.json";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(240);
 const PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 const HLS_DOWNLOAD_UNSUPPORTED: &str =
@@ -37,8 +35,8 @@ impl DownloadState {
     pub fn load(app: &AppHandle) -> Self {
         let mut jobs: HashMap<String, DownloadJob> = HashMap::new();
         let mut changed = false;
-        match downloads_path(app).and_then(|path| read_json_sync::<Vec<DownloadJob>>(&path)) {
-            Ok(Some(list)) => {
+        match crate::database_path(app).and_then(|path| crate::db::load_downloads(&path)) {
+            Ok(list) => {
                 for mut job in list {
                     if is_active(&job.status) {
                         cleanup_active_artifacts_for(&job);
@@ -51,16 +49,15 @@ impl DownloadState {
                     jobs.insert(job.id.clone(), job);
                 }
             }
-            Ok(None) => {}
             Err(error) => {
                 eprintln!("[vv] failed to load download queue: {error}");
             }
         }
         if changed {
-            if let Ok(path) = downloads_path(app) {
+            if let Ok(path) = crate::database_path(app) {
                 let mut list: Vec<DownloadJob> = jobs.values().cloned().collect();
                 list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-                if let Err(error) = write_json_sync(&path, &list) {
+                if let Err(error) = crate::db::save_downloads(&path, &list) {
                     eprintln!("[vv] failed to persist queue after recovery: {error}");
                 }
             }
@@ -77,6 +74,63 @@ impl DownloadState {
         let mut list: Vec<DownloadJob> = self.jobs.read().await.values().cloned().collect();
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         list
+    }
+
+    /// The database cannot be replaced safely while a download is still writing
+    /// to disk or keeping an in-flight task handle.
+    pub async fn has_running_downloads(&self) -> bool {
+        if !self.tasks.lock().await.is_empty() {
+            return true;
+        }
+        self.jobs
+            .read()
+            .await
+            .values()
+            .any(|job| is_active(&job.status))
+    }
+
+    /// Reload the in-memory queue after the database was replaced by a SQL
+    /// import or a backup restore. Interrupted entries follow the same recovery
+    /// rules as a process restart.
+    pub async fn reload_from_database(&self, app: &AppHandle) -> Result<(), String> {
+        let _guard = self.persist_guard.lock().await;
+        if self.has_running_downloads().await {
+            return Err("当前有下载任务正在进行，请等待完成或取消后再更换数据库。".into());
+        }
+        let path = crate::database_path(app)?;
+        let load_path = path.clone();
+        let list = tokio::task::spawn_blocking(move || crate::db::load_downloads(&load_path))
+            .await
+            .map_err(|error| format!("读取下载队列时任务异常：{error}"))??;
+        let mut jobs: HashMap<String, DownloadJob> = HashMap::new();
+        let mut changed = false;
+        for mut job in list {
+            if is_active(&job.status) {
+                cleanup_active_artifacts_for(&job);
+                job.status = "failed".into();
+                job.speed_bps = 0.0;
+                job.error = Some("数据库已恢复，下载已中断，请重试。".into());
+                job.updated_at = now_iso();
+                changed = true;
+            }
+            jobs.insert(job.id.clone(), job);
+        }
+        if changed {
+            let mut list: Vec<DownloadJob> = jobs.values().cloned().collect();
+            list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            let save_path = path.clone();
+            let result =
+                tokio::task::spawn_blocking(move || crate::db::save_downloads(&save_path, &list))
+                    .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("[vv] failed to persist recovered queue: {error}"),
+                Err(error) => eprintln!("[vv] failed to persist recovered queue: {error}"),
+            }
+        }
+        *self.jobs.write().await = jobs;
+        *self.last_persist.lock().await = Instant::now() - PERSIST_INTERVAL;
+        Ok(())
     }
 
     /// Validate, reserve a unique path, insert a queued job, emit it, and
@@ -327,7 +381,10 @@ pub async fn delete_local_file(path: String) -> Result<(), String> {
         Err(error) => return Err(format!("无法访问本地文件 {}：{error}", path.display())),
     };
     if !metadata.file_type().is_file() {
-        return Err(format!("只能删除本地文件（不支持文件夹或符号链接）：{}", path.display()));
+        return Err(format!(
+            "只能删除本地文件（不支持文件夹或符号链接）：{}",
+            path.display()
+        ));
     }
     match fs::remove_file(&path).await {
         Ok(()) => Ok(()),
@@ -902,7 +959,7 @@ async fn persist_jobs(app: &AppHandle) {
     let state = app.state::<DownloadState>();
     // Serialize writers so an older snapshot can never overwrite a newer one.
     let _guard = state.persist_guard.lock().await;
-    let path = match downloads_path(app) {
+    let path = match crate::database_path(app) {
         Ok(path) => path,
         Err(error) => {
             eprintln!("[vv] cannot resolve downloads path: {error}");
@@ -915,13 +972,11 @@ async fn persist_jobs(app: &AppHandle) {
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         list
     };
-    if let Err(error) = write_json(&path, &list).await {
-        eprintln!("[vv] failed to persist download queue: {error}");
+    match tokio::task::spawn_blocking(move || crate::db::save_downloads(&path, &list)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("[vv] failed to persist download queue: {error}"),
+        Err(error) => eprintln!("[vv] failed to persist download queue task: {error}"),
     }
-}
-
-fn downloads_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(DOWNLOADS_FILE))
 }
 
 fn now_iso() -> String {

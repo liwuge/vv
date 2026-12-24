@@ -75,6 +75,7 @@ function matchesSearch(item: MediaItem, search: string): boolean {
     item.year ? String(item.year) : '',
     SOURCE_META[item.source]?.label || item.source,
     item.sourceUrl,
+    ...(item.hidden ? ['已隐藏', '隐藏'] : []),
   ]
     .join('\n')
     .toLocaleLowerCase()

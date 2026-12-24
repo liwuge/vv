@@ -20,6 +20,7 @@ const mockBackend = vi.hoisted(() => ({
   removeDownload: vi.fn(),
   deleteLocalFile: vi.fn(),
   subscribeDownloads: vi.fn(),
+  hiddenVaultAdd: vi.fn(),
   openExternal: vi.fn(),
   revealPath: vi.fn(),
 }))
@@ -30,6 +31,7 @@ import { useDownloadsStore } from './downloads'
 import { useLibraryStore } from './library'
 import { useToastStore } from './toast'
 import { useUiStore } from './ui'
+import { useHiddenStore } from './hidden'
 
 function makeJob(overrides: Partial<DownloadJob> = {}): DownloadJob {
   return {
@@ -394,5 +396,106 @@ describe('download queue state', () => {
     )
     expect(downloads.jobs).toHaveLength(1)
     expect(library.getItem('item-1')?.localPath).toBe('/downloads/locked.mp4')
+  })
+})
+
+describe('hidden item download writeback', () => {
+  function unlockHiddenItem(localPath?: string): ReturnType<typeof useHiddenStore> {
+    const hidden = useHiddenStore()
+    const item = makeItem('hidden-1', '隐藏项目')
+    if (localPath) {
+      item.localPath = localPath
+      item.fileName = localPath.split('/').pop()
+    }
+    hidden.configured = true
+    hidden.unlocked = true
+    hidden.items = [item]
+    mockBackend.hiddenVaultAdd.mockImplementation(async (next: MediaItem) => ({
+      items: [next],
+      status: { configured: true, unlocked: true },
+    }))
+    return hidden
+  }
+
+  it('writes a completed download path to the vault instead of the visible library', async () => {
+    const hidden = unlockHiddenItem()
+    const library = useLibraryStore()
+    let emit: ((job: DownloadJob) => void) | undefined
+    mockBackend.subscribeDownloads.mockImplementation(async (listener: (job: DownloadJob) => void) => {
+      emit = listener
+      return () => {}
+    })
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({ id: 'job-hidden', itemId: 'hidden-1', status: 'downloading' }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    emit!(
+      makeJob({
+        id: 'job-hidden',
+        itemId: 'hidden-1',
+        status: 'completed',
+        destPath: '/downloads/hidden.mp4',
+        suggestedName: 'hidden.mp4',
+        updatedAt: '2026-12-23T00:00:00.000Z',
+      }),
+    )
+    await vi.waitFor(() => expect(hidden.items[0]?.localPath).toBe('/downloads/hidden.mp4'))
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'hidden-1',
+        localPath: '/downloads/hidden.mp4',
+        fileName: 'hidden.mp4',
+      }),
+    )
+    expect(hidden.items[0]?.fileName).toBe('hidden.mp4')
+    expect(library.getItem('hidden-1')).toBeUndefined()
+  })
+
+  it('clears a hidden item path when its completed queue record is deleted with the file', async () => {
+    const hidden = unlockHiddenItem('/downloads/hidden.mp4')
+    const library = useLibraryStore()
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({
+        id: 'job-hidden',
+        itemId: 'hidden-1',
+        status: 'completed',
+        destPath: '/downloads/hidden.mp4',
+        suggestedName: 'hidden.mp4',
+      }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await downloads.deleteLocalFileForItem('hidden-1', '/downloads/hidden.mp4')
+    expect(mockBackend.removeDownload).toHaveBeenCalledWith('job-hidden', true)
+    expect(downloads.jobs).toEqual([])
+    expect(hidden.items[0]?.localPath).toBeUndefined()
+    expect(hidden.items[0]?.fileName).toBeUndefined()
+    expect(hidden.items.some((item) => item.id === 'hidden-1')).toBe(true)
+    expect(library.getItem('hidden-1')).toBeUndefined()
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'hidden-1', localPath: undefined, fileName: undefined }),
+    )
+  })
+
+  it('keeps a hidden item path when a queue record is forgotten without deleting its file', async () => {
+    const hidden = unlockHiddenItem('/downloads/hidden.mp4')
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({
+        id: 'job-hidden',
+        itemId: 'hidden-1',
+        status: 'completed',
+        destPath: '/downloads/hidden.mp4',
+      }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await downloads.remove('job-hidden')
+    expect(mockBackend.removeDownload).toHaveBeenLastCalledWith('job-hidden', false)
+    expect(hidden.items[0]?.localPath).toBe('/downloads/hidden.mp4')
+    expect(mockBackend.hiddenVaultAdd).not.toHaveBeenCalled()
   })
 })

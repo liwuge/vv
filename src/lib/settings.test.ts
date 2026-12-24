@@ -54,4 +54,11 @@ describe('settings validation', () => {
     expect(mergeSettings({ autoCheckUpdates: 'no' as unknown as boolean }).autoCheckUpdates).toBe(true)
     expect(mergeSettings({ autoCheckUpdates: false }).autoCheckUpdates).toBe(false)
   })
+
+  it('defaults inline video loading to click and only accepts the two explicit modes', () => {
+    expect(DEFAULT_SETTINGS.videoLoadMode).toBe('click')
+    expect(mergeSettings({}).videoLoadMode).toBe('click')
+    expect(mergeSettings({ videoLoadMode: 'detail' }).videoLoadMode).toBe('detail')
+    expect(mergeSettings({ videoLoadMode: 'malformed' as unknown as 'click' }).videoLoadMode).toBe('click')
+  })
 })

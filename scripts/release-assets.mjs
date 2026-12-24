@@ -19,8 +19,8 @@ const HELP = [
   "用法：",
   "  node scripts/release-assets.mjs upload --release-id ID --version X.Y.Z --platform macos|windows --arch arm64|x64 --target TARGET",
   "      根据版本、平台和目标目录找到本次 Tauri 构建产物，带重试上传到草稿 Release。",
-  "  node scripts/release-assets.mjs manifest --release-id ID --version X.Y.Z --output PATH",
-  "      从草稿 Release 的 .sig 和资产 URL 生成 latest.json（只写本地）。",
+  "  node scripts/release-assets.mjs manifest --release-id ID --version X.Y.Z --output PATH [--notes-file PATH]",
+  "      从草稿 Release 的 .sig 和资产 URL 生成 latest.json（只写本地）；--notes-file 文件存在时把其内容写入 notes。",
   "  node scripts/release-assets.mjs upload-files --release-id ID --file PATH [--file PATH ...]",
   "      带重试上传指定文件（按文件名命名资产），上传后核对大小和 SHA-256。",
   "环境变量：GH_TOKEN（或 GITHUB_TOKEN）、GITHUB_REPOSITORY、GITHUB_API_URL。",
@@ -358,7 +358,7 @@ async function downloadSignature(context, asset) {
 
 // Build the same seven platform entries that tauri-action's updater JSON
 // generator produces for this project (updaterJsonPreferNsis: true).
-export function buildUpdaterManifest({ version, assets, signatures, pubDate = new Date().toISOString() }) {
+export function buildUpdaterManifest({ version, assets, signatures, pubDate = new Date().toISOString(), notes = "" }) {
   const names = ARCHIVE_NAMES(version)
   const url = (name) => requireUploadedAsset(assets, name).url
   for (const name of Object.values(names)) requireUploadedAsset(assets, name)
@@ -370,7 +370,7 @@ export function buildUpdaterManifest({ version, assets, signatures, pubDate = ne
   const msi = { signature: signatures[names.msiSig], url: url(names.msi) }
   return {
     version,
-    notes: "",
+    notes,
     pub_date: pubDate,
     platforms: {
       "darwin-aarch64": { ...arm },
@@ -384,7 +384,12 @@ export function buildUpdaterManifest({ version, assets, signatures, pubDate = ne
   }
 }
 
-async function makeManifest(context, releaseId, version) {
+export function releaseNotesFromFile(path) {
+  if (!path || !existsSync(path)) return ""
+  return readFileSync(path, "utf8").replace(/^\uFEFF/, "")
+}
+
+async function makeManifest(context, releaseId, version, notes = "") {
   const assets = await listAssets(context, releaseId)
   const names = ARCHIVE_NAMES(version)
   const signatures = {}
@@ -394,7 +399,7 @@ async function makeManifest(context, releaseId, version) {
   // Also require the installers before any manifest is written; these are the
   // same ten build assets that the publish job validates.
   for (const name of Object.values(ARCHIVE_NAMES(version))) requireUploadedAsset(assets, name)
-  return buildUpdaterManifest({ version, assets, signatures })
+  return buildUpdaterManifest({ version, assets, signatures, notes })
 }
 
 function requiredOption(values, name, fallback) {
@@ -419,6 +424,7 @@ async function main() {
       target: { type: "string" },
       root: { type: "string" },
       output: { type: "string" },
+      "notes-file": { type: "string" },
       file: { type: "string", multiple: true },
     },
   })
@@ -457,10 +463,11 @@ async function main() {
     const releaseId = parseReleaseId(values["release-id"] ?? process.env.RELEASE_ID)
     const version = requiredOption(values, "version", process.env.RELEASE_VERSION || process.env.VERSION)
     const output = requiredOption(values, "output")
-    const manifest = await makeManifest(context, releaseId, version)
+    const notes = releaseNotesFromFile(values["notes-file"])
+    const manifest = await makeManifest(context, releaseId, version, notes)
     mkdirSync(dirname(resolve(output)), { recursive: true })
     writeFileSync(output, JSON.stringify(manifest, null, 2))
-    console.log("已生成 " + output + "（VV " + version + "，" + Object.keys(manifest.platforms).length + " 个平台条目）")
+    console.log("已生成 " + output + "（VV " + version + "，" + Object.keys(manifest.platforms).length + " 个平台条目，" + (notes.trim() ? "含更新说明" : "无更新说明") + "）")
     return
   }
   throw new Error("未知命令 " + command + "。\n" + HELP)

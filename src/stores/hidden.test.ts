@@ -89,7 +89,7 @@ describe('hidden vault first-time setup', () => {
 
     await hidden.open()
     expect(hidden.dialog).toBe('setup')
-    expect(hidden.browsing).toBe(false)
+    expect(hidden.unlocked).toBe(false)
 
     await expect(hidden.submitSetup('123', '123')).resolves.toBe(false)
     expect(hidden.error).toContain('至少需要 6')
@@ -114,7 +114,6 @@ describe('hidden vault first-time setup', () => {
     expect(hidden.dialog).toBeNull()
     expect(hidden.recoveryCode).toBe('')
     expect(hidden.recoverySaved).toBe(false)
-    expect(hidden.browsing).toBe(true)
     // The code is gone from state; the recovery step cannot be reopened from it.
     await expect(hidden.finishRecovery()).resolves.toBe(false)
     expect(hidden.recoveryCode).toBe('')
@@ -139,8 +138,9 @@ describe('hidden vault unlock', () => {
     expect(mockBackend.hiddenVaultUnlock).toHaveBeenLastCalledWith('secret-1')
     expect(hidden.unlocked).toBe(true)
     expect(hidden.dialog).toBeNull()
-    expect(hidden.browsing).toBe(true)
+    expect(hidden.unlocked).toBe(true)
     expect(hidden.items.map((item) => item.id)).toEqual(['item-hidden'])
+    expect(useUiStore().catalogItems.find((item) => item.id === 'item-hidden')?.hidden).toBe(true)
   })
 
   it('asks for a password before unlocking when a hide request is pending', async () => {
@@ -184,8 +184,9 @@ describe('hidden vault recovery', () => {
     )
     expect(hidden.unlocked).toBe(true)
     expect(hidden.dialog).toBeNull()
-    expect(hidden.browsing).toBe(true)
+    expect(hidden.unlocked).toBe(true)
     expect(hidden.items.map((item) => item.id)).toEqual(['item-hidden'])
+    expect(useUiStore().catalogItems.find((item) => item.id === 'item-hidden')?.hidden).toBe(true)
     expect(useToastStore().messages.some((message) => message.message === '隐藏密码已重置')).toBe(true)
   })
 })
@@ -209,7 +210,7 @@ describe('hiding and restoring items', () => {
     await library.flush()
     expect(mockBackend.saveLibrary).toHaveBeenCalledWith([])
     expect(ui.detailId).toBeNull()
-    expect(useToastStore().messages.at(-1)?.message).toBe('已隐藏「资料条目」（在“隐藏”中查看）')
+    expect(useToastStore().messages.at(-1)?.message).toBe('已隐藏「资料条目」')
   })
 
   it('hides the pending item after first-time setup finishes', async () => {
@@ -230,8 +231,8 @@ describe('hiding and restoring items', () => {
     expect(hidden.pendingHide).toBeNull()
     expect(hidden.dialog).toBeNull()
     expect(hidden.recoveryCode).toBe('')
-    expect(hidden.browsing).toBe(false)
     expect(useLibraryStore().items).toEqual([])
+    expect(useUiStore().catalogItems.find((item) => item.id === 'item-visible')?.hidden).toBe(true)
   })
 
   it('restores an unhidden item into the library and persists it', async () => {
@@ -240,7 +241,6 @@ describe('hiding and restoring items', () => {
     const library = useLibraryStore()
     hidden.unlocked = true
     hidden.items = [hiddenItem]
-    hidden.browsing = true
 
     await expect(hidden.unhide('item-hidden')).resolves.toBe(true)
 
@@ -274,7 +274,6 @@ describe('locking the hidden vault', () => {
     hidden.configured = true
     hidden.unlocked = true
     hidden.items = [hiddenItem]
-    hidden.browsing = true
     hidden.dialog = 'unlock'
     hidden.pendingHide = visibleItem
     hidden.recoveryCode = recoveryCode
@@ -286,9 +285,9 @@ describe('locking the hidden vault', () => {
     expect(hidden.configured).toBe(true)
     expect(hidden.unlocked).toBe(false)
     expect(hidden.items).toEqual([])
-    expect(hidden.browsing).toBe(false)
     expect(hidden.dialog).toBeNull()
     expect(hidden.pendingHide).toBeNull()
+    expect(useUiStore().catalogItems.map((item) => item.id)).toEqual(['item-visible'])
     expect(hidden.recoveryCode).toBe('')
     expect(hidden.recoverySaved).toBe(false)
   })
@@ -311,46 +310,80 @@ describe('locking the hidden vault', () => {
 
     expect(hidden.unlocked).toBe(false)
     expect(hidden.items).toEqual([])
-    expect(hidden.browsing).toBe(false)
+    expect(useUiStore().catalogItems.map((item) => item.id)).toEqual(['item-visible'])
   })
 })
 
-describe('hidden vault browsing integration with ui', () => {
-  it('resolves a hidden item for the detail dialog and leaves hidden browsing on quick view switch', () => {
+describe('hidden items as a property of the unified catalog', () => {
+  it('merges unlocked hidden items into the catalog and finds them with the 已隐藏 search keyword', () => {
     const hidden = useHiddenStore()
     const ui = useUiStore()
+    const library = useLibraryStore()
     hidden.unlocked = true
-    hidden.items = [hiddenItem]
-    hidden.browsing = true
+    hidden.items = [makeItem({ id: 'item-hidden', title: '隐藏条目', tags: ['图片'] })]
 
-    ui.openDetail(hiddenItem.id)
+    expect(ui.catalogItems.map((item) => item.id)).toEqual(['item-visible', 'item-hidden'])
+    expect(ui.catalogItems.find((item) => item.id === 'item-hidden')?.hidden).toBe(true)
+    expect(ui.filteredItems.map((item) => item.id)).toEqual(
+      expect.arrayContaining(['item-visible', 'item-hidden']),
+    )
+
+    ui.setSearch('已隐藏')
+    expect(ui.filteredItems.map((item) => item.id)).toEqual(['item-hidden'])
+    ui.setSearch('')
+    ui.toggleFacet('tags', '图片')
+    expect(hidden.unlocked).toBe(true)
+    expect(ui.filteredItems.map((item) => item.id)).toEqual(['item-hidden'])
+    ui.clearAllFilters()
+
+    ui.openDetail('item-hidden')
     expect(ui.detailId).toBe('item-hidden')
-    expect(ui.selectedItem?.id).toBe('item-hidden')
-    expect(useLibraryStore().items.some((item) => item.id === 'item-hidden')).toBe(false)
-
-    ui.setQuick('favorites')
-    expect(hidden.browsing).toBe(false)
-    expect(ui.filters.quick).toBe('favorites')
+    expect(ui.selectedItem?.hidden).toBe(true)
+    expect(library.items.some((item) => item.id === 'item-hidden')).toBe(false)
+    expect(ui.filters.quick).toBe('all')
   })
 
-  it('leaves hidden browsing when a facet or search filter is changed', () => {
+  it('removes hidden items from the same catalog when the hidden lock is engaged', async () => {
     const hidden = useHiddenStore()
     const ui = useUiStore()
+    mockBackend.hiddenVaultLock.mockResolvedValue(lockedStatus)
+    hidden.unlocked = true
+    hidden.items = [hiddenItem]
+    ui.setSearch('已隐藏')
+    expect(ui.filteredItems.map((item) => item.id)).toEqual(['item-hidden'])
 
-    hidden.browsing = true
-    ui.toggleFacet('tags', '图片')
-    expect(hidden.browsing).toBe(false)
+    await hidden.lockNow()
+    expect(ui.catalogItems.map((item) => item.id)).toEqual(['item-visible'])
+    expect(ui.filteredItems).toEqual([])
+    expect(ui.detailId).toBeNull()
+  })
 
-    hidden.browsing = true
-    ui.clearFacet('tags')
-    expect(hidden.browsing).toBe(false)
+  it('updates hidden metadata, favorites and deletion through the unified ui actions', async () => {
+    const hidden = useHiddenStore()
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    hidden.unlocked = true
+    hidden.items = [hiddenItem]
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => view([item]))
 
-    hidden.browsing = true
-    ui.clearAllFilters()
-    expect(hidden.browsing).toBe(false)
+    const updated = await ui.updateCatalogItem('item-hidden', { title: '改名隐藏' })
+    expect(updated?.title).toBe('改名隐藏')
+    expect(updated?.hidden).toBe(true)
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'item-hidden', title: '改名隐藏' }),
+    )
+    expect(hidden.items.find((item) => item.id === 'item-hidden')?.title).toBe('改名隐藏')
+    expect(library.items.some((item) => item.id === 'item-hidden')).toBe(false)
 
-    hidden.browsing = true
-    ui.clearSearch()
-    expect(hidden.browsing).toBe(false)
+    await ui.toggleFavorite('item-hidden')
+    expect(hidden.items.find((item) => item.id === 'item-hidden')?.favorite).toBe(true)
+    expect(library.items.find((item) => item.id === 'item-hidden')).toBeUndefined()
+
+    mockBackend.hiddenVaultRemove.mockResolvedValue(view([]))
+    ui.requestDelete(hidden.items[0]!)
+    expect(ui.deleteTarget?.hidden).toBe(true)
+    await expect(ui.confirmDelete()).resolves.toBe(true)
+    expect(hidden.items).toEqual([])
+    expect(library.items.map((item) => item.id)).toEqual(['item-visible'])
   })
 })

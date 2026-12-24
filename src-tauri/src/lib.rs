@@ -1,9 +1,11 @@
 mod access;
 mod browser_cookies;
+mod db;
 mod downloads;
 mod hidden_vault;
 mod hls_proxy;
 mod lan_server;
+mod media_cache;
 mod missav;
 mod models;
 mod network;
@@ -21,47 +23,55 @@ use tauri::{AppHandle, Manager};
 
 use crate::downloads::DownloadState;
 use crate::models::{AppSettings, DownloadJob, DownloadRequest, MediaItem, ResolveResult};
-use crate::storage::{data_dir, read_json, write_json};
+use crate::storage::data_dir;
+use tauri_plugin_dialog::DialogExt;
 
 pub use network::NetworkInfo;
 pub use x::InstagramCookieStatus;
 
-const LIBRARY_FILE: &str = "library.json";
-const SETTINGS_FILE: &str = "settings.json";
-
-fn library_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(LIBRARY_FILE))
-}
-
-fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(SETTINGS_FILE))
+pub(crate) fn database_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(db::DB_FILE))
 }
 
 pub(crate) async fn read_settings(app: &AppHandle) -> Result<AppSettings, String> {
-    Ok(read_json::<AppSettings>(&settings_path(app)?)
-        .await?
-        .unwrap_or_default())
+    let path = database_path(app)?;
+    tokio::task::spawn_blocking(move || db::load_settings(&path))
+        .await
+        .map_err(|error| format!("读取设置时任务异常：{error}"))?
 }
 
 pub(crate) async fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     let mut settings = settings.clone();
     settings.auto_lock_minutes = access::normalize_auto_lock_minutes(settings.auto_lock_minutes);
-    write_json(&settings_path(app)?, &settings).await
+    let path = database_path(app)?;
+    tokio::task::spawn_blocking(move || db::save_settings(&path, &settings))
+        .await
+        .map_err(|error| format!("保存设置时任务异常：{error}"))?
 }
 
 #[tauri::command]
 async fn load_library(app: AppHandle) -> Result<Option<Vec<MediaItem>>, String> {
-    read_json::<Vec<MediaItem>>(&library_path(&app)?).await
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::load_library(&path))
+        .await
+        .map_err(|error| format!("读取媒体库时任务异常：{error}"))?
 }
 
 #[tauri::command]
 async fn save_library(app: AppHandle, items: Vec<MediaItem>) -> Result<(), String> {
-    write_json(&library_path(&app)?, &items).await
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::save_library(&path, &items))
+        .await
+        .map_err(|error| format!("保存媒体库时任务异常：{error}"))?
 }
 
 #[tauri::command]
 async fn load_settings(app: AppHandle) -> Result<Option<AppSettings>, String> {
-    read_json::<AppSettings>(&settings_path(&app)?).await
+    let path = database_path(&app)?;
+    let settings = tokio::task::spawn_blocking(move || db::load_settings(&path))
+        .await
+        .map_err(|error| format!("读取设置时任务异常：{error}"))??;
+    Ok(Some(settings))
 }
 
 #[tauri::command]
@@ -69,8 +79,129 @@ async fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), Stri
     write_settings(&app, &settings).await
 }
 
+async fn refresh_runtime_after_database_replace(app: &AppHandle) -> Result<(), String> {
+    app.state::<hidden_vault::HiddenVaultState>()
+        .clear_session();
+    app.state::<DownloadState>()
+        .reload_from_database(app)
+        .await
+        .map_err(|error| format!("数据已更换，但刷新下载队列失败，请重启应用：{error}"))?;
+    lan_server::reload_after_database_change(app).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn database_info(app: AppHandle) -> Result<db::DatabaseInfo, String> {
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::database_info(&path))
+        .await
+        .map_err(|error| format!("读取数据库信息时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn database_list_backups(app: AppHandle) -> Result<Vec<db::BackupInfo>, String> {
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::list_backups(&path))
+        .await
+        .map_err(|error| format!("读取备份列表时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn database_create_backup(app: AppHandle) -> Result<db::BackupInfo, String> {
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::create_backup(&path))
+        .await
+        .map_err(|error| format!("创建数据库备份时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn database_delete_backup(app: AppHandle, name: String) -> Result<(), String> {
+    let path = database_path(&app)?;
+    tokio::task::spawn_blocking(move || db::delete_backup(&path, &name))
+        .await
+        .map_err(|error| format!("删除数据库备份时任务异常：{error}"))?
+}
+
+#[tauri::command]
+async fn database_restore_backup(
+    app: AppHandle,
+    name: String,
+) -> Result<db::RestoreResult, String> {
+    if app.state::<DownloadState>().has_running_downloads().await {
+        return Err("当前有下载任务正在进行，请等待完成或取消后再恢复备份。".into());
+    }
+    let path = database_path(&app)?;
+    let restored = tokio::task::spawn_blocking(move || db::restore_backup(&path, &name))
+        .await
+        .map_err(|error| format!("恢复数据库备份时任务异常：{error}"))??;
+    refresh_runtime_after_database_replace(&app).await?;
+    Ok(restored)
+}
+
+#[tauri::command]
+async fn export_sql_file(app: AppHandle) -> Result<Option<db::SqlExportResult>, String> {
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("导出 SQL 数据")
+        .add_filter("SQL 文件", &["sql"])
+        .set_file_name(format!(
+            "vv-export-{}.sql",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+    let selected = tokio::task::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|error| format!("打开导出位置选择器时任务异常：{error}"))?;
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let mut target = selected
+        .into_path()
+        .map_err(|error| format!("无法使用所选导出路径：{error}"))?;
+    let has_sql_extension = target
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("sql"))
+        .unwrap_or(false);
+    if !has_sql_extension {
+        target.set_extension("sql");
+    }
+    let path = database_path(&app)?;
+    let exported = tokio::task::spawn_blocking(move || db::export_sql(&path, &target))
+        .await
+        .map_err(|error| format!("导出 SQL 数据时任务异常：{error}"))??;
+    Ok(Some(exported))
+}
+
+#[tauri::command]
+async fn import_sql_file(app: AppHandle) -> Result<Option<db::SqlImportResult>, String> {
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("导入 SQL 数据")
+        .add_filter("SQL 文件", &["sql"]);
+    let selected = tokio::task::spawn_blocking(move || dialog.blocking_pick_file())
+        .await
+        .map_err(|error| format!("打开 SQL 文件选择器时任务异常：{error}"))?;
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let sql_path = selected
+        .into_path()
+        .map_err(|error| format!("无法使用所选 SQL 文件：{error}"))?;
+    if app.state::<DownloadState>().has_running_downloads().await {
+        return Err("当前有下载任务正在进行，请等待完成或取消后再导入数据。".into());
+    }
+    let path = database_path(&app)?;
+    let imported = tokio::task::spawn_blocking(move || db::import_sql(&path, &sql_path))
+        .await
+        .map_err(|error| format!("导入 SQL 数据时任务异常：{error}"))??;
+    refresh_runtime_after_database_replace(&app).await?;
+    Ok(Some(imported))
+}
+
 fn access_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(access::ACCESS_FILE))
+    database_path(app)
 }
 
 #[tauri::command]
@@ -579,8 +710,12 @@ fn reveal_in_system(path: &Path) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            let database = database_path(&handle).map_err(std::io::Error::other)?;
+            let data_dir = data_dir(&handle).map_err(std::io::Error::other)?;
+            db::migrate_legacy_json(&database, &data_dir).map_err(std::io::Error::other)?;
             update::cleanup_update_cache(&handle);
             app.manage(DownloadState::load(&handle));
             app.manage(update::UpdateState::default());
@@ -601,6 +736,13 @@ pub fn run() {
             save_library,
             load_settings,
             save_settings,
+            database_info,
+            database_list_backups,
+            database_create_backup,
+            database_delete_backup,
+            database_restore_backup,
+            export_sql_file,
+            import_sql_file,
             access_has_password,
             access_setup,
             access_unlock,
@@ -629,6 +771,10 @@ pub fn run() {
             x_download_tool,
             network_status,
             hls_proxy_url,
+            media_cache::media_cache_fetch,
+            media_cache::media_cache_lookup,
+            media_cache::media_cache_stats,
+            media_cache::media_cache_clear,
             list_downloads,
             start_download,
             cancel_download,

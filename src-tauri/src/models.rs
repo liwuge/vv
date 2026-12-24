@@ -23,6 +23,8 @@ pub struct MediaItem {
     pub updated_at: String,
     pub local_path: Option<String>,
     pub file_name: Option<String>,
+    pub favorite: bool,
+    pub last_viewed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +38,8 @@ pub struct AppSettings {
     pub x_ytdlp_path: String,
     pub x_ffmpeg_path: String,
     pub auto_resolve_on_import: bool,
+    /// 详情页内嵌视频加载时机：click（默认，点击后加载）或 detail（打开详情页即加载）。
+    pub video_load_mode: String,
     pub auto_check_updates: bool,
     pub auto_lock_minutes: u32,
     pub lan_server_enabled: bool,
@@ -53,6 +57,7 @@ impl Default for AppSettings {
             x_ytdlp_path: String::new(),
             x_ffmpeg_path: String::new(),
             auto_resolve_on_import: true,
+            video_load_mode: "click".into(),
             auto_check_updates: true,
             auto_lock_minutes: 30,
             lan_server_enabled: false,
@@ -115,4 +120,42 @@ pub struct DownloadJob {
     pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_video_load_mode_is_click() {
+        assert_eq!(AppSettings::default().video_load_mode, "click");
+    }
+
+    #[test]
+    fn legacy_settings_without_video_load_mode_default_to_click() {
+        let parsed: AppSettings = serde_json::from_value(serde_json::json!({
+            "proxyMode": "direct",
+            "downloadDir": "/tmp/vv-downloads"
+        }))
+        .expect("settings should deserialize");
+        assert_eq!(parsed.proxy_mode, "direct");
+        assert_eq!(parsed.download_dir, "/tmp/vv-downloads");
+        assert_eq!(parsed.video_load_mode, "click");
+    }
+
+    #[test]
+    fn video_load_mode_round_trips_as_camel_case() {
+        let settings = AppSettings {
+            video_load_mode: "detail".into(),
+            ..AppSettings::default()
+        };
+        let value = serde_json::to_value(&settings).expect("settings should serialize");
+        assert_eq!(
+            value.get("videoLoadMode").and_then(|mode| mode.as_str()),
+            Some("detail")
+        );
+        let parsed: AppSettings =
+            serde_json::from_value(value).expect("settings should round trip");
+        assert_eq!(parsed.video_load_mode, "detail");
+    }
 }

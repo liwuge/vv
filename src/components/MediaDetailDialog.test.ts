@@ -229,7 +229,7 @@ describe('MediaDetailDialog gallery', () => {
 })
 
 describe('MediaDetailDialog inline video', () => {
-  it('renders a direct video source with controls and without autoplay', async () => {
+  it('waits for a click before mounting the video and resets to the placeholder on reopen', async () => {
     const video = makeItem({
       id: 'video-item',
       title: 'Inline clip',
@@ -246,6 +246,13 @@ describe('MediaDetailDialog inline video', () => {
     expect(section).not.toBeNull()
     expect(section?.querySelector('h3')?.textContent).toContain('内嵌播放')
     expect(section?.querySelector('[data-vv-inline-fullscreen]')?.textContent).toContain('全屏播放')
+    expect(section?.querySelector('video')).toBeNull()
+    const placeholder = section?.querySelector<HTMLButtonElement>('[data-vv-inline-play]')
+    expect(placeholder).not.toBeNull()
+    expect(placeholder?.textContent).toContain('点击加载视频')
+
+    click(placeholder!)
+    await settle()
     const element = section?.querySelector('video')
     expect(element).not.toBeNull()
     expect(element?.getAttribute('src')).toBe('https://cdn.example/clip.mp4')
@@ -254,11 +261,19 @@ describe('MediaDetailDialog inline video', () => {
     expect(element?.hasAttribute('autoplay')).toBe(false)
     expect(element?.getAttribute('preload')).toBe('metadata')
     expect(element?.getAttribute('poster')).toBe('https://cdn.example/cover.jpg')
+
+    useUiStore().closeDetail()
+    await settle()
+    useUiStore().openDetail(video.id)
+    await settle()
+    expect(document.querySelector('[data-vv-inline-video] video')).toBeNull()
+    expect(document.querySelector('[data-vv-inline-video] [data-vv-inline-play]')).not.toBeNull()
   })
 
-  it('routes HLS playback through the backend proxy before attaching the source', async () => {
+  it('loads immediately in detail mode and routes HLS playback through the backend proxy', async () => {
     const proxyUrl = 'http://127.0.0.1:5000/hls/token/master.m3u8'
     backend.getHlsProxyUrl.mockResolvedValue(proxyUrl)
+    backend.loadSettings.mockResolvedValue({ videoLoadMode: 'detail' })
     vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type: string) =>
       type === 'application/vnd.apple.mpegurl' ? 'maybe' : '',
     )
@@ -282,6 +297,24 @@ describe('MediaDetailDialog inline video', () => {
     expect(element?.getAttribute('src')).toBe(proxyUrl)
   })
 
+  it('auto-loads an already open video after switching the setting to detail', async () => {
+    const video = makeItem({
+      id: 'switch-item',
+      title: 'Switch clip',
+      playbackUrl: 'https://cdn.example/switch.mp4',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+    expect(document.querySelector('[data-vv-inline-video] video')).toBeNull()
+
+    await useSettingsStore().update({ videoLoadMode: 'detail' })
+    await settle()
+    expect(document.querySelector('[data-vv-inline-video] video')?.getAttribute('src')).toBe(
+      'https://cdn.example/switch.mp4',
+    )
+  })
+
   it('shows a proxy error and retries HLS setup from the retry button', async () => {
     backend.getHlsProxyUrl.mockRejectedValueOnce(new Error('代理启动失败'))
     vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type: string) =>
@@ -299,6 +332,10 @@ describe('MediaDetailDialog inline video', () => {
     await settle()
 
     const section = document.querySelector('[data-vv-inline-video]')
+    expect(backend.getHlsProxyUrl).not.toHaveBeenCalled()
+    expect(section?.querySelector('video')).toBeNull()
+    click(section!.querySelector('[data-vv-inline-play]')!)
+    await settle()
     expect(section?.textContent).toContain('无法获取 HLS 代理地址：代理启动失败')
     expect(section?.querySelector('video')).toBeNull()
 

@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type {
   LibraryFilters,
@@ -34,6 +34,7 @@ import {
 } from '@/lib/sources'
 import type { ItemDraft } from '@/lib/sources'
 import { copyText, errorMessage, truncate } from '@/lib/utils'
+import { collectTagNames, findTagConflict, normalizeTagName, planTagDelete, planTagEdit, validateTagName } from '@/lib/tags'
 import { getBackend } from '@/lib/backend'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
@@ -52,6 +53,45 @@ export interface ImportBatchResult {
   failures: ImportLinkFailure[]
 }
 
+export interface TagSaveResult {
+  ok: boolean
+  error?: string
+  changed: number
+  created: boolean
+  name: string
+  previousName: string | null
+}
+
+export interface TagDeleteResult {
+  ok: boolean
+  error?: string
+  changed: number
+}
+
+export interface BatchFavoriteResult {
+  ok: boolean
+  changed: number
+  skipped: number
+  failed: number
+  error?: string
+}
+
+export interface BatchTagResult {
+  ok: boolean
+  changed: number
+  skipped: number
+  failed: number
+  tag: string
+  error?: string
+}
+
+export interface BatchDeleteResult {
+  ok: boolean
+  removed: number
+  failed: number
+  error?: string
+}
+
 export const useUiStore = defineStore('ui', () => {
   const library = useLibraryStore()
   const settings = useSettingsStore()
@@ -68,6 +108,8 @@ export const useUiStore = defineStore('ui', () => {
   const playerId = ref<string | null>(null)
   const editorId = ref<string | null>(null)
   const editorOpen = ref(false)
+  const tagEditorOpen = ref(false)
+  const tagEditorTag = ref<string | null>(null)
   const importOpen = ref(false)
   const importPrefill = ref('')
   const queueOpen = ref(false)
@@ -80,21 +122,66 @@ export const useUiStore = defineStore('ui', () => {
 
   // Library filters operate on media item IDs, while activeIds identifies jobs.
   const downloadingIds = computed(() => downloads.activeItemIds)
-  const filteredItems = computed(() => filterItems(library.items, filters.value, downloadingIds.value))
-  const quickCounts = computed(() => computeQuickCounts(library.items, filters.value, downloadingIds.value))
-  const facets = computed(() => computeFacetCounts(library.items, filters.value, downloadingIds.value))
-  // Hidden items are not part of library.items; fall back to the unlocked
-  // hidden vault so the detail dialog can inspect them while browsing.
-  const selectedItem = computed(() => {
-    if (!detailId.value) return undefined
-    return library.getItem(detailId.value) ?? hidden.items.find((item) => item.id === detailId.value)
+  // Hidden is a transient property of a regular library item, not a separate
+  // collection. While the hidden vault is unlocked its items join the same
+  // search, counts, facets and grid; locking removes them from every view.
+  const catalogItems = computed<MediaItem[]>(() => {
+    if (!hidden.unlocked || hidden.items.length === 0) return library.items
+    const libraryIds = new Set(library.items.map((item) => item.id))
+    return [
+      ...library.items,
+      ...hidden.items
+        .filter((item) => !libraryIds.has(item.id))
+        .map((item) => ({ ...item, hidden: true })),
+    ]
   })
-  const playerItem = computed(() => {
-    if (!playerId.value) return undefined
-    return library.getItem(playerId.value) ?? hidden.items.find((item) => item.id === playerId.value)
+  const filteredItems = computed(() => filterItems(catalogItems.value, filters.value, downloadingIds.value))
+  const quickCounts = computed(() => computeQuickCounts(catalogItems.value, filters.value, downloadingIds.value))
+  const facets = computed(() => computeFacetCounts(catalogItems.value, filters.value, downloadingIds.value))
+
+  // 批量编辑只保存被选中的目录项目 ID；筛选或锁定隐藏后，不存在的 ID 自动剔除。
+  const batchMode = ref(false)
+  const batchSelectedIds = ref<Set<string>>(new Set())
+  const batchSelectedItems = computed(() => {
+    const selected = batchSelectedIds.value
+    return catalogItems.value.filter((item) => selected.has(item.id))
   })
-  const editorItem = computed(() => (editorId.value ? library.getItem(editorId.value) : undefined))
-  const deleteTarget = computed(() => (deleteTargetId.value ? library.getItem(deleteTargetId.value) : undefined))
+  const batchSelectedCount = computed(() => batchSelectedItems.value.length)
+  const batchAllFilteredSelected = computed(
+    () => filteredItems.value.length > 0 && filteredItems.value.every((item) => batchSelectedIds.value.has(item.id)),
+  )
+  watch(catalogItems, (items) => {
+    if (!batchMode.value) return
+    const available = new Set(items.map((item) => item.id))
+    const next = new Set([...batchSelectedIds.value].filter((id) => available.has(id)))
+    if (next.size !== batchSelectedIds.value.size) batchSelectedIds.value = next
+  })
+
+  function getCatalogItem(id: string): MediaItem | undefined {
+    return catalogItems.value.find((item) => item.id === id)
+  }
+
+  function isHiddenItem(id: string): boolean {
+    return hidden.items.some((item) => item.id === id)
+  }
+
+  /** Persist a metadata change to whichever side (library or vault) owns the item. */
+  async function updateCatalogItem(
+    id: string,
+    patch: Partial<MediaItem>,
+  ): Promise<MediaItem | undefined> {
+    if (isHiddenItem(id)) {
+      const updated = await hidden.updateHiddenItem(id, patch)
+      return updated ? { ...updated, hidden: true } : undefined
+    }
+    const { hidden: _transient, ...cleanPatch } = patch
+    return library.updateItem(id, cleanPatch)
+  }
+
+  const selectedItem = computed(() => (detailId.value ? getCatalogItem(detailId.value) : undefined))
+  const playerItem = computed(() => (playerId.value ? getCatalogItem(playerId.value) : undefined))
+  const editorItem = computed(() => (editorId.value ? getCatalogItem(editorId.value) : undefined))
+  const deleteTarget = computed(() => (deleteTargetId.value ? getCatalogItem(deleteTargetId.value) : undefined))
   const anyFilter = computed(() => hasAnyFilter(filters.value))
   const detailOpen = computed({
     get: () => Boolean(selectedItem.value),
@@ -119,13 +206,11 @@ export const useUiStore = defineStore('ui', () => {
 
   function setQuick(quick: QuickView): void {
     filters.value.quick = quick
-    hidden.browsing = false
     closeMobileSidebar()
   }
 
   function setSearch(search: string): void {
     filters.value.search = search
-    hidden.browsing = false
   }
 
   function setSort(sort: SortKey): void {
@@ -138,7 +223,6 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function toggleFacet(kind: FacetKey, value: string): void {
-    hidden.browsing = false
     if (kind === 'sources') {
       const source = value as SourceId
       const current = filters.value.sources
@@ -154,26 +238,22 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function clearFacet(kind: FacetKey): void {
-    hidden.browsing = false
     if (kind === 'sources') filters.value.sources = []
     else filters.value[kind] = []
   }
 
   function clearAllFilters(): void {
-    hidden.browsing = false
     filters.value = createDefaultFilters()
   }
 
   function clearSearch(): void {
-    hidden.browsing = false
     filters.value.search = ''
   }
 
   function openDetail(id: string): void {
-    const inLibrary = Boolean(library.getItem(id))
-    const inHidden = !inLibrary && hidden.items.some((item) => item.id === id)
-    if (!inLibrary && !inHidden) return
-    if (inLibrary) library.markViewed(id)
+    const item = getCatalogItem(id)
+    if (!item) return
+    if (!item.hidden) library.markViewed(id)
     detailId.value = id
   }
 
@@ -182,10 +262,9 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function openPlayer(id: string): void {
-    const inLibrary = Boolean(library.getItem(id))
-    const inHidden = !inLibrary && hidden.items.some((item) => item.id === id)
-    if (!inLibrary && !inHidden) return
-    if (inLibrary) library.markViewed(id)
+    const item = getCatalogItem(id)
+    if (!item) return
+    if (!item.hidden) library.markViewed(id)
     playerId.value = id
   }
 
@@ -194,7 +273,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function openEditor(id?: string | null): void {
-    if (id && !library.getItem(id)) return
+    if (id && !getCatalogItem(id)) return
     editorId.value = id || null
     editorOpen.value = true
   }
@@ -202,6 +281,77 @@ export const useUiStore = defineStore('ui', () => {
   function closeEditor(): void {
     editorOpen.value = false
     editorId.value = null
+  }
+
+  function openTagEditor(tag: string | null = null): void {
+    if (backend.kind === 'remote') return
+    tagEditorTag.value = tag
+    tagEditorOpen.value = true
+  }
+
+  function closeTagEditor(): void {
+    tagEditorOpen.value = false
+    tagEditorTag.value = null
+  }
+
+  async function saveTagEdit(input: { name: string; selectedIds: Iterable<string> }): Promise<TagSaveResult> {
+    const previousName = tagEditorTag.value
+    const name = normalizeTagName(input.name)
+    const base = { created: previousName === null, name, previousName }
+
+    const invalid = validateTagName(input.name)
+    if (invalid) return { ...base, ok: false, changed: 0, error: invalid }
+
+    const conflict = findTagConflict(catalogItems.value, name, previousName)
+    if (conflict) {
+      return {
+        ...base,
+        ok: false,
+        changed: 0,
+        error: previousName === null ? `标签 #${conflict} 已存在，请直接编辑它` : `已有同名标签 #${conflict}，请换一个名称`,
+      }
+    }
+
+    const selectedIds = new Set(input.selectedIds)
+    if (!catalogItems.value.some((item) => selectedIds.has(item.id))) {
+      return { ...base, ok: false, changed: 0, error: '请至少选择一个项目' }
+    }
+
+    const changes = planTagEdit(catalogItems.value, previousName, name, selectedIds)
+    let changed = 0
+    try {
+      for (const change of changes) {
+        const updated = await updateCatalogItem(change.id, { tags: change.tags })
+        if (updated) changed += 1
+      }
+      if (changed < changes.length) {
+        return { ...base, ok: false, changed, error: `有 ${changes.length - changed} 个项目保存失败，请重试` }
+      }
+      if (previousName !== null && previousName !== name && filters.value.tags.includes(previousName)) {
+        filters.value.tags = [...new Set(filters.value.tags.map((tag) => (tag === previousName ? name : tag)))]
+      }
+      return { ...base, ok: true, changed }
+    } catch (error) {
+      return { ...base, ok: false, changed, error: `标签保存失败：${errorMessage(error)}` }
+    }
+  }
+
+  async function deleteTag(tag: string): Promise<TagDeleteResult> {
+    const changes = planTagDelete(catalogItems.value, tag)
+    let changed = 0
+    try {
+      for (const change of changes) {
+        const updated = await updateCatalogItem(change.id, { tags: change.tags })
+        if (updated) changed += 1
+      }
+      if (changed < changes.length) {
+        return { ok: false, changed, error: `有 ${changes.length - changed} 个项目保存失败，请重试` }
+      }
+      filters.value.tags = filters.value.tags.filter((entry) => entry !== tag)
+      return { ok: true, changed }
+    } catch (error) {
+      return { ok: false, changed, error: `删除标签失败：${errorMessage(error)}` }
+    }
   }
 
   function openImport(prefill = ''): void {
@@ -235,15 +385,207 @@ export const useUiStore = defineStore('ui', () => {
     detailId.value = null
     playerId.value = null
     closeEditor()
+    closeTagEditor()
     closeImport()
     closeQueue()
     closeSettings()
     sidebarOpen.value = false
     deleteTargetId.value = null
+    exitBatchMode()
+  }
+
+  function enterBatchMode(): void {
+    if (backend.kind === 'remote') return
+    closeDetail()
+    closePlayer()
+    closeEditor()
+    closeTagEditor()
+    batchMode.value = true
+  }
+
+  function exitBatchMode(): void {
+    batchMode.value = false
+    batchSelectedIds.value = new Set()
+  }
+
+  function toggleBatchMode(): void {
+    if (batchMode.value) exitBatchMode()
+    else enterBatchMode()
+  }
+
+  function toggleBatchSelection(id: string): void {
+    if (!batchMode.value || !getCatalogItem(id)) return
+    const next = new Set(batchSelectedIds.value)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    batchSelectedIds.value = next
+  }
+
+  function clearBatchSelection(): void {
+    batchSelectedIds.value = new Set()
+  }
+
+  /** 全选当前筛选结果；不会选中被筛选隐藏的项目。 */
+  function selectAllFilteredBatch(): void {
+    if (!batchMode.value) return
+    const next = new Set(batchSelectedIds.value)
+    for (const item of filteredItems.value) next.add(item.id)
+    batchSelectedIds.value = next
+  }
+
+  function dropBatchSelection(ids: Iterable<string>): void {
+    const dropped = new Set(ids)
+    batchSelectedIds.value = new Set([...batchSelectedIds.value].filter((id) => !dropped.has(id)))
+  }
+
+  async function batchFavorite(next: boolean): Promise<BatchFavoriteResult> {
+    const items = batchSelectedItems.value
+    if (!items.length) return { ok: false, changed: 0, skipped: 0, failed: 0, error: '请先选择项目' }
+    const targets = items.filter((item) => Boolean(item.favorite) !== next)
+    let changed = 0
+    let failed = 0
+    let firstError = ''
+    for (const item of targets) {
+      try {
+        const updated = await updateCatalogItem(item.id, { favorite: next ? true : undefined })
+        if (updated) changed += 1
+        else failed += 1
+      } catch (error) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(error)
+      }
+    }
+    return {
+      ok: failed === 0,
+      changed,
+      skipped: items.length - targets.length,
+      failed,
+      error: failed ? firstError || `有 ${failed} 个项目未能更新` : undefined,
+    }
+  }
+
+  /** 给所有选中项目添加标签；若已有同名（不区分大小写）标签则沿用现有写法。 */
+  async function batchAddTag(raw: string): Promise<BatchTagResult> {
+    const name = normalizeTagName(raw)
+    const invalid = validateTagName(name)
+    const base = { changed: 0, skipped: 0, failed: 0, tag: name }
+    if (invalid) return { ...base, ok: false, error: invalid }
+    const items = batchSelectedItems.value
+    if (!items.length) return { ...base, ok: false, error: '请先选择项目' }
+    const existing = collectTagNames(catalogItems.value).find(
+      (tag) => tag.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    )
+    const tag = existing ?? name
+    let changed = 0
+    let skipped = 0
+    let failed = 0
+    let firstError = ''
+    for (const item of items) {
+      if (item.tags.includes(tag)) {
+        skipped += 1
+        continue
+      }
+      try {
+        const updated = await updateCatalogItem(item.id, { tags: [...item.tags, tag] })
+        if (updated) changed += 1
+        else failed += 1
+      } catch (error) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(error)
+      }
+    }
+    return {
+      ok: failed === 0,
+      changed,
+      skipped,
+      failed,
+      tag,
+      error: failed ? firstError || `有 ${failed} 个项目未能更新` : undefined,
+    }
+  }
+
+  /** 从选中项目中移除指定标签，其余标签和项目保持不变。 */
+  async function batchRemoveTag(tag: string): Promise<BatchTagResult> {
+    const value = tag.trim()
+    const base = { changed: 0, skipped: 0, failed: 0, tag: value }
+    if (!value) return { ...base, ok: false, error: '请选择要移除的标签' }
+    const items = batchSelectedItems.value
+    if (!items.length) return { ...base, ok: false, error: '请先选择项目' }
+    let changed = 0
+    let skipped = 0
+    let failed = 0
+    let firstError = ''
+    for (const item of items) {
+      if (!item.tags.includes(value)) {
+        skipped += 1
+        continue
+      }
+      try {
+        const updated = await updateCatalogItem(item.id, {
+          tags: item.tags.filter((entry) => entry !== value),
+        })
+        if (updated) changed += 1
+        else failed += 1
+      } catch (error) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(error)
+      }
+    }
+    return {
+      ok: failed === 0,
+      changed,
+      skipped,
+      failed,
+      tag: value,
+      error: failed ? firstError || `有 ${failed} 个项目未能更新` : undefined,
+    }
+  }
+
+  /** 批量删除选中的项目（隐藏项目从其加密保险库中删除）；可选同时删除已下载本地文件。 */
+  async function deleteBatchSelected(deleteLocalFile = false): Promise<BatchDeleteResult> {
+    const items = [...batchSelectedItems.value]
+    if (!items.length) return { ok: false, removed: 0, failed: 0, error: '请先选择项目' }
+    let removed = 0
+    let failed = 0
+    let firstError = ''
+    for (const item of items) {
+      const id = item.id
+      try {
+        for (const job of downloads.jobs.filter(
+          (entry) => entry.itemId === id && (entry.status === 'queued' || entry.status === 'downloading'),
+        )) {
+          await downloads.cancel(job.id)
+        }
+        const localPath = item.localPath?.trim() || ''
+        if (deleteLocalFile && localPath) await downloads.deleteLocalFileForItem(id, localPath)
+        const wasHidden = Boolean(item.hidden)
+        const ok = wasHidden
+          ? await hidden.removeHidden(id, { silent: true })
+          : library.removeItem(id)
+        if (!ok) {
+          failed += 1
+          continue
+        }
+        removed += 1
+        if (detailId.value === id) closeDetail()
+        if (playerId.value === id) closePlayer()
+        if (editorId.value === id) closeEditor()
+      } catch (error) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(error)
+      }
+    }
+    dropBatchSelection(items.map((item) => item.id))
+    return {
+      ok: failed === 0,
+      removed,
+      failed,
+      error: failed ? firstError || `有 ${failed} 个项目未能删除` : undefined,
+    }
   }
 
   function requestDelete(item: MediaItem): void {
-    if (!library.getItem(item.id)) return
+    if (!getCatalogItem(item.id)) return
     deleteTargetId.value = item.id
   }
 
@@ -253,7 +595,7 @@ export const useUiStore = defineStore('ui', () => {
 
   async function confirmDelete(deleteLocalFile = false): Promise<boolean> {
     const id = deleteTargetId.value
-    const target = id ? library.getItem(id) : undefined
+    const target = id ? getCatalogItem(id) : undefined
     if (!id || !target) {
       deleteTargetId.value = null
       return false
@@ -273,21 +615,26 @@ export const useUiStore = defineStore('ui', () => {
         return false
       }
     }
-    const removed = library.removeItem(id)
+    const wasHidden = Boolean(target.hidden)
+    const removed = wasHidden ? await hidden.removeHidden(id) : library.removeItem(id)
     if (!removed) return false
     if (detailId.value === id) closeDetail()
     if (playerId.value === id) closePlayer()
     if (editorId.value === id) closeEditor()
     deleteTargetId.value = null
-    toast.success(deleteFile ? '项目已从资料库移除，本地文件已删除' : '项目已从资料库移除，本地已下载的文件保持不变')
+    // removeHidden reports its own confirmation toast for hidden items.
+    if (!wasHidden) {
+      toast.success(deleteFile ? '项目已从资料库移除，本地文件已删除' : '项目已从资料库移除，本地已下载的文件保持不变')
+    }
     return true
   }
 
-  function toggleFavorite(id: string): void {
-    const item = library.getItem(id)
+  async function toggleFavorite(id: string): Promise<void> {
+    const item = getCatalogItem(id)
     if (!item) return
     const next = !item.favorite
-    library.updateItem(id, { favorite: next || undefined })
+    if (isHiddenItem(id)) await updateCatalogItem(id, { favorite: next || undefined })
+    else library.updateItem(id, { favorite: next || undefined })
     toast.success(next ? '已加入收藏' : '已取消收藏')
   }
 
@@ -357,7 +704,7 @@ export const useUiStore = defineStore('ui', () => {
     assertImportableSource(sourceUrl)
     const resolved = await resolveImportSource(sourceUrl, preResolved)
 
-    const duplicate = library.items.find(
+    const duplicate = catalogItems.value.find(
       (item) => item.sourceUrl && item.sourceUrl === resolved.sourceUrl,
     )
     if (duplicate) {
@@ -391,7 +738,7 @@ export const useUiStore = defineStore('ui', () => {
     const failures: ImportLinkFailure[] = []
     const drafts: ItemDraft[] = []
     const seenUrls = new Set(
-      library.items.map((entry) => entry.sourceUrl).filter((url): url is string => Boolean(url)),
+      catalogItems.value.map((entry) => entry.sourceUrl).filter((url): url is string => Boolean(url)),
     )
     let duplicateCount = 0
     let done = 0
@@ -433,12 +780,12 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   async function refreshItem(id: string): Promise<MediaItem | undefined> {
-    const item = library.getItem(id)
+    const item = getCatalogItem(id)
     if (!item) return undefined
     resolvingId.value = id
     try {
       const result = await backend.resolveUrl(item.sourceUrl)
-      const current = library.getItem(id)
+      const current = getCatalogItem(id)
       if (!current) return undefined
       const hasResolvedMediaMetadata = Boolean(
         result.playbackUrl ||
@@ -460,7 +807,7 @@ export const useUiStore = defineStore('ui', () => {
       }
       const mergedPerformers = [...new Set([...(result.performers || []), ...current.performers])]
       const mergedTags = [...new Set([...current.tags, ...(result.tags || [])])]
-      const updated = library.updateItem(id, {
+      const updated = await updateCatalogItem(id, {
         title: result.title?.trim() || current.title,
         source: isKnownSource(result.source) ? result.source : current.source,
         sourceUrl: result.sourceUrl || current.sourceUrl,
@@ -480,7 +827,7 @@ export const useUiStore = defineStore('ui', () => {
       } else {
         toast.success('来源信息已刷新')
       }
-      return updated
+      return updated ?? current
     } catch (error) {
       toast.error(error, '来源解析失败，原有信息未改动')
       return item
@@ -651,6 +998,8 @@ export const useUiStore = defineStore('ui', () => {
     playerId,
     editorId,
     editorOpen,
+    tagEditorOpen,
+    tagEditorTag,
     importOpen,
     importPrefill,
     queueOpen,
@@ -659,9 +1008,18 @@ export const useUiStore = defineStore('ui', () => {
     deleteTargetId,
     resolving,
     resolvingId,
+    batchMode,
+    batchSelectedIds,
+    batchSelectedItems,
+    batchSelectedCount,
+    batchAllFilteredSelected,
+    catalogItems,
     filteredItems,
     quickCounts,
     facets,
+    getCatalogItem,
+    isHiddenItem,
+    updateCatalogItem,
     selectedItem,
     playerItem,
     editorItem,
@@ -686,6 +1044,10 @@ export const useUiStore = defineStore('ui', () => {
     closePlayer,
     openEditor,
     closeEditor,
+    openTagEditor,
+    closeTagEditor,
+    saveTagEdit,
+    deleteTag,
     openImport,
     closeImport,
     openQueue,
@@ -693,6 +1055,16 @@ export const useUiStore = defineStore('ui', () => {
     openSettings,
     closeSettings,
     closeAllOverlays,
+    enterBatchMode,
+    exitBatchMode,
+    toggleBatchMode,
+    toggleBatchSelection,
+    clearBatchSelection,
+    selectAllFilteredBatch,
+    batchFavorite,
+    batchAddTag,
+    batchRemoveTag,
+    deleteBatchSelected,
     requestDelete,
     cancelDelete,
     confirmDelete,

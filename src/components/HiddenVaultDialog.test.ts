@@ -118,7 +118,7 @@ describe('HiddenVaultDialog one-time recovery code', () => {
     await settle()
     expect(hidden.dialog).toBeNull()
     expect(hidden.recoveryCode).toBe('')
-    expect(hidden.browsing).toBe(true)
+    expect(hidden.unlocked).toBe(true)
   })
 
   it('blocks closing the recovery step via the dialog close button', async () => {

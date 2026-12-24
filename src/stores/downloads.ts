@@ -4,6 +4,7 @@ import type { DownloadJob, DownloadRequest, DownloadStatus } from '@/lib/types'
 import { getBackend } from '@/lib/backend'
 import { useLibraryStore } from './library'
 import { useToastStore } from './toast'
+import { useHiddenStore } from './hidden'
 
 export const useDownloadsStore = defineStore('downloads', () => {
   const jobs = ref<DownloadJob[]>([])
@@ -11,6 +12,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
   const backend = getBackend()
   const library = useLibraryStore()
   const toast = useToastStore()
+  const hidden = useHiddenStore()
   let initPromise: Promise<void> | null = null
   let unsubscribe: (() => void) | null = null
   // A removed job ID is never reused. Ignore in-flight events from that job
@@ -23,6 +25,35 @@ export const useDownloadsStore = defineStore('downloads', () => {
 
   function isTerminal(status: DownloadStatus): boolean {
     return !isActive(status)
+  }
+
+  /** Record downloaded localPath on whichever catalog side owns the item. */
+  function markItemDownloaded(itemId: string, destPath: string | undefined, suggestedName?: string): void {
+    if (!destPath) return
+    const hiddenTarget = hidden.items.find((item) => item.id === itemId)
+    if (!hiddenTarget) {
+      library.markDownloaded(itemId, destPath, suggestedName)
+      return
+    }
+    const fileName = destPath.split(/[\\/]/).pop() || suggestedName || hiddenTarget.fileName
+    void hidden.updateHiddenItem(itemId, {
+      localPath: destPath,
+      fileName,
+      updatedAt: new Date().toISOString(),
+    })
+  }
+
+  /** Clear a downloaded path on a hidden item without restoring it to the library. */
+  async function clearItemDownloaded(itemId: string, destPath: string): Promise<boolean> {
+    const hiddenTarget = hidden.items.find((item) => item.id === itemId)
+    if (!hiddenTarget) return library.clearDownloaded(itemId, destPath)
+    if (hiddenTarget.localPath !== destPath) return false
+    const updated = await hidden.updateHiddenItem(itemId, {
+      localPath: undefined,
+      fileName: undefined,
+      updatedAt: new Date().toISOString(),
+    })
+    return Boolean(updated)
   }
 
   /**
@@ -54,7 +85,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
       if (isStaleUpdate(previous, job)) return
       jobs.value[index] = { ...job }
       if (previous.status !== 'completed' && job.status === 'completed' && job.itemId) {
-        library.markDownloaded(job.itemId, job.destPath, job.suggestedName)
+        markItemDownloaded(job.itemId, job.destPath, job.suggestedName)
         toast.success(`下载完成：${job.suggestedName}`)
       }
       if (previous.status !== 'failed' && job.status === 'failed') {
@@ -151,7 +182,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
     await backend.removeDownload(id, deleteFile)
     const job = jobs.value.find((entry) => entry.id === id)
     if (deleteFile && job?.status === 'completed' && job.destPath && job.itemId) {
-      library.clearDownloaded(job.itemId, job.destPath)
+      await clearItemDownloaded(job.itemId, job.destPath)
     }
     removedIds.add(id)
     jobs.value = jobs.value.filter((job) => job.id !== id)
@@ -183,7 +214,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
     } else {
       await backend.deleteLocalFile(localPath)
     }
-    library.clearDownloaded(itemId, localPath)
+    await clearItemDownloaded(itemId, localPath)
   }
 
   async function clearFinished(): Promise<boolean> {

@@ -5,9 +5,8 @@ use argon2::Argon2;
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{read_json_sync, write_json_sync};
+use crate::db;
 
-pub const ACCESS_FILE: &str = "access.json";
 pub const MIN_PASSWORD_CHARS: usize = 6;
 pub const MAX_PASSWORD_CHARS: usize = 128;
 #[cfg(test)]
@@ -54,7 +53,7 @@ fn verify_password(password: &str, encoded: &str) -> bool {
 }
 
 fn load_record(path: &Path) -> Result<Option<AccessRecord>, String> {
-    let record: Option<AccessRecord> = read_json_sync(path)?;
+    let record: Option<AccessRecord> = db::load_app_state(path, db::STATE_ACCESS)?;
     if let Some(record) = &record {
         if record.version != 1 || record.password_hash.is_empty() {
             return Err("访问密码文件格式不受支持，请先备份后处理该文件。".into());
@@ -64,9 +63,7 @@ fn load_record(path: &Path) -> Result<Option<AccessRecord>, String> {
 }
 
 fn save_record(path: &Path, record: &AccessRecord) -> Result<(), String> {
-    // storage::write_json_sync applies owner-only permissions to its sibling
-    // temp file before renaming, so the hash never appears with default mode.
-    write_json_sync(path, record)
+    db::save_app_state(path, db::STATE_ACCESS, record)
 }
 
 pub fn has_password(path: &Path) -> Result<bool, String> {

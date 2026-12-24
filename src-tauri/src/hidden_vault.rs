@@ -1,6 +1,7 @@
 //! Encrypted hidden project vault.
 //!
-//! Hidden `MediaItem`s live only in `hidden_vault.json`, never in `library.json`.
+//! Hidden `MediaItem`s live only in the encrypted vault record in the SQLite
+//! database, never in the visible library table.
 //! A random data-encryption key (DEK) wraps the items; the DEK itself is wrapped
 //! once with an Argon2id-derived password key and once with an Argon2id-derived
 //! recovery-code key. The plaintext DEK and items exist only in memory while the
@@ -17,10 +18,8 @@ use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::db;
 use crate::models::MediaItem;
-use crate::storage::{data_dir, read_json_sync, write_json_sync};
-
-pub const HIDDEN_VAULT_FILE: &str = "hidden_vault.json";
 
 const VAULT_VERSION: u32 = 1;
 const MIN_PASSWORD_CHARS: usize = 6;
@@ -133,6 +132,16 @@ impl HiddenVaultState {
             .map_err(|_| "隐藏空间状态异常，请重启应用".to_string())
     }
 
+    /// Drop decrypted content after the database is replaced by an import or
+    /// backup restore. The next unlock must use the restored vault.
+    pub fn clear_session(&self) {
+        let mut guard = match self.session.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = None;
+    }
+
     fn view(session: &HiddenSession) -> HiddenVaultView {
         HiddenVaultView {
             items: session.items.clone(),
@@ -180,7 +189,7 @@ impl HiddenVaultState {
             recovery: recovery_wrap,
             payload,
         };
-        write_json_sync(path, &record)?;
+        db::save_app_state(path, db::STATE_HIDDEN_VAULT, &record)?;
         *guard = Some(HiddenSession {
             dek,
             items: Vec::new(),
@@ -248,7 +257,7 @@ impl HiddenVaultState {
 
         let mut record = load_record(path)?.ok_or_else(|| NOT_CONFIGURED_ERROR.to_string())?;
         record.payload = encrypt_items(&session.dek, &items)?;
-        write_json_sync(path, &record)?;
+        db::save_app_state(path, db::STATE_HIDDEN_VAULT, &record)?;
         session.items = items;
         Ok(Self::view(session))
     }
@@ -263,7 +272,7 @@ impl HiddenVaultState {
 
         let mut record = load_record(path)?.ok_or_else(|| NOT_CONFIGURED_ERROR.to_string())?;
         record.payload = encrypt_items(&session.dek, &items)?;
-        write_json_sync(path, &record)?;
+        db::save_app_state(path, db::STATE_HIDDEN_VAULT, &record)?;
         session.items = items;
         Ok(Self::view(session))
     }
@@ -291,7 +300,7 @@ impl HiddenVaultState {
         // so the same recovery code continues to work after a reset.
         let mut updated = record;
         updated.password = wrap_key(new_password.as_bytes(), &dek, PASSWORD_AAD)?;
-        write_json_sync(path, &updated)?;
+        db::save_app_state(path, db::STATE_HIDDEN_VAULT, &updated)?;
 
         let mut guard = self.session_guard()?;
         *guard = Some(HiddenSession {
@@ -352,8 +361,8 @@ fn decode_wrap(wrap: &EncryptedWrap, label: &str) -> Result<DecodedWrap, String>
 }
 
 fn load_record(path: &Path) -> Result<Option<HiddenVaultRecord>, String> {
-    let record: Option<HiddenVaultRecord> =
-        read_json_sync(path).map_err(|error| format!("隐藏空间文件损坏或无法读取：{error}"))?;
+    let record: Option<HiddenVaultRecord> = db::load_app_state(path, db::STATE_HIDDEN_VAULT)
+        .map_err(|error| format!("隐藏空间文件损坏或无法读取：{error}"))?;
     if let Some(record) = &record {
         // Validate the envelope now so status/unlock report corruption early.
         record.decoded()?;
@@ -521,7 +530,7 @@ fn normalize_recovery_code(input: &str) -> Result<String, String> {
 }
 
 fn hidden_vault_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(HIDDEN_VAULT_FILE))
+    crate::database_path(app)
 }
 
 #[tauri::command]
@@ -636,6 +645,8 @@ mod tests {
             updated_at: "2026-01-02T00:00:00Z".to_string(),
             local_path: Some(format!("/tmp/{id}.mp4")),
             file_name: Some(format!("{id}.mp4")),
+            favorite: false,
+            last_viewed_at: None,
         }
     }
 
@@ -824,13 +835,16 @@ mod tests {
             .add(&path, sample_item("secret-id-123", "TOP-SECRET-TITLE-abc"))
             .unwrap();
 
-        let raw = std::fs::read_to_string(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
         assert!(!raw.contains("TOP-SECRET-TITLE-abc"));
         assert!(!raw.contains("secret-id-123"));
         assert!(!raw.contains("password-1"));
         assert!(!raw.contains(&setup.recovery_code));
         assert!(!raw.contains(&setup.recovery_code.replace('-', "")));
-        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let json: serde_json::Value = db::load_app_state(&path, db::STATE_HIDDEN_VAULT)
+            .unwrap()
+            .unwrap();
         assert_eq!(json["version"], 1);
 
         #[cfg(unix)]
@@ -857,17 +871,18 @@ mod tests {
         let state = HiddenVaultState::default();
         state.setup(&path, "password-1", "password-1").unwrap();
         state.add(&path, sample_item("item-1", "Secret")).unwrap();
-        let original = std::fs::read_to_string(&path).unwrap();
-        let mut record: serde_json::Value = serde_json::from_str(&original).unwrap();
+        let mut record: serde_json::Value = db::load_app_state(&path, db::STATE_HIDDEN_VAULT)
+            .unwrap()
+            .unwrap();
 
         record["version"] = serde_json::json!(2);
-        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        db::save_app_state(&path, db::STATE_HIDDEN_VAULT, &record).unwrap();
         let error = state.status(&path).unwrap_err();
         assert!(error.contains("版本不受支持"), "{error}");
 
         record["version"] = serde_json::json!(1);
         record["payload"]["ciphertext"] = serde_json::Value::String(BASE64.encode(vec![0u8; 96]));
-        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        db::save_app_state(&path, db::STATE_HIDDEN_VAULT, &record).unwrap();
         state.lock(&path).unwrap();
         let error = state.unlock(&path, "password-1").unwrap_err();
         assert!(error.contains("隐藏空间数据已损坏"), "{error}");
