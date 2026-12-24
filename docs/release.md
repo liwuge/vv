@@ -93,6 +93,14 @@ corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key
 
 GitHub 仓库 Settings → Pages → Source 选择 **GitHub Actions**（`actions/deploy-pages` 要求该来源）。不需要 `gh-pages` 分支，也不需要在 Secrets 中配置 Pages token。
 
+> 如果这个仓库以前用 `gh-pages` 分支发布过 Pages，`github-pages` environment 的「Deployment branches and tags」可能只允许 `main` 和 `gh-pages`。标签触发的部署会因此报 `Tag "v0.1.9" is not allowed to deploy to github-pages due to environment protection rules`，尽管 Release 已经发布成功。请在 Settings → Environments → github-pages → Deployment branches and tags 添加 `v*` 标签规则；或执行：
+>
+> ```bash
+> gh api --method POST repos/liwuge/vv/environments/github-pages/deployment-branch-policies -f name='v*' -f type='tag'
+> ```
+>
+> 修改后在同一 Release 运行里重跑失败的「部署下载页」任务即可，不必重新打包。
+
 ### 3. 发布官网与在线示例
 
 `pnpm build:pages` 做两件事：
