@@ -34,7 +34,6 @@ import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media
 import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
-import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useHiddenStore } from '@/stores/hidden'
@@ -47,7 +46,6 @@ import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 const ui = useUiStore()
 const downloads = useDownloadsStore()
-const library = useLibraryStore()
 const settings = useSettingsStore()
 const toast = useToastStore()
 const hidden = useHiddenStore()
@@ -72,10 +70,6 @@ const coverSrc = computed(() => {
 function gallerySrc(url: string): string {
   return mediaCache.srcFor(url) || url
 }
-const deleting = ref(false)
-const deleteStage = ref(false)
-const deleteLocalFile = ref(false)
-const deleteError = ref('')
 const downloadStartError = ref('')
 
 const playable = computed(() => (item.value ? Boolean(ui.playableUrlFor(item.value)) : false))
@@ -101,10 +95,6 @@ watch(
   () => item.value?.id,
   () => {
     coverFailed.value = false
-    deleting.value = false
-    deleteStage.value = false
-    deleteLocalFile.value = false
-    deleteError.value = ''
   },
 )
 
@@ -122,16 +112,8 @@ watch(
   { immediate: true },
 )
 
-watch(deleteStage, (open) => {
-  if (!open) deleteLocalFile.value = false
-})
-
 function resetDialogState(): void {
   downloadStartError.value = ''
-  deleteError.value = ''
-  deleting.value = false
-  deleteStage.value = false
-  deleteLocalFile.value = false
 }
 
 function close(): void {
@@ -525,34 +507,13 @@ async function viewQueue(): Promise<void> {
   ui.openQueue()
 }
 
-async function remove(): Promise<void> {
-  if (!item.value) return
+/** Close the detail dialog and hand the deletion off to the shared confirm dialog. */
+function deleteFromDetail(): void {
   const current = item.value
-  const deleteFile = deleteLocalFile.value && Boolean(current.localPath?.trim())
-  deleting.value = true
-  deleteError.value = ''
-  try {
-    if (deleteFile) {
-      await downloads.deleteLocalFileForItem(current.id, current.localPath!)
-    }
-    if (isHidden.value) {
-      const removed = await hidden.removeHidden(current.id)
-      if (!removed) {
-        deleteError.value = hidden.error || '删除失败'
-        return
-      }
-      resetDialogState()
-      return
-    }
-    await library.removeItem(current.id)
-    toast.success(deleteFile ? '已从资料库删除该项目，本地文件已删除' : '已从资料库删除该项目')
-    resetDialogState()
-    ui.closeDetail()
-  } catch (error) {
-    deleteError.value = error instanceof Error ? error.message : '删除失败'
-  } finally {
-    deleting.value = false
-  }
+  if (!current) return
+  resetDialogState()
+  ui.closeDetail()
+  ui.requestDelete(current)
 }
 
 watch(
@@ -971,41 +932,10 @@ onBeforeUnmount(() => {
           </div>
         </dl>
       </div>
-
-      <div v-if="deleteStage && !readonly" class="rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-3">
-        <p v-if="isHidden" class="text-[12px] leading-[18px] text-foreground">确定永久删除已隐藏项目“{{ item.title }}”吗？删除后无法恢复。</p>
-        <p v-else class="text-[12px] leading-[18px] text-foreground">确定从资料库删除“{{ item.title }}”吗？</p>
-        <label
-          v-if="item.localPath"
-          class="mt-2.5 flex cursor-pointer items-start gap-2 rounded-[5px] border border-border bg-background/60 px-2.5 py-2 text-[11.5px] leading-[18px] text-foreground"
-        >
-          <input
-            v-model="deleteLocalFile"
-            type="checkbox"
-            class="mt-0.5 size-4 shrink-0 accent-primary"
-            :disabled="deleting"
-            data-vv-detail-delete-local-file
-          />
-          <span class="min-w-0">
-            <span class="block font-medium">同时删除已下载的本地文件</span>
-            <span class="mt-0.5 block break-all font-mono text-[11px] text-muted-foreground">{{ item.localPath }}</span>
-            <span class="mt-0.5 block text-destructive">文件会从磁盘删除，无法恢复。</span>
-          </span>
-        </label>
-        <p v-if="deleteError" class="mt-1 break-words text-[11.5px] text-destructive" role="alert" data-vv-detail-delete-error>{{ deleteError }}</p>
-        <div class="mt-2.5 flex justify-end gap-2">
-          <UiButton variant="outline" size="sm" :disabled="deleting" @click="deleteStage = false">保留项目</UiButton>
-          <UiButton variant="destructive" size="sm" :disabled="deleting" @click="remove()">
-            <LoaderCircle v-if="deleting" class="size-3 animate-spin" />
-            <Trash2 v-else class="size-3" />
-            {{ deleting ? '删除中…' : '确认删除' }}
-          </UiButton>
-        </div>
-      </div>
     </div>
 
     <template #footer>
-      <UiButton v-if="!deleteStage && !readonly" variant="ghost" class="mr-auto text-muted-foreground hover:text-destructive" :disabled="deleting" @click="deleteStage = true">
+      <UiButton v-if="!readonly" variant="ghost" class="mr-auto text-muted-foreground hover:text-destructive" data-vv-detail-delete @click="deleteFromDetail()">
         <Trash2 class="size-3.5" />
         删除项目
       </UiButton>

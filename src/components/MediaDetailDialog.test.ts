@@ -1,4 +1,4 @@
-import { createApp, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadJob, DownloadRequest, MediaItem } from '@/lib/types'
@@ -21,6 +21,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import MediaDetailDialog from './MediaDetailDialog.vue'
+import DeleteConfirmDialog from './DeleteConfirmDialog.vue'
 import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -77,7 +78,7 @@ async function settle(rounds = 6): Promise<void> {
   }
 }
 
-async function mountDialog(items: MediaItem[]): Promise<void> {
+async function mountDialog(items: MediaItem[], withDeleteConfirm = false): Promise<void> {
   backend.loadLibrary.mockResolvedValue(items)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -85,7 +86,13 @@ async function mountDialog(items: MediaItem[]): Promise<void> {
   setActivePinia(pinia)
   await useLibraryStore().init()
   await useSettingsStore().init()
-  const app = createApp(MediaDetailDialog)
+  const root = withDeleteConfirm
+    ? defineComponent({
+        name: 'DeleteFlowRoot',
+        setup: () => () => h('div', [h(MediaDetailDialog), h(DeleteConfirmDialog)]),
+      })
+    : MediaDetailDialog
+  const app = createApp(root)
   app.use(pinia)
   app.mount(host)
   mounted.push({ unmount: () => app.unmount(), host })
@@ -478,47 +485,67 @@ describe('MediaDetailDialog download feedback', () => {
   })
 })
 
-describe('MediaDetailDialog local file deletion', () => {
-  it('offers to delete the downloaded file but keeps it by default', async () => {
+describe('MediaDetailDialog deletion hands off to the shared confirm dialog', () => {
+  it('closes the detail dialog and shows the shared confirmation dialog', async () => {
     const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })
-    await mountDialog([item])
+    await mountDialog([item], true)
     const ui = useUiStore()
     ui.openDetail(item.id)
     await settle()
 
     click(buttonByText(document.body, '删除项目')!)
-    await settle(2)
-    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-detail-delete-local-file]')
+    await settle(4)
+    expect(ui.detailId).toBeNull()
+    expect(ui.detailOpen).toBe(false)
+    expect(ui.deleteTarget?.id).toBe(item.id)
+    expect(document.body.textContent).toContain('从资料库移除？')
+    expect(document.body.textContent).not.toContain('确定从资料库删除')
+
+    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-delete-local-file]')
     expect(checkbox).not.toBeNull()
     expect(checkbox?.checked).toBe(false)
     expect(document.body.textContent).toContain('/Downloads/clip.mp4')
     expect(document.body.textContent).toContain('同时删除已下载的本地文件')
-
-    click(buttonByText(document.body, '确认删除')!)
-    await settle(8)
-    expect(backend.deleteLocalFile).not.toHaveBeenCalled()
-    expect(useLibraryStore().getItem(item.id)).toBeUndefined()
-    expect(useToastStore().messages.at(-1)?.message).toBe('已从资料库删除该项目')
   })
 
-  it('deletes the downloaded file when the checkbox is selected', async () => {
+  it('keeps the downloaded file by default when the shared confirm dialog is confirmed', async () => {
     const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })
-    await mountDialog([item])
+    await mountDialog([item], true)
     const ui = useUiStore()
     ui.openDetail(item.id)
     await settle()
 
     click(buttonByText(document.body, '删除项目')!)
-    await settle(2)
-    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-detail-delete-local-file]')!
+    await settle(4)
+    expect(ui.detailId).toBeNull()
+
+    click(buttonByText(document.body, '移除项目')!)
+    await settle(8)
+    expect(backend.deleteLocalFile).not.toHaveBeenCalled()
+    expect(useLibraryStore().getItem(item.id)).toBeUndefined()
+    expect(ui.deleteTarget).toBeUndefined()
+    expect(useToastStore().messages.at(-1)?.message).toBe('项目已从资料库移除，本地已下载的文件保持不变')
+  })
+
+  it('deletes the downloaded file when the checkbox is selected', async () => {
+    const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })
+    await mountDialog([item], true)
+    const ui = useUiStore()
+    ui.openDetail(item.id)
+    await settle()
+
+    click(buttonByText(document.body, '删除项目')!)
+    await settle(4)
+    expect(ui.detailId).toBeNull()
+    const checkbox = document.querySelector<HTMLInputElement>('[data-vv-delete-local-file]')!
     checkbox.checked = true
     checkbox.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    click(buttonByText(document.body, '确认删除')!)
+    click(buttonByText(document.body, '移除项目')!)
     await settle(8)
 
     expect(backend.deleteLocalFile).toHaveBeenCalledWith('/Downloads/clip.mp4')
     expect(useLibraryStore().getItem(item.id)).toBeUndefined()
-    expect(useToastStore().messages.at(-1)?.message).toBe('已从资料库删除该项目，本地文件已删除')
+    expect(useToastStore().messages.at(-1)?.message).toBe('项目已从资料库移除，本地文件已删除')
   })
 })
