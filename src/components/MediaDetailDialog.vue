@@ -16,6 +16,7 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  RotateCw,
   Trash2,
   Users,
 } from '@lucide/vue'
@@ -23,16 +24,13 @@ import Hls from 'hls.js'
 import type { DownloadJob, MediaItem, VideoLoadMode } from '@/lib/types'
 import {
   SOURCE_META,
-  downloadableVideoUrl,
+  canDownloadMediaItem,
   isHlsUrl,
   isImageOnlyMedia,
-  isInstagramSourceUrl,
-  isMissavSourceUrl,
-  isXStatusUrl,
-  isYtDlpSourceUrl,
   parseMagnet,
 } from '@/lib/sources'
 import { clampPercent, errorMessage, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
+import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media-rotation'
 import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -78,6 +76,7 @@ const deleting = ref(false)
 const deleteStage = ref(false)
 const deleteLocalFile = ref(false)
 const deleteError = ref('')
+const downloadStartError = ref('')
 
 const playable = computed(() => (item.value ? Boolean(ui.playableUrlFor(item.value)) : false))
 const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
@@ -90,22 +89,7 @@ const galleryImages = computed<string[]>(() => {
   if (current.images?.length) return current.images
   return imageOnly.value && current.coverUrl ? [current.coverUrl] : []
 })
-const canDownload = computed(() => {
-  const current = item.value
-  if (!current) return false
-  const ytDlpCapable =
-    isXStatusUrl(current.sourceUrl) ||
-    isInstagramSourceUrl(current.sourceUrl) ||
-    isYtDlpSourceUrl(current.sourceUrl) ||
-    isMissavSourceUrl(current.sourceUrl) ||
-    ['instagram', 'ytdlp', 'missav'].includes(current.source)
-  return Boolean(
-    parseMagnet(current.sourceUrl) ||
-      parseMagnet(current.downloadUrl || '') ||
-      downloadableVideoUrl(current) ||
-      (ytDlpCapable && !imageOnly.value),
-  )
-})
+const canDownload = computed(() => (item.value ? canDownloadMediaItem(item.value) : false))
 const magnetOnly = computed(() => {
   const current = item.value
   if (!current) return false
@@ -143,6 +127,7 @@ watch(deleteStage, (open) => {
 })
 
 function resetDialogState(): void {
+  downloadStartError.value = ''
   deleteError.value = ''
   deleting.value = false
   deleteStage.value = false
@@ -308,6 +293,10 @@ const inlineError = ref('')
 const inlineActivated = ref(false)
 let inlineHls: Hls | null = null
 let inlineSetupToken = 0
+const inlineRotation = ref<QuarterTurn>(0)
+const inlineStageEl = ref<HTMLElement | null>(null)
+const inlineStageSize = ref({ width: 0, height: 0 })
+let inlineStageObserver: ResizeObserver | null = null
 
 const inlineRawUrl = computed(() => {
   const current = item.value
@@ -323,6 +312,35 @@ const inlineLoadMode = computed<VideoLoadMode>(() =>
 const inlineWaitingForClick = computed(
   () => Boolean(inlineRawUrl.value) && inlineLoadMode.value === 'click' && !inlineActivated.value,
 )
+const inlineVideoStyle = computed(() =>
+  fittedVideoStyle(inlineRotation.value, inlineStageSize.value.width, inlineStageSize.value.height),
+)
+
+function measureInlineStage(): void {
+  const el = inlineStageEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const width = Math.round(el.clientWidth || rect.width)
+  const height = Math.round(el.clientHeight || rect.height)
+  if (width > 0 && height > 0 && (inlineStageSize.value.width !== width || inlineStageSize.value.height !== height)) {
+    inlineStageSize.value = { width, height }
+  }
+}
+
+watch(inlineStageEl, (el) => {
+  inlineStageObserver?.disconnect()
+  inlineStageObserver = null
+  if (el && typeof ResizeObserver !== 'undefined') {
+    inlineStageObserver = new ResizeObserver(measureInlineStage)
+    inlineStageObserver.observe(el)
+  }
+  void nextTick(measureInlineStage)
+})
+
+function rotateInlineVideo(): void {
+  measureInlineStage()
+  inlineRotation.value = rotateClockwise(inlineRotation.value)
+}
 
 function inlineIsLocalSource(url: string): boolean {
   return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(url)
@@ -346,7 +364,7 @@ function resetInlineState(): void {
   inlineError.value = ''
 }
 
-async function setupInlineVideo(): Promise<void> {
+async function setupInlineVideo(autoPlay = false): Promise<void> {
   if (!inlineActivated.value && inlineLoadMode.value !== 'detail') return
   const token = ++inlineSetupToken
   teardownInlineVideo()
@@ -400,7 +418,9 @@ async function setupInlineVideo(): Promise<void> {
           inlineHls = null
         })
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (token === inlineSetupToken) inlineLoading.value = false
+          if (token !== inlineSetupToken) return
+          inlineLoading.value = false
+          if (autoPlay) void startInlinePlayback(video, token)
         })
         instance.loadSource(proxied)
         instance.attachMedia(video)
@@ -409,6 +429,7 @@ async function setupInlineVideo(): Promise<void> {
       if (nativeHls) {
         video.src = proxied
         video.load()
+        if (autoPlay) void startInlinePlayback(video, token)
         return
       }
       inlineLoading.value = false
@@ -426,6 +447,7 @@ async function setupInlineVideo(): Promise<void> {
     if (token !== inlineSetupToken) return
     video.src = src
     video.load()
+    if (autoPlay) void startInlinePlayback(video, token)
   } catch (cause) {
     if (token !== inlineSetupToken) return
     inlineLoading.value = false
@@ -447,17 +469,54 @@ function onInlineVideoError(): void {
   }
 }
 
+async function startInlinePlayback(video: HTMLVideoElement, token: number): Promise<void> {
+  if (token !== inlineSetupToken) return
+  try {
+    await video.play()
+  } catch (cause) {
+    if (token !== inlineSetupToken || inlineError.value) return
+    const name = cause && typeof cause === 'object' && 'name' in cause ? String((cause as { name?: unknown }).name) : ''
+    if (name === 'AbortError') return
+    if (name === 'NotAllowedError') {
+      // Browsers can still block audible playback after a click; muted playback
+      // degrades gracefully without requiring another click. The controls can unmute.
+      video.muted = true
+      try {
+        await video.play()
+        if (token === inlineSetupToken) {
+          toast.info('浏览器限制了有声自动播放，已静音开始播放；可在视频控制条中开启声音')
+        }
+      } catch {
+        // Leave the native controls visible so the user can start playback manually.
+      }
+      return
+    }
+    inlineLoading.value = false
+    inlineError.value = `视频播放失败：${errorMessage(cause)}`
+  }
+}
+
 async function activateInlineVideo(): Promise<void> {
   if (inlineActivated.value || !inlineRawUrl.value) return
   inlineActivated.value = true
   await nextTick()
   if (!ui.detailOpen || !item.value || !inlineRawUrl.value) return
-  await setupInlineVideo()
+  await setupInlineVideo(true)
 }
 
 function retryInlineVideo(): void {
   inlineActivated.value = true
-  void setupInlineVideo()
+  void setupInlineVideo(true)
+}
+
+async function downloadFromDetail(): Promise<void> {
+  const current = item.value
+  if (!current) return
+  downloadStartError.value = ''
+  const result = await ui.downloadItem(current)
+  if (!result.error) return
+  const latest = downloads.jobs.find((job) => job.itemId === current.id)
+  if (!latest || latest.status !== 'failed' || !latest.error) downloadStartError.value = result.error
 }
 
 async function viewQueue(): Promise<void> {
@@ -501,6 +560,9 @@ watch(
   async ([open]) => {
     inlineSetupToken += 1
     inlineActivated.value = false
+    inlineRotation.value = 0
+    inlineStageSize.value = { width: 0, height: 0 }
+    downloadStartError.value = ''
     teardownInlineVideo()
     resetInlineState()
     if (!open || inlineLoadMode.value !== 'detail') return
@@ -524,6 +586,8 @@ watch(inlineLoadMode, async (mode) => {
 
 onBeforeUnmount(() => {
   inlineSetupToken += 1
+  inlineStageObserver?.disconnect()
+  inlineStageObserver = null
   teardownInlineVideo()
 })
 </script>
@@ -643,7 +707,7 @@ onBeforeUnmount(() => {
             <LoaderCircle class="size-3.5 animate-spin" />
             查看进度
           </UiButton>
-          <UiButton v-else-if="!readonly && canDownload && !item.localPath" variant="outline" @click="ui.downloadItem(item)">
+          <UiButton v-else-if="!readonly && canDownload && !item.localPath" variant="outline" @click="downloadFromDetail()">
             <Download class="size-3.5" />
             {{ magnetOnly ? '保存磁力' : '下载' }}
           </UiButton>
@@ -677,6 +741,15 @@ onBeforeUnmount(() => {
             隐藏
           </UiButton>
         </div>
+        <p
+          v-if="downloadStartError"
+          role="alert"
+          data-vv-detail-download-error
+          class="mt-2 flex items-start gap-1.5 break-words rounded-[6px] border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11.5px] leading-[17px] text-destructive"
+        >
+          <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
+          <span>下载失败：{{ downloadStartError }}</span>
+        </p>
       </div>
 
       <div v-if="progressJob && !readonly" class="rounded-[6px] border border-border bg-muted/30 p-3">
@@ -703,12 +776,12 @@ onBeforeUnmount(() => {
           <span v-if="progressJob.status === 'downloading' && jobMinutes(progressJob)" class="inline-flex items-center gap-1"><Clock class="size-3" />{{ jobMinutes(progressJob) }}</span>
           <span v-if="progressJob.status === 'completed' && progressJob.destPath" class="min-w-0 truncate font-mono">{{ progressJob.destPath }}</span>
         </div>
-        <p v-if="progressJob.error" class="mt-2 break-words text-[11.5px] leading-[17px] text-destructive">{{ progressJob.error }}</p>
+        <p v-if="progressJob.error" role="alert" data-vv-detail-job-error class="mt-2 break-words text-[11.5px] leading-[17px] text-destructive">{{ progressJob.error }}</p>
         <div class="mt-2.5 flex flex-wrap gap-2">
           <UiButton v-if="progressJob.status === 'queued' || progressJob.status === 'downloading'" variant="outline" size="sm" @click="downloads.cancel(progressJob.id)">
             取消下载
           </UiButton>
-          <UiButton v-else-if="(progressJob.status === 'failed' || progressJob.status === 'cancelled') && canDownload" variant="outline" size="sm" @click="ui.downloadItem(item)">
+          <UiButton v-else-if="(progressJob.status === 'failed' || progressJob.status === 'cancelled') && canDownload" variant="outline" size="sm" @click="downloadFromDetail()">
             <RefreshCw class="size-3" />
             重试下载
           </UiButton>
@@ -794,18 +867,35 @@ onBeforeUnmount(() => {
               <LoaderCircle class="size-3 animate-spin" />
               正在准备视频…
             </span>
+            <UiButton
+              v-if="inlineActivated && !inlineError"
+              variant="ghost"
+              size="sm"
+              data-vv-inline-rotate
+              :title="`顺时针旋转 90°，当前 ${inlineRotation} 度`"
+              :aria-label="`顺时针旋转视频，当前 ${inlineRotation} 度`"
+              @click="rotateInlineVideo()"
+            >
+              <RotateCw class="size-3" />
+              旋转
+              <span v-if="inlineRotation" class="font-mono text-[10.5px] text-muted-foreground">{{ inlineRotation }}°</span>
+            </UiButton>
             <UiButton variant="ghost" size="sm" data-vv-inline-fullscreen @click="playFromDetail()">
               <Maximize2 class="size-3" />
               全屏播放
             </UiButton>
           </div>
         </div>
-        <div class="relative bg-black">
+        <div
+          ref="inlineStageEl"
+          class="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-black"
+          data-vv-inline-stage
+        >
           <button
             v-if="inlineWaitingForClick"
             type="button"
             data-vv-inline-play
-            class="group relative flex aspect-video w-full items-center justify-center overflow-hidden bg-black text-white outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            class="group relative flex size-full items-center justify-center overflow-hidden bg-black text-white outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
             :aria-label="`点击加载视频：${item.title}`"
             @click="activateInlineVideo()"
           >
@@ -824,7 +914,8 @@ onBeforeUnmount(() => {
             <video
               v-if="!inlineError"
               ref="inlineVideoEl"
-              class="aspect-video w-full bg-black object-contain outline-none"
+              class="size-full bg-black object-contain outline-none"
+              :style="inlineVideoStyle"
               controls
               playsinline
               preload="metadata"

@@ -8,6 +8,7 @@ import { createMediaItem } from '@/lib/sources'
 const backend = vi.hoisted(() => ({
   kind: 'browser',
   getHlsProxyUrl: vi.fn(async (url: string) => url),
+  startDownload: vi.fn(),
   loadLibrary: vi.fn(async () => []),
   saveLibrary: vi.fn(async () => undefined),
   openExternal: vi.fn(async () => undefined),
@@ -21,6 +22,7 @@ vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import PlayerDialog from './PlayerDialog.vue'
 import { useLibraryStore } from '@/stores/library'
+import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
 
 let wrapper: VueWrapper | null = null
@@ -59,12 +61,14 @@ beforeEach(() => {
   setActivePinia(pinia)
   backend.getHlsProxyUrl.mockClear()
   backend.saveLibrary.mockClear()
+  backend.startDownload.mockReset()
 })
 
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
   document.body.innerHTML = ''
+  vi.restoreAllMocks()
 })
 
 describe('PlayerDialog fullscreen layout', () => {
@@ -152,5 +156,97 @@ describe('PlayerDialog fullscreen layout', () => {
       'https://t.me/example/123',
     )
     expect(dialogContent()?.classList.contains('vv-dialog-fullscreen')).toBe(true)
+  })
+
+  it('starts playback automatically when the player opens', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [makeVideo()]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(dialogContent()?.querySelector('video')?.getAttribute('src')).toBe('https://cdn.example/video.mp4')
+  })
+
+  it('retries muted and reports when audible autoplay is blocked', async () => {
+    const blocked = Object.assign(new Error('autoplay blocked'), { name: 'NotAllowedError' })
+    vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(blocked)
+      .mockResolvedValueOnce(undefined)
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [makeVideo()]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    const video = dialogContent()?.querySelector<HTMLVideoElement>('video')
+    expect(video?.muted).toBe(true)
+    expect(useToastStore().messages.at(-1)?.message).toContain('已静音开始播放')
+  })
+
+  it('rotates the full-screen video in fitted quarter turns and resets after closing', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [makeVideo()]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    const stage = dialogContent()!.querySelector<HTMLElement>('[data-vv-player-stage]')!
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 450 })
+    const rotate = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-rotate]')!
+    rotate.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+
+    const sideways = dialogContent()!.querySelector<HTMLVideoElement>('video')!
+    expect(sideways.style.transform).toContain('rotate(90deg)')
+    expect(sideways.style.width).toBe('450px')
+    expect(sideways.style.height).toBe('800px')
+    expect(rotate.textContent).toContain('90°')
+
+    rotate.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+    const upright = dialogContent()!.querySelector<HTMLVideoElement>('video')!
+    expect(upright.style.transform).toContain('rotate(180deg)')
+    expect(upright.style.width).toBe('100%')
+    expect(upright.style.height).toBe('100%')
+
+    ui.closePlayer()
+    await settle()
+    ui.openPlayer('video-1')
+    await settle(12)
+    expect(dialogContent()!.querySelector('[data-vv-player-rotate]')?.textContent).not.toContain('90°')
+    expect(dialogContent()!.querySelector<HTMLVideoElement>('video')?.style.transform).toBe('rotate(0deg)')
+  })
+
+  it('offers a download in the player and shows the failure reason when it cannot start', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    backend.startDownload.mockRejectedValueOnce(new Error('磁盘已满'))
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [
+      makeVideo({
+        source: 'web',
+        sourceUrl: 'https://cdn.example/direct.mp4',
+        playbackUrl: 'https://cdn.example/direct.mp4',
+      }),
+    ]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    const download = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-download]')
+    expect(download).not.toBeNull()
+    download!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(10)
+
+    expect(dialogContent()?.querySelector('[data-vv-player-download-error]')?.textContent).toContain('下载失败：磁盘已满')
+    expect(useToastStore().messages.at(-1)).toMatchObject({ message: '磁盘已满', tone: 'error' })
   })
 })

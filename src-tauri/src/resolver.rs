@@ -1671,6 +1671,37 @@ pub(crate) fn extract_meta(html: &str) -> HashMap<String, String> {
     meta
 }
 
+/// Collect every value for one metadata key in document order. `extract_meta`
+/// keeps only the first occurrence; that is fine for singleton Open Graph
+/// fields but loses repeated MissAV `og:video:tag` entries.
+pub(crate) fn extract_meta_values(html: &str, key: &str) -> Vec<String> {
+    let re = Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid");
+    let target = key.trim().to_ascii_lowercase();
+    let mut values = Vec::new();
+    for tag in re.find_iter(html) {
+        let attrs = parse_attributes(tag.as_str());
+        let Some(name) = attrs
+            .get("property")
+            .or_else(|| attrs.get("name"))
+            .or_else(|| attrs.get("itemprop"))
+            .map(|value| value.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if name != target {
+            continue;
+        }
+        let Some(content) = attrs.get("content") else {
+            continue;
+        };
+        let value = clean_text(content);
+        if !value.is_empty() {
+            values.push(value);
+        }
+    }
+    values
+}
+
 pub(crate) fn pick<'a>(meta: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| meta.get(*key).map(|value| value.as_str()))

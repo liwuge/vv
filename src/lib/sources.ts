@@ -412,6 +412,26 @@ export function parseMagnet(raw: string): MagnetInfo | null {
   }
 }
 
+/**
+ * Whether a project can start a download from its current resolved metadata.
+ * X/Instagram/yt-dlp shares keep only their page URL (signed CDN URLs expire), so
+ * those are downloaded through yt-dlp unless the post is image-only.
+ */
+export function canDownloadMediaItem(item: MediaItem): boolean {
+  const ytDlpCapable =
+    isXStatusUrl(item.sourceUrl) ||
+    isInstagramSourceUrl(item.sourceUrl) ||
+    isYtDlpSourceUrl(item.sourceUrl) ||
+    isMissavSourceUrl(item.sourceUrl) ||
+    ['instagram', 'ytdlp', 'missav'].includes(item.source)
+  return Boolean(
+    parseMagnet(item.sourceUrl) ||
+      parseMagnet(item.downloadUrl || '') ||
+      downloadableVideoUrl(item) ||
+      (ytDlpCapable && !isImageOnlyMedia(item)),
+  )
+}
+
 export function extractHashtags(text: string | undefined): string[] {
   if (!text) return []
   const found: string[] = []

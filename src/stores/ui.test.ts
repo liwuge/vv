@@ -361,6 +361,76 @@ describe('preparing download requests', () => {
     expect(mockBackend.startDownload).not.toHaveBeenCalled()
     expect(useToastStore().messages.at(-1)?.message).toContain('纯图片内容')
   })
+
+  it('returns the error when the backend immediately reports a failed download', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockResolvedValueOnce({
+      id: 'failed-download',
+      itemId: item.id,
+      url: 'https://cdn.example/video.mp4',
+      suggestedName: 'Video.mp4',
+      source: 'web',
+      kind: 'http',
+      status: 'failed',
+      bytesDownloaded: 0,
+      speedBps: 0,
+      error: '连接被重置',
+      createdAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    })
+
+    const result = await ui.downloadItem(media({
+      id: item.id,
+      source: 'web',
+      sourceUrl: 'https://cdn.example/video.mp4',
+      downloadUrl: 'https://cdn.example/video.mp4',
+      title: 'Video',
+    }))
+
+    expect(result).toEqual({ ok: false, jobId: 'failed-download', error: '连接被重置' })
+    expect(useToastStore().messages.at(-1)).toMatchObject({ message: '连接被重置', tone: 'error' })
+  })
+
+  it('returns a start error when the backend rejects a download request', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockRejectedValueOnce(new Error('IPC 不可用'))
+
+    const result = await ui.downloadItem(media({
+      id: item.id,
+      source: 'web',
+      sourceUrl: 'https://cdn.example/video.mp4',
+      title: 'Video',
+    }))
+
+    expect(result).toEqual({ ok: false, error: 'IPC 不可用' })
+    expect(useToastStore().messages.at(-1)).toMatchObject({ message: 'IPC 不可用', tone: 'error' })
+  })
+
+  it('returns the new job id when a download is queued successfully', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockResolvedValueOnce({
+      id: 'ok-download',
+      itemId: item.id,
+      url: 'https://cdn.example/video.mp4',
+      suggestedName: 'Video.mp4',
+      source: 'web',
+      kind: 'http',
+      status: 'queued',
+      bytesDownloaded: 0,
+      speedBps: 0,
+      createdAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    })
+
+    const result = await ui.downloadItem(media({
+      id: item.id,
+      source: 'web',
+      sourceUrl: 'https://cdn.example/video.mp4',
+      title: 'Video',
+    }))
+
+    expect(result).toEqual({ ok: true, jobId: 'ok-download' })
+  })
 })
 
 describe('importing an image-only Instagram carousel', () => {

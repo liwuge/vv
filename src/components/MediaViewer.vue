@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, LoaderCircle, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, LoaderCircle, RotateCw, X } from '@lucide/vue'
 import { useViewerStore } from '@/stores/viewer'
+import { fittedImageViewerStyle, rotateClockwise, rotateCounterClockwise, type QuarterTurn } from '@/lib/media-rotation'
 
 const SWIPE_THRESHOLD = 48
 
@@ -16,13 +17,29 @@ const hasMultiple = computed(() => viewer.images.length > 1)
 
 const loading = ref(false)
 const failed = ref(false)
+const rotation = ref<QuarterTurn>(0)
+const viewportSize = ref({ width: 0, height: 0 })
+const imageStyle = computed(() => fittedImageViewerStyle(rotation.value, viewportSize.value.width, viewportSize.value.height))
+
+function measureViewport(): void {
+  const el = rootEl.value
+  const width = el?.clientWidth || window.innerWidth
+  const height = el?.clientHeight || window.innerHeight
+  if (width > 0 && height > 0) viewportSize.value = { width, height }
+}
+
+function rotateImage(counterClockwise = false): void {
+  rotation.value = counterClockwise ? rotateCounterClockwise(rotation.value) : rotateClockwise(rotation.value)
+}
 
 watch(
   () => [viewer.open, viewer.index, currentImage.value] as const,
   ([isOpen]) => {
+    rotation.value = 0
     if (!isOpen) return
     loading.value = true
     failed.value = false
+    void nextTick(measureViewport)
   },
   { immediate: true },
 )
@@ -116,6 +133,13 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
 
+  if (event.key.toLowerCase() === 'r') {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    rotateImage(event.shiftKey)
+    return
+  }
+
   if (event.key === 'ArrowLeft') {
     if (hasMultiple.value) {
       event.preventDefault()
@@ -199,10 +223,12 @@ onMounted(() => {
   // Capture phase: the viewer sits on top of the detail dialog, so handled keys
   // must not reach Radix Dialog's document-level Escape handler.
   window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('resize', measureViewport)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('resize', measureViewport)
   pointerStart = null
   unlockBodyScroll()
   restoreFocus()
@@ -231,6 +257,7 @@ onBeforeUnmount(() => {
           :src="currentImage"
           :alt="`${title} 第 ${viewer.index + 1} 张，共 ${viewer.images.length} 张`"
           class="max-h-full max-w-full object-contain"
+          :style="imageStyle"
           data-vv-viewer-image
           draggable="false"
           @load="onImageLoad"
@@ -276,7 +303,19 @@ onBeforeUnmount(() => {
             {{ viewer.index + 1 }} / {{ viewer.images.length }}
           </p>
         </div>
-        <span class="size-9 shrink-0" aria-hidden="true"></span>
+        <button
+          v-if="currentImage"
+          type="button"
+          class="pointer-events-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-black/45 px-3 text-[11.5px] font-medium text-white/90 transition-colors hover:bg-black/70 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          :title="`顺时针旋转 90°（R）；按住 Shift 逆时针（当前 ${rotation} 度）`"
+          :aria-label="`顺时针旋转图片，当前 ${rotation} 度`"
+          data-vv-viewer-rotate
+          @click="rotateImage()"
+        >
+          <RotateCw class="size-4" />
+          旋转
+          <span v-if="rotation" class="font-mono text-[10.5px] text-white/60">{{ rotation }}°</span>
+        </button>
       </header>
 
       <button

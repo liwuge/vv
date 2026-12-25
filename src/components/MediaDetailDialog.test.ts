@@ -350,7 +350,134 @@ describe('MediaDetailDialog inline video', () => {
       'http://127.0.0.1:5000/hls/retry/master.m3u8',
     )
   })
+
+  it('starts playback as soon as the placeholder is clicked', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const video = makeItem({
+      id: 'autoplay-item',
+      title: 'Autoplay clip',
+      playbackUrl: 'https://cdn.example/autoplay.mp4',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+    expect(play).not.toHaveBeenCalled()
+
+    click(document.querySelector('[data-vv-inline-play]')!)
+    await settle()
+
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-vv-inline-video] video')?.getAttribute('src')).toBe(
+      'https://cdn.example/autoplay.mp4',
+    )
+  })
+
+  it('rotates the inline video clockwise in fitted quarter turns and resets on reopen', async () => {
+    const video = makeItem({
+      id: 'rotate-item',
+      title: 'Rotate clip',
+      playbackUrl: 'https://cdn.example/rotate.mp4',
+    })
+    await mountDialog([video])
+    useUiStore().openDetail(video.id)
+    await settle()
+    click(document.querySelector('[data-vv-inline-play]')!)
+    await settle()
+
+    const stage = document.querySelector<HTMLElement>('[data-vv-inline-stage]')!
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 450 })
+    const rotate = document.querySelector<HTMLButtonElement>('[data-vv-inline-rotate]')!
+    click(rotate)
+    await settle()
+
+    const landscape = document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')!
+    expect(landscape.style.transform).toContain('rotate(90deg)')
+    expect(landscape.style.width).toBe('450px')
+    expect(landscape.style.height).toBe('800px')
+    expect(rotate.textContent).toContain('90°')
+
+    click(rotate)
+    await settle()
+    const upright = document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')!
+    expect(upright.style.transform).toContain('rotate(180deg)')
+    expect(upright.style.width).toBe('100%')
+    expect(upright.style.height).toBe('100%')
+
+    useUiStore().closeDetail()
+    await settle()
+    useUiStore().openDetail(video.id)
+    await settle()
+    click(document.querySelector('[data-vv-inline-play]')!)
+    await settle()
+    expect(document.querySelector<HTMLButtonElement>('[data-vv-inline-rotate]')?.textContent).not.toContain('90°')
+    expect(document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')?.style.transform).toBe('rotate(0deg)')
+  })
 })
+describe('MediaDetailDialog download feedback', () => {
+  it('shows the backend error when a direct video download starts as failed', async () => {
+    const item = makeItem({
+      id: 'failed-download-item',
+      title: 'Direct clip',
+      source: 'web',
+      sourceUrl: 'https://cdn.example/direct.mp4',
+    })
+    const request: DownloadRequest = {
+      itemId: item.id,
+      url: 'https://cdn.example/direct.mp4',
+      suggestedName: 'Direct clip.mp4',
+      source: 'web',
+      kind: 'http',
+    }
+    backend.startDownload.mockResolvedValueOnce({
+      ...makeJob(request),
+      id: 'detail-failed-job',
+      status: 'failed',
+      error: '网络错误：连接被重置',
+    })
+    await mountDialog([item])
+    useUiStore().openDetail(item.id)
+    await settle()
+
+    const download = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === '下载',
+    )
+    expect(download).toBeDefined()
+    click(download!)
+    await settle()
+
+    expect(document.querySelector('[data-vv-detail-job-error]')?.textContent).toContain('网络错误：连接被重置')
+    expect(document.querySelector('[data-vv-detail-download-error]')).toBeNull()
+    expect(useToastStore().messages.at(-1)).toMatchObject({
+      message: '网络错误：连接被重置',
+      tone: 'error',
+    })
+  })
+
+  it('shows a download error when the backend rejects the request', async () => {
+    backend.startDownload.mockRejectedValueOnce(new Error('磁盘已满'))
+    const item = makeItem({
+      id: 'rejected-download-item',
+      title: 'Direct clip',
+      source: 'web',
+      sourceUrl: 'https://cdn.example/direct.mp4',
+    })
+    await mountDialog([item])
+    useUiStore().openDetail(item.id)
+    await settle()
+
+    const download = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === '下载',
+    )
+    expect(download).toBeDefined()
+    click(download!)
+    await settle()
+
+    expect(document.querySelector('[data-vv-detail-download-error]')?.textContent).toContain('下载失败：磁盘已满')
+    expect(useToastStore().messages.at(-1)).toMatchObject({ message: '磁盘已满', tone: 'error' })
+  })
+})
+
 describe('MediaDetailDialog local file deletion', () => {
   it('offers to delete the downloaded file but keeps it by default', async () => {
     const item = makeItem({ id: 'local-item', title: 'Local clip', localPath: '/Downloads/clip.mp4' })

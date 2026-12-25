@@ -8,12 +8,15 @@ import {
   LoaderCircle,
   Play,
   RefreshCw,
+  RotateCw,
   X,
 } from '@lucide/vue'
 import Hls from 'hls.js'
 import type { MediaItem } from '@/lib/types'
-import { SOURCE_META, isDirectVideoUrl, isHlsUrl, parseMagnet } from '@/lib/sources'
+import { SOURCE_META, canDownloadMediaItem, isDirectVideoUrl, isHlsUrl, parseMagnet } from '@/lib/sources'
+import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media-rotation'
 import { getBackend } from '@/lib/backend'
+import { errorMessage } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useToastStore } from '@/stores/toast'
@@ -30,6 +33,12 @@ const readonly = ui.backendKind === 'remote'
 
 const item = computed(() => ui.playerItem)
 const videoEl = ref<HTMLVideoElement | null>(null)
+const stageEl = ref<HTMLElement | null>(null)
+const stageSize = ref({ width: 0, height: 0 })
+const rotation = ref<QuarterTurn>(0)
+let stageObserver: ResizeObserver | null = null
+const videoStyle = computed(() => fittedVideoStyle(rotation.value, stageSize.value.width, stageSize.value.height))
+const downloadError = ref('')
 
 const loading = ref(false)
 const error = ref('')
@@ -45,6 +54,12 @@ let setupToken = 0
 const isTauri = computed(() => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
 
 const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
+const latestJob = computed(() => (item.value ? downloads.jobs.find((job) => job.itemId === item.value?.id) : undefined))
+const downloadFailure = computed(() => {
+  const latest = latestJob.value
+  if (latest && latest.status === 'failed') return latest.error || '下载未能完成'
+  return downloadError.value
+})
 const errorSuggestion = computed(() => {
   if (localUnsupported.value) {
     return '本地路径只能由桌面端读取；浏览器预览仍可播放该项目的在线地址（如果有）。'
@@ -70,6 +85,8 @@ function teardown(): void {
 }
 
 function resetState(): void {
+  rotation.value = 0
+  downloadError.value = ''
   loading.value = false
   error.value = ''
   emptyReason.value = ''
@@ -77,6 +94,32 @@ function resetState(): void {
   playbackKind.value = ''
   resolvedUrl.value = ''
   originalUrl.value = ''
+}
+
+function measureStage(): void {
+  const el = stageEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const width = Math.round(el.clientWidth || rect.width)
+  const height = Math.round(el.clientHeight || rect.height)
+  if (width <= 0 || height <= 0) return
+  if (width === stageSize.value.width && height === stageSize.value.height) return
+  stageSize.value = { width, height }
+}
+
+watch(stageEl, (el) => {
+  stageObserver?.disconnect()
+  stageObserver = null
+  if (el && typeof ResizeObserver !== 'undefined') {
+    stageObserver = new ResizeObserver(measureStage)
+    stageObserver.observe(el)
+  }
+  void nextTick(measureStage)
+})
+
+function rotatePlayerVideo(): void {
+  measureStage()
+  rotation.value = rotateClockwise(rotation.value)
 }
 
 async function toPlayableSrc(raw: string, kind: PlaybackKind): Promise<string> {
@@ -162,7 +205,9 @@ async function setupSource(): Promise<void> {
           hls = null
         })
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (token === setupToken) loading.value = false
+          if (token !== setupToken) return
+          loading.value = false
+          void startPlayback(video, token)
         })
         instance.loadSource(proxied)
         instance.attachMedia(video)
@@ -172,6 +217,7 @@ async function setupSource(): Promise<void> {
         resolvedUrl.value = proxied
         video.src = proxied
         video.load()
+        void startPlayback(video, token)
         return
       }
       loading.value = false
@@ -184,6 +230,7 @@ async function setupSource(): Promise<void> {
     resolvedUrl.value = playable
     video.src = playable
     video.load()
+    void startPlayback(video, token)
   } catch (cause) {
     if (token !== setupToken) return
     loading.value = false
@@ -203,6 +250,37 @@ function onVideoError(): void {
     hls.destroy()
     hls = null
   }
+}
+
+async function startPlayback(video: HTMLVideoElement, token: number): Promise<void> {
+  if (token !== setupToken) return
+  try {
+    await video.play()
+  } catch (cause) {
+    if (token !== setupToken || error.value) return
+    const name = cause && typeof cause === 'object' && 'name' in cause ? String((cause as { name?: unknown }).name) : ''
+    if (name === 'AbortError') return
+    if (name === 'NotAllowedError') {
+      video.muted = true
+      try {
+        await video.play()
+        if (token === setupToken) toast.info('浏览器限制了有声自动播放，已静音开始播放；可在视频控制条中开启声音')
+      } catch {
+        // Keep the native controls available for a manual start.
+      }
+      return
+    }
+    loading.value = false
+    error.value = `视频播放失败：${errorMessage(cause)}`
+  }
+}
+
+async function downloadFromPlayer(): Promise<void> {
+  const current = item.value
+  if (!current) return
+  downloadError.value = ''
+  const result = await ui.downloadItem(current)
+  if (result?.error) downloadError.value = result.error
 }
 
 function retry(): void {
@@ -249,6 +327,7 @@ const kindLabel = computed(() => {
 
 const displayedSource = computed(() => resolvedUrl.value || originalUrl.value || item.value?.sourceUrl || '')
 
+const canDownload = computed(() => (item.value ? canDownloadMediaItem(item.value) : false))
 const canSaveMagnet = computed(() => {
   const current = item.value
   if (!current) return false
@@ -281,6 +360,8 @@ watch(
 
 onBeforeUnmount(() => {
   setupToken += 1
+  stageObserver?.disconnect()
+  stageObserver = null
   teardown()
 })
 </script>
@@ -306,6 +387,19 @@ onBeforeUnmount(() => {
           <p class="truncate text-[11px] leading-4 text-zinc-400">{{ subtitle }}</p>
         </div>
         <button
+          v-if="!error && !emptyReason"
+          type="button"
+          data-vv-player-rotate
+          :title="`顺时针旋转 90°，当前 ${rotation} 度`"
+          :aria-label="`顺时针旋转视频，当前 ${rotation} 度`"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[11.5px] text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          @click="rotatePlayerVideo()"
+        >
+          <RotateCw class="size-3.5" />
+          旋转
+          <span v-if="rotation" class="font-mono text-[10.5px] text-zinc-400">{{ rotation }}°</span>
+        </button>
+        <button
           type="button"
           class="flex size-8 shrink-0 items-center justify-center rounded-[5px] text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           aria-label="关闭播放器"
@@ -315,11 +409,12 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-black">
+      <div ref="stageEl" class="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-black" data-vv-player-stage>
         <video
           v-if="!error && !emptyReason"
           ref="videoEl"
           class="size-full object-contain outline-none"
+          :style="videoStyle"
           controls
           playsinline
           preload="metadata"
@@ -398,6 +493,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div
+        v-if="downloadFailure"
+        role="alert"
+        data-vv-player-download-error
+        class="flex shrink-0 items-start gap-1.5 border-t border-white/10 bg-red-950/35 px-4 py-2 text-[11.5px] leading-[17px] text-red-200"
+      >
+        <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
+        <span class="break-words">下载失败：{{ downloadFailure }}</span>
+      </div>
+
       <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 px-4 py-3">
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <span v-if="kindLabel" class="shrink-0 rounded-[4px] bg-white/10 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-200">
@@ -408,13 +513,14 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex shrink-0 items-center gap-2">
           <button
-            v-if="!readonly && canSaveMagnet && !activeJob && !item.localPath"
+            v-if="!readonly && canDownload && !activeJob && !item.localPath"
             type="button"
+            data-vv-player-download
             class="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-white/15 px-2.5 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/10"
-            @click="ui.downloadItem(item)"
+            @click="downloadFromPlayer()"
           >
             <Download class="size-3" />
-            保存磁力
+            {{ canSaveMagnet ? '保存磁力' : '下载视频' }}
           </button>
           <span v-else-if="!readonly && activeJob" class="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
             <LoaderCircle class="size-3 animate-spin" />

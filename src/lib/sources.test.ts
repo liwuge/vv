@@ -7,6 +7,7 @@ import {
   hasAnyFilter,
 } from '@/lib/library'
 import {
+  canDownloadMediaItem,
   createMediaItem,
   detectSource,
   downloadableVideoUrl,
@@ -142,6 +143,25 @@ describe('link normalization and source detection', () => {
       'https://cdn.example.com/file.pdf',
     )
     expect(downloadableVideoUrl({ sourceUrl: 'file:///tmp/clip.mp4' })).toBeUndefined()
+  })
+})
+
+describe('shared download eligibility', () => {
+  it('allows direct media and download-capable pages but excludes HLS-only and image-only entries', () => {
+    expect(canDownloadMediaItem(createMediaItem({ source: 'web', sourceUrl: 'https://cdn.example/clip.mp4' }))).toBe(true)
+    expect(canDownloadMediaItem(createMediaItem({ source: 'x', sourceUrl: 'https://x.com/demo/status/1234567890' }))).toBe(true)
+    expect(canDownloadMediaItem(createMediaItem({ source: 'missav', sourceUrl: 'https://missav.ws/en/abc-123' }))).toBe(true)
+    expect(canDownloadMediaItem(createMediaItem({ source: 'web', sourceUrl: MAGNET }))).toBe(true)
+
+    expect(canDownloadMediaItem(createMediaItem({ source: 'web', sourceUrl: 'https://example.com/watch' }))).toBe(false)
+    expect(canDownloadMediaItem(createMediaItem({ source: 'web', sourceUrl: 'https://cdn.example/live/master.m3u8' }))).toBe(false)
+    const photo = createMediaItem({
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+      tags: ['图片'],
+      images: ['https://cdn.example/one.jpg'],
+    })
+    expect(canDownloadMediaItem(photo)).toBe(false)
   })
 })
 

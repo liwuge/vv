@@ -92,6 +92,12 @@ export interface BatchDeleteResult {
   error?: string
 }
 
+export interface DownloadStartResult {
+  ok: boolean
+  jobId?: string
+  error?: string
+}
+
 export const useUiStore = defineStore('ui', () => {
   const library = useLibraryStore()
   const settings = useSettingsStore()
@@ -903,12 +909,12 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
-  async function downloadItem(item: MediaItem): Promise<void> {
+  async function downloadItem(item: MediaItem): Promise<DownloadStartResult> {
     const active = downloads.activeJobForItem(item.id)
     if (active) {
       openQueue()
       toast.info('这个项目已经在下载队列中')
-      return
+      return { ok: false, jobId: active.id }
     }
     try {
       const request = getDownloadRequest(item)
@@ -919,7 +925,11 @@ export const useUiStore = defineStore('ui', () => {
         source: item.source,
         kind: request.kind,
       })
-      if (started.status !== 'queued' && started.status !== 'downloading') return
+      if (started.status !== 'queued' && started.status !== 'downloading') {
+        const message = started.error?.trim() || (started.status === 'cancelled' ? '下载已取消' : '下载未能开始')
+        toast.error(message, '无法开始下载')
+        return { ok: false, jobId: started.id, error: message }
+      }
       if (request.kind === 'magnet') {
         toast.success('磁力任务已开始保存')
       } else if (request.kind === 'ytdlp') {
@@ -927,8 +937,11 @@ export const useUiStore = defineStore('ui', () => {
       } else {
         toast.success('已开始下载，可在下载队列查看进度')
       }
+      return { ok: true, jobId: started.id }
     } catch (error) {
+      const message = errorMessage(error) || '无法开始下载'
       toast.error(error, '无法开始下载')
+      return { ok: false, error: message }
     }
   }
 
