@@ -15,6 +15,7 @@ const mockBackend = vi.hoisted(() => ({
   hiddenVaultStatus: vi.fn(),
   hiddenVaultList: vi.fn(),
   hiddenVaultRemove: vi.fn(),
+  hiddenVaultUnlock: vi.fn(),
   listDownloads: vi.fn(),
   startDownload: vi.fn(),
   cancelDownload: vi.fn(),
@@ -284,5 +285,140 @@ describe('batch delete', () => {
     expect(result.removed).toBe(0)
     expect(result.failed).toBe(1)
     expect(hidden.items).toHaveLength(1)
+  })
+})
+
+describe('batch hide and unhide', () => {
+  it('hides selected normal projects into the unlocked vault and clears their selection', async () => {
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    hidden.$patch({ configured: true, unlocked: true, items: [] })
+    let vault: MediaItem[] = []
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => {
+      vault = [item, ...vault]
+      return hiddenView(vault)
+    })
+    ui.toggleBatchMode()
+    for (const id of ['a', 'b', 'c']) ui.toggleBatchSelection(id)
+
+    const result = await ui.batchHideSelected()
+    expect(result).toMatchObject({ ok: true, changed: 3, skipped: 0, failed: 0 })
+    expect(result.pending).toBeUndefined()
+    expect(library.items.map((item) => item.id)).toEqual(['d'])
+    expect(hidden.items.map((item) => item.id).sort()).toEqual(['a', 'b', 'c'])
+    expect(ui.batchSelectedCount).toBe(0)
+    await library.flush()
+  })
+
+  it('asks to unlock a locked vault and then applies the pending batch', async () => {
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    hidden.$patch({ configured: true, unlocked: false, items: [] })
+    mockBackend.hiddenVaultStatus.mockResolvedValue({ configured: true, unlocked: false })
+    mockBackend.hiddenVaultUnlock.mockResolvedValue(hiddenView([]))
+    let vault: MediaItem[] = []
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => {
+      vault = [item, ...vault]
+      return hiddenView(vault)
+    })
+    ui.toggleBatchMode()
+    ui.toggleBatchSelection('a')
+    ui.toggleBatchSelection('b')
+
+    const result = await ui.batchHideSelected()
+    expect(result).toMatchObject({ ok: true, changed: 0, skipped: 0, pending: true })
+    expect(hidden.dialog).toBe('unlock')
+    expect(hidden.pendingHideBatch.map((item) => item.id)).toEqual(['a', 'b'])
+    expect(library.items).toHaveLength(4)
+    expect(mockBackend.hiddenVaultAdd).not.toHaveBeenCalled()
+
+    expect(await hidden.submitUnlock('secret-password')).toBe(true)
+    expect(hidden.dialog).toBeNull()
+    expect(hidden.unlocked).toBe(true)
+    expect(hidden.pendingHideBatch).toEqual([])
+    expect(library.items.map((item) => item.id)).toEqual(['c', 'd'])
+    expect(hidden.items.map((item) => item.id).sort()).toEqual(['a', 'b'])
+    expect(ui.batchSelectedCount).toBe(0)
+    expect(useToastStore().messages.some((entry) => entry.message === '已隐藏 2 个项目')).toBe(true)
+    await library.flush()
+  })
+
+  it('skips projects that are already hidden', async () => {
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    hidden.$patch({ configured: true, unlocked: true, items: [makeItem('h', ['ins'])] })
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) =>
+      hiddenView([item, ...hidden.items.filter((entry) => entry.id !== item.id)]),
+    )
+    ui.toggleBatchMode()
+    ui.toggleBatchSelection('h')
+    ui.toggleBatchSelection('a')
+
+    const result = await ui.batchHideSelected()
+    expect(result).toMatchObject({ ok: true, changed: 1, skipped: 1, failed: 0 })
+    expect(hidden.items.map((item) => item.id).sort()).toEqual(['a', 'h'])
+    expect(library.items.map((item) => item.id)).toEqual(['b', 'c', 'd'])
+    expect([...ui.batchSelectedIds]).toEqual(['h'])
+    expect(ui.batchSelectedCount).toBe(1)
+    await library.flush()
+  })
+
+  it('reports a partial hide failure and keeps the failed project in the library', async () => {
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    hidden.$patch({ configured: true, unlocked: true, items: [] })
+    let vault: MediaItem[] = []
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => {
+      if (item.id === 'b') throw new Error('磁盘已满')
+      vault = [item, ...vault]
+      return hiddenView(vault)
+    })
+    ui.toggleBatchMode()
+    for (const id of ['a', 'b', 'c']) ui.toggleBatchSelection(id)
+
+    const result = await ui.batchHideSelected()
+    expect(result).toMatchObject({ ok: false, changed: 2, failed: 1, error: '磁盘已满' })
+    expect(library.items.map((item) => item.id)).toEqual(['b', 'd'])
+    expect(hidden.items.map((item) => item.id).sort()).toEqual(['a', 'c'])
+    expect([...ui.batchSelectedIds]).toEqual(['b'])
+    await library.flush()
+  })
+
+  it('restores selected hidden projects and leaves normal selections untouched', async () => {
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    hidden.$patch({
+      configured: true,
+      unlocked: true,
+      items: [makeItem('h1', ['ins']), makeItem('h2', ['ins'])],
+    })
+    let vault = [...hidden.items]
+    mockBackend.hiddenVaultRemove.mockImplementation(async (id: string) => {
+      vault = vault.filter((item) => item.id !== id)
+      return hiddenView(vault)
+    })
+    ui.toggleBatchMode()
+    for (const id of ['h1', 'a', 'h2']) ui.toggleBatchSelection(id)
+
+    const result = await ui.batchUnhideSelected()
+    expect(result).toMatchObject({ ok: true, changed: 2, skipped: 1, failed: 0 })
+    expect(hidden.items).toEqual([])
+    expect(library.items.map((item) => item.id)).toEqual(expect.arrayContaining(['a', 'b', 'c', 'd', 'h1', 'h2']))
+    expect([...ui.batchSelectedIds]).toEqual(['a'])
+    await library.flush()
+  })
+
+  it('does nothing when only normal projects are selected for unhide', async () => {
+    const ui = useUiStore()
+    ui.toggleBatchMode()
+    ui.toggleBatchSelection('a')
+    const result = await ui.batchUnhideSelected()
+    expect(result).toMatchObject({ ok: true, changed: 0, skipped: 1, failed: 0 })
+    expect(mockBackend.hiddenVaultRemove).not.toHaveBeenCalled()
   })
 })

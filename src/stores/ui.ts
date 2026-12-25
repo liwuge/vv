@@ -92,6 +92,15 @@ export interface BatchDeleteResult {
   error?: string
 }
 
+export interface BatchHideResult {
+  ok: boolean
+  changed: number
+  skipped: number
+  failed: number
+  pending?: boolean
+  error?: string
+}
+
 export interface DownloadStartResult {
   ok: boolean
   jobId?: string
@@ -590,6 +599,32 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
+  /** 批量隐藏选中项目；隐藏锁未解锁时先弹出解锁或设置隐藏密码的对话框。 */
+  async function batchHideSelected(): Promise<BatchHideResult> {
+    const items = [...batchSelectedItems.value]
+    if (!items.length) return { ok: false, changed: 0, skipped: 0, failed: 0, error: '请先选择项目' }
+    try {
+      return await hidden.requestHideMany(items)
+    } catch (error) {
+      return { ok: false, changed: 0, skipped: 0, failed: 0, error: errorMessage(error) }
+    }
+  }
+
+  /** 批量取消隐藏选中的隐藏项目，把它们放回普通资料库。 */
+  async function batchUnhideSelected(): Promise<BatchHideResult> {
+    const items = [...batchSelectedItems.value]
+    if (!items.length) return { ok: false, changed: 0, skipped: 0, failed: 0, error: '请先选择项目' }
+    const ids = items.filter((item) => item.hidden).map((item) => item.id)
+    const skipped = items.length - ids.length
+    if (!ids.length) return { ok: true, changed: 0, skipped, failed: 0 }
+    try {
+      const result = await hidden.unhideMany(ids)
+      return { ...result, skipped: skipped + result.skipped }
+    } catch (error) {
+      return { ok: false, changed: 0, skipped, failed: 0, error: errorMessage(error) }
+    }
+  }
+
   function requestDelete(item: MediaItem): void {
     if (!getCatalogItem(item.id)) return
     deleteTargetId.value = item.id
@@ -1074,10 +1109,13 @@ export const useUiStore = defineStore('ui', () => {
     toggleBatchSelection,
     clearBatchSelection,
     selectAllFilteredBatch,
+    dropBatchSelection,
     batchFavorite,
     batchAddTag,
     batchRemoveTag,
     deleteBatchSelected,
+    batchHideSelected,
+    batchUnhideSelected,
     requestDelete,
     cancelDelete,
     confirmDelete,

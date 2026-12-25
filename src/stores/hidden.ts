@@ -11,6 +11,15 @@ export type HiddenVaultDialog = 'setup' | 'unlock' | 'recover' | 'recovery' | nu
 export const HIDDEN_PASSWORD_MIN_LENGTH = 6
 export const HIDDEN_PASSWORD_MAX_LENGTH = 128
 
+export interface HiddenBatchResult {
+  ok: boolean
+  changed: number
+  skipped: number
+  failed: number
+  pending?: boolean
+  error?: string
+}
+
 export function validateHiddenPassword(password: string, confirmation: string): string | null {
   if (password.length < HIDDEN_PASSWORD_MIN_LENGTH) {
     return `隐藏密码至少需要 ${HIDDEN_PASSWORD_MIN_LENGTH} 个字符`
@@ -28,6 +37,7 @@ export const useHiddenStore = defineStore('hidden', () => {
   const items = ref<MediaItem[]>([])
   const dialog = ref<HiddenVaultDialog>(null)
   const pendingHide = ref<MediaItem | null>(null)
+  const pendingHideBatch = ref<MediaItem[]>([])
   const recoveryCode = ref('')
   const recoverySaved = ref(false)
   const busy = ref(false)
@@ -65,6 +75,7 @@ export const useHiddenStore = defineStore('hidden', () => {
   async function open(): Promise<void> {
     if (busy.value) return
     pendingHide.value = null
+    pendingHideBatch.value = []
     error.value = ''
     const token = epoch
     busy.value = true
@@ -101,6 +112,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     if (busy.value) return
     if (items.value.some((entry) => entry.id === item.id)) return
     pendingHide.value = item
+    pendingHideBatch.value = []
     error.value = ''
     const token = epoch
     busy.value = true
@@ -142,6 +154,144 @@ export const useHiddenStore = defineStore('hidden', () => {
       return false
     } finally {
       if (token === epoch) busy.value = false
+    }
+  }
+
+  /** Split a batch selection into items that can still be hidden and items that are already hidden. */
+  function collectHideTargets(input: MediaItem[]): { targets: MediaItem[]; skipped: number } {
+    const seen = new Set<string>()
+    const targets: MediaItem[] = []
+    let skipped = 0
+    for (const item of input) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      if (item.hidden || items.value.some((entry) => entry.id === item.id)) {
+        skipped += 1
+        continue
+      }
+      targets.push(item)
+    }
+    return { targets, skipped }
+  }
+
+  /** Hide a list of already-validated targets, keeping partial progress on failure. */
+  async function addManyToVault(targets: MediaItem[]): Promise<HiddenBatchResult> {
+    const token = epoch
+    let changed = 0
+    let failed = 0
+    let firstError = ''
+    const changedIds: string[] = []
+    for (const item of targets) {
+      try {
+        const view = await getBackend().hiddenVaultAdd(item)
+        if (token !== epoch) {
+          return { ok: false, changed, skipped: 0, failed, error: '隐藏项目已锁定' }
+        }
+        applyView(view)
+        useLibraryStore().removeItem(item.id)
+        if (pendingHide.value?.id === item.id) pendingHide.value = null
+        changedIds.push(item.id)
+        changed += 1
+        await closeDetailIfOpen(item.id)
+      } catch (err) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(err)
+      }
+    }
+    if (changedIds.length) {
+      const { useUiStore } = await import('./ui')
+      useUiStore().dropBatchSelection(changedIds)
+    }
+    return {
+      ok: failed === 0,
+      changed,
+      skipped: 0,
+      failed,
+      error: failed ? firstError || `有 ${failed} 个项目未能隐藏` : undefined,
+    }
+  }
+
+  /**
+   * Hide a batch of selected items. When the hidden lock is locked (or not set up yet)
+   * the dialog opens first and the pending batch is applied after unlocking.
+   */
+  async function requestHideMany(input: MediaItem[]): Promise<HiddenBatchResult> {
+    const base: HiddenBatchResult = { ok: false, changed: 0, skipped: 0, failed: 0 }
+    if (busy.value) return { ...base, error: '隐藏项目正在处理中，请稍候' }
+    const { targets, skipped } = collectHideTargets(input)
+    if (!targets.length) return { ok: true, changed: 0, skipped, failed: 0 }
+    pendingHide.value = null
+    pendingHideBatch.value = targets
+    error.value = ''
+    const token = epoch
+    busy.value = true
+    try {
+      if (!unlocked.value) {
+        const status = await getBackend().hiddenVaultStatus()
+        if (token !== epoch) return { ...base, skipped }
+        applyStatus(status)
+        if (!status.configured) {
+          dialog.value = 'setup'
+          return { ok: true, changed: 0, skipped, failed: 0, pending: true }
+        }
+        if (!status.unlocked) {
+          dialog.value = 'unlock'
+          return { ok: true, changed: 0, skipped, failed: 0, pending: true }
+        }
+      }
+      pendingHideBatch.value = []
+      const result = await addManyToVault(targets)
+      return { ...result, skipped }
+    } catch (err) {
+      if (token !== epoch) return { ...base, skipped }
+      pendingHideBatch.value = []
+      error.value = errorMessage(err)
+      return { ...base, skipped, error: errorMessage(err) }
+    } finally {
+      if (token === epoch) busy.value = false
+    }
+  }
+
+  /** Restore several hidden items back into the normal catalog. */
+  async function unhideMany(ids: string[]): Promise<HiddenBatchResult> {
+    const base: HiddenBatchResult = { ok: false, changed: 0, skipped: 0, failed: 0 }
+    if (busy.value) return { ...base, error: '隐藏项目正在处理中，请稍候' }
+    if (!unlocked.value) return { ...base, error: '隐藏项目已锁定，请先解锁' }
+    const unique = [...new Set(ids)]
+    const targets = unique.filter((id) => items.value.some((entry) => entry.id === id))
+    const skipped = unique.length - targets.length
+    if (!targets.length) return { ok: true, changed: 0, skipped, failed: 0 }
+    const token = epoch
+    busy.value = true
+    error.value = ''
+    let changed = 0
+    let failed = 0
+    let firstError = ''
+    const changedIds: string[] = []
+    for (const id of targets) {
+      const target = items.value.find((entry) => entry.id === id)
+      try {
+        const view = await getBackend().hiddenVaultRemove(id)
+        if (token !== epoch) return { ...base, changed, skipped, failed, error: '隐藏项目已锁定' }
+        applyView(view)
+        if (target) useLibraryStore().restoreItem(target)
+        changedIds.push(id)
+        changed += 1
+      } catch (err) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(err)
+      }
+    }
+    if (changedIds.length) {
+      const { useUiStore } = await import('./ui')
+      useUiStore().dropBatchSelection(changedIds)
+    }
+    return {
+      ok: failed === 0,
+      changed,
+      skipped,
+      failed,
+      error: failed ? firstError || `有 ${failed} 个项目未能取消隐藏` : undefined,
     }
   }
 
@@ -224,9 +374,17 @@ export const useHiddenStore = defineStore('hidden', () => {
 
   async function continueAfterUnlock(): Promise<void> {
     const pending = pendingHide.value
+    const batch = pendingHideBatch.value
     pendingHide.value = null
+    pendingHideBatch.value = []
     if (pending) {
       await addToVault(pending)
+      return
+    }
+    if (batch.length) {
+      const result = await addManyToVault(batch)
+      if (result.changed > 0) useToastStore().success(`已隐藏 ${result.changed} 个项目`)
+      if (!result.ok) useToastStore().error(result.error || `有 ${result.failed} 个项目未能隐藏`)
     }
   }
 
@@ -312,6 +470,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     if (dialog.value === 'recovery' || busy.value) return false
     dialog.value = null
     pendingHide.value = null
+    pendingHideBatch.value = []
     error.value = ''
     return true
   }
@@ -388,6 +547,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     items.value = []
     dialog.value = null
     pendingHide.value = null
+    pendingHideBatch.value = []
     recoveryCode.value = ''
     recoverySaved.value = false
     busy.value = false
@@ -405,6 +565,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     items,
     dialog,
     pendingHide,
+    pendingHideBatch,
     recoveryCode,
     recoverySaved,
     busy,
@@ -412,6 +573,8 @@ export const useHiddenStore = defineStore('hidden', () => {
     itemCount,
     open,
     requestHide,
+    requestHideMany,
+    unhideMany,
     submitSetup,
     finishRecovery,
     submitUnlock,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { CheckCheck, Heart, HeartOff, ImageDown, LoaderCircle, Tag, Tags, Trash2 } from '@lucide/vue'
+import { CheckCheck, Eye, EyeOff, Heart, HeartOff, ImageDown, LoaderCircle, Tag, Tags, Trash2 } from '@lucide/vue'
 import { useUiStore } from '@/stores/ui'
 import { useToastStore } from '@/stores/toast'
 import { useMediaCacheStore } from '@/stores/mediaCache'
@@ -14,7 +14,7 @@ const ui = useUiStore()
 const toast = useToastStore()
 const mediaCache = useMediaCacheStore()
 
-type BusyAction = '' | 'favorite' | 'unfavorite' | 'cache' | 'tag' | 'delete'
+type BusyAction = '' | 'favorite' | 'unfavorite' | 'cache' | 'tag' | 'delete' | 'hide' | 'unhide'
 const busy = ref<BusyAction>('')
 const cacheProgress = ref('')
 
@@ -39,6 +39,52 @@ async function favorite(next: boolean): Promise<void> {
     toast.success(next ? `已收藏 ${result.changed} 个项目${suffix}` : `已取消收藏 ${result.changed} 个项目${suffix}`)
   } catch (error) {
     toast.error(errorMessage(error) || '批量更新收藏失败')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function hideSelected(): Promise<void> {
+  if (busy.value) return
+  busy.value = 'hide'
+  try {
+    const result = await ui.batchHideSelected()
+    // The hidden-lock dialog takes over; its unlock/setup flow applies the pending batch.
+    if (result.pending) return
+    if (!result.ok) {
+      if (result.changed > 0) toast.success(`已隐藏 ${result.changed} 个项目`)
+      toast.error(result.error || `有 ${result.failed} 个项目未能隐藏`)
+      return
+    }
+    if (result.changed === 0) {
+      toast.info(result.skipped ? '所选项目均已隐藏' : '请先选择项目')
+      return
+    }
+    toast.success(`已隐藏 ${result.changed} 个项目`)
+  } catch (error) {
+    toast.error(errorMessage(error) || '批量隐藏失败')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function unhideSelected(): Promise<void> {
+  if (busy.value) return
+  busy.value = 'unhide'
+  try {
+    const result = await ui.batchUnhideSelected()
+    if (!result.ok) {
+      if (result.changed > 0) toast.success(`已取消隐藏 ${result.changed} 个项目`)
+      toast.error(result.error || `有 ${result.failed} 个项目未能取消隐藏`)
+      return
+    }
+    if (result.changed === 0) {
+      toast.info(result.skipped ? '所选项目均未隐藏' : '请先选择项目')
+      return
+    }
+    toast.success(`已取消隐藏 ${result.changed} 个项目`)
+  } catch (error) {
+    toast.error(errorMessage(error) || '批量取消隐藏失败')
   } finally {
     busy.value = ''
   }
@@ -247,6 +293,32 @@ async function confirmDelete(): Promise<void> {
         </UiButton>
         <UiButton variant="outline" size="sm" class="h-7 px-2 text-[11.5px]" :disabled="!selectedCount || Boolean(busy)" data-vv-batch-unfavorite @click="favorite(false)">
           <HeartOff class="size-3.5" /> 取消收藏
+        </UiButton>
+        <UiButton
+          variant="outline"
+          size="sm"
+          class="h-7 px-2 text-[11.5px]"
+          :disabled="!selectedCount || Boolean(busy)"
+          title="把所选项目设为已隐藏；已隐藏的项目会跳过，隐藏锁未解锁时会先提示解锁"
+          data-vv-batch-hide
+          @click="hideSelected()"
+        >
+          <LoaderCircle v-if="busy === 'hide'" class="size-3.5 animate-spin" />
+          <EyeOff v-else class="size-3.5" />
+          隐藏
+        </UiButton>
+        <UiButton
+          variant="outline"
+          size="sm"
+          class="h-7 px-2 text-[11.5px]"
+          :disabled="!selectedCount || Boolean(busy)"
+          title="把已选中的隐藏项目恢复为普通项目"
+          data-vv-batch-unhide
+          @click="unhideSelected()"
+        >
+          <LoaderCircle v-if="busy === 'unhide'" class="size-3.5 animate-spin" />
+          <Eye v-else class="size-3.5" />
+          取消隐藏
         </UiButton>
         <UiButton
           variant="outline"

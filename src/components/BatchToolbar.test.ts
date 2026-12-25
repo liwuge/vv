@@ -22,6 +22,8 @@ const backend = vi.hoisted(() => {
     hiddenVaultAdd: vi.fn(),
     hiddenVaultStatus: vi.fn(),
     hiddenVaultList: vi.fn(),
+    hiddenVaultRemove: vi.fn(),
+    hiddenVaultUnlock: vi.fn(),
     listDownloads: vi.fn(),
     subscribeDownloads: vi.fn(),
     cancelDownload: vi.fn(),
@@ -33,6 +35,7 @@ const backend = vi.hoisted(() => {
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import BatchToolbar from './BatchToolbar.vue'
+import { useHiddenStore } from '@/stores/hidden'
 import { useLibraryStore } from '@/stores/library'
 import { useMediaCacheStore } from '@/stores/mediaCache'
 import { useSettingsStore } from '@/stores/settings'
@@ -231,6 +234,45 @@ describe('BatchToolbar', () => {
     expect(library.items.map((item) => item.id)).toEqual(['c', 'd'])
     expect(ui.batchSelectedCount).toBe(0)
     expect(toast.messages.at(-1)?.message).toBe('已删除 2 个项目')
+    await library.flush()
+  })
+
+  it('hides selected projects and can unhide them from the toolbar', async () => {
+    await mountToolbar()
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    const hidden = useHiddenStore()
+    const toast = useToastStore()
+    hidden.$patch({ configured: true, unlocked: true, items: [] })
+    let vault: MediaItem[] = []
+    backend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => {
+      vault = [item, ...vault]
+      return { items: vault, status: { configured: true, unlocked: true } }
+    })
+    backend.hiddenVaultRemove.mockImplementation(async (id: string) => {
+      vault = vault.filter((item) => item.id !== id)
+      return { items: vault, status: { configured: true, unlocked: true } }
+    })
+    ui.toggleBatchMode()
+    ui.toggleBatchSelection('a')
+    ui.toggleBatchSelection('b')
+    await settle()
+
+    clicks(button('[data-vv-batch-hide]'))
+    await settle(120)
+    expect(library.items.map((item) => item.id)).toEqual(['c', 'd'])
+    expect(hidden.items.map((item) => item.id).sort()).toEqual(['a', 'b'])
+    expect(ui.batchSelectedCount).toBe(0)
+    expect(toast.messages.at(-1)?.message).toBe('已隐藏 2 个项目')
+
+    ui.toggleBatchSelection('a')
+    ui.toggleBatchSelection('b')
+    await settle()
+    clicks(button('[data-vv-batch-unhide]'))
+    await settle(120)
+    expect(hidden.items).toEqual([])
+    expect(library.items.map((item) => item.id).sort()).toEqual(['a', 'b', 'c', 'd'])
+    expect(toast.messages.at(-1)?.message).toBe('已取消隐藏 2 个项目')
     await library.flush()
   })
 })
