@@ -15,7 +15,7 @@ export function validateTagName(raw: string): string {
   const tag = normalizeTagName(raw)
   if (!tag) return '请输入标签名称'
   if (tag.length > MAX_TAG_LENGTH) return `标签名称不能超过 ${MAX_TAG_LENGTH} 个字符`
-  if (/[,，\r\n]/.test(tag)) return '标签名称不能包含逗号或换行（编辑项目时用逗号分隔标签）'
+  if (/[,，\r\n]/.test(tag)) return '标签名称不能包含逗号或换行'
   return ''
 }
 

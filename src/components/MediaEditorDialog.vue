@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, CircleAlert, EyeOff, LoaderCircle, Pencil, Plus } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, CircleAlert, EyeOff, LoaderCircle, Pencil, Plus, X } from '@lucide/vue'
 import type { MediaItem, SourceId } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META, isDirectVideoUrl, isHlsUrl, isHttpUrl, normalizeLinkInput, parseMagnet } from '@/lib/sources'
 import { formatDuration, parseDurationInput, splitList } from '@/lib/utils'
+import { normalizeTagName, validateTagName } from '@/lib/tags'
 import { useUiStore } from '@/stores/ui'
 import { useLibraryStore } from '@/stores/library'
 import { useToastStore } from '@/stores/toast'
@@ -27,7 +28,7 @@ const form = reactive({
   sourceUrl: '',
   author: '',
   performersText: '',
-  tagsText: '',
+  tags: [] as string[],
   durationText: '',
   yearText: '',
   description: '',
@@ -40,6 +41,9 @@ const formError = ref('')
 const saving = ref(false)
 const queueCoverFailed = ref(false)
 const baselineJson = ref('')
+const tagInput = ref('')
+const tagError = ref('')
+const tagComposing = ref(false)
 
 const queueActive = computed(() => ui.editorQueue.length > 0)
 const queuePosition = computed(() => ui.editorQueueIndex + 1)
@@ -55,7 +59,8 @@ function snapshotForm(): string {
     form.sourceUrl,
     form.author,
     form.performersText,
-    form.tagsText,
+    form.tags,
+    tagInput.value,
     form.durationText,
     form.yearText,
     form.description,
@@ -72,7 +77,10 @@ function resetForm(item?: MediaItem): void {
   form.sourceUrl = item?.sourceUrl || ''
   form.author = item?.author || ''
   form.performersText = item?.performers.join(', ') || ''
-  form.tagsText = item?.tags.join(', ') || ''
+  form.tags = [...(item?.tags || [])]
+  tagInput.value = ''
+  tagError.value = ''
+  tagComposing.value = false
   form.durationText = item?.durationSec ? formatDuration(item.durationSec) : ''
   form.yearText = item?.year ? String(item.year) : ''
   form.description = item?.description || ''
@@ -100,8 +108,46 @@ watch(
   },
 )
 
-const parsedTags = () => splitList(form.tagsText).map((tag) => tag.replace(/^#+/, '').trim()).filter(Boolean)
 const parsedPerformers = () => splitList(form.performersText)
+watch(tagInput, () => {
+  if (tagError.value) tagError.value = ''
+})
+
+/** 将通过输入框输入的标签加入当前项目；输入有误时保留文本并展示原因。 */
+function commitTagInput(): boolean {
+  const raw = tagInput.value.trim()
+  if (!raw) {
+    tagInput.value = ''
+    tagError.value = ''
+    return true
+  }
+  const candidate = normalizeTagName(raw)
+  const invalid = validateTagName(candidate)
+  if (invalid) {
+    tagError.value = invalid
+    return false
+  }
+  if (form.tags.some((tag) => tag.toLowerCase() === candidate.toLowerCase())) {
+    tagError.value = `标签 #${candidate} 已存在`
+    return false
+  }
+  form.tags.push(candidate)
+  tagInput.value = ''
+  tagError.value = ''
+  return true
+}
+
+function onTagKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.isComposing || tagComposing.value || event.keyCode === 229) return
+  // 阻止 Enter 提交整个编辑表单，只确认当前输入的标签。
+  event.preventDefault()
+  commitTagInput()
+}
+
+function removeTag(tag: string): void {
+  form.tags = form.tags.filter((entry) => entry !== tag)
+  tagError.value = ''
+}
 
 function validateHttp(value: string, label: string, allowRelative = false): string | null {
   const text = value.trim()
@@ -178,6 +224,8 @@ async function persist(): Promise<boolean> {
     }
   }
 
+  if (!commitTagInput()) return false
+
   saving.value = true
   try {
     const common = {
@@ -186,7 +234,7 @@ async function persist(): Promise<boolean> {
       sourceUrl: rawSourceUrl,
       author: form.author.trim() || undefined,
       performers: parsedPerformers(),
-      tags: parsedTags(),
+      tags: [...form.tags],
       durationSec,
       year,
       description: form.description.trim() || undefined,
@@ -425,9 +473,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
             <div class="sm:col-span-2">
               <label for="vv-edit-tags" class="mb-1 block text-[12px] font-medium text-foreground">标签</label>
-              <UiInput id="vv-edit-tags" v-model="form.tagsText" placeholder="用逗号分隔，例如 4K, 剧情, 单人" />
-              <div v-if="parsedTags().length" class="mt-1.5 flex flex-wrap gap-1">
-                <span v-for="tag in parsedTags()" :key="tag" class="rounded-[4px] bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">#{{ tag }}</span>
+              <UiInput
+                id="vv-edit-tags"
+                v-model="tagInput"
+                :invalid="Boolean(tagError)"
+                placeholder="输入标签，按 Enter 确认，例如 4K"
+                aria-describedby="vv-edit-tags-help"
+                data-vv-tag-input
+                @keydown="onTagKeydown"
+                @compositionstart="tagComposing = true"
+                @compositionend="tagComposing = false"
+              />
+              <p id="vv-edit-tags-help" class="mt-1.5 text-[11px] leading-[17px] text-muted-foreground">
+                输入标签后按 Enter 确认，可连续添加多个；点击标签上的 × 移除。
+              </p>
+              <p v-if="tagError" class="mt-1.5 text-[11.5px] leading-5 text-destructive" role="alert" data-vv-tag-error>{{ tagError }}</p>
+              <div v-if="form.tags.length" class="mt-1.5 flex flex-wrap gap-1" data-vv-tag-list>
+                <span
+                  v-for="tag in form.tags"
+                  :key="tag"
+                  class="inline-flex items-center gap-1 rounded-[4px] bg-primary/10 py-0.5 pr-0.5 pl-1.5 text-[10.5px] font-medium text-primary"
+                >
+                  #{{ tag }}
+                  <button
+                    type="button"
+                    class="rounded-[2px] p-0.5 text-primary/65 transition-colors outline-none hover:bg-primary/15 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/40"
+                    :aria-label="`移除标签 #${tag}`"
+                    :title="`移除标签 #${tag}`"
+                    :data-vv-tag-remove="tag"
+                    @click="removeTag(tag)"
+                  >
+                    <X class="size-3" aria-hidden="true" />
+                  </button>
+                </span>
               </div>
             </div>
 

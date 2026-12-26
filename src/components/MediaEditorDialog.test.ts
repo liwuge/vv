@@ -233,3 +233,88 @@ describe('MediaEditorDialog wide resource layout', () => {
     expect(input('#vv-edit-title').value).toBe('Alpha Clip')
   })
 })
+
+describe('MediaEditorDialog tag input', () => {
+  it('confirms tags with Enter, allows removal, and saves the edited tags', async () => {
+    await mountEditor('a', false)
+    const tagField = input('#vv-edit-tags')
+    expect(document.querySelector('[data-vv-tag-remove="ins"]')).not.toBeNull()
+
+    setInput('#vv-edit-tags', '  #新标签  ')
+    await nextTick()
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    tagField.dispatchEvent(enter)
+    await nextTick()
+    expect(enter.defaultPrevented).toBe(true)
+    expect(tagField.value).toBe('')
+    expect(document.querySelector('[data-vv-tag-remove="新标签"]')).not.toBeNull()
+    expect(useLibraryStore().getItem('a')?.tags).toEqual(['ins', '图片'])
+
+    setInput('#vv-edit-tags', '第二个')
+    await nextTick()
+    tagField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[data-vv-tag-remove="第二个"]')).not.toBeNull()
+
+    click('[data-vv-tag-remove="ins"]')
+    await nextTick()
+    expect(document.querySelector('[data-vv-tag-remove="ins"]')).toBeNull()
+
+    const form = document.querySelector<HTMLFormElement>('#vv-editor-form')!
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(useLibraryStore().getItem('a')?.tags).toEqual(['图片', '新标签', '第二个'])
+  })
+
+  it('does not confirm a tag while an IME composition is still active', async () => {
+    await mountEditor('a', false)
+    const tagField = input('#vv-edit-tags')
+    tagField.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+    setInput('#vv-edit-tags', '中文')
+    await nextTick()
+
+    const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })
+    tagField.dispatchEvent(composingEnter)
+    await nextTick()
+    expect(composingEnter.defaultPrevented).toBe(false)
+    expect(tagField.value).toBe('中文')
+    expect(document.querySelector('[data-vv-tag-remove="中文"]')).toBeNull()
+
+    tagField.dispatchEvent(new Event('compositionend', { bubbles: true }))
+    tagField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(tagField.value).toBe('')
+    expect(document.querySelector('[data-vv-tag-remove="中文"]')).not.toBeNull()
+  })
+
+  it('validates duplicate or overlong tags and keeps the text for correction', async () => {
+    await mountEditor('a', false)
+    const tagField = input('#vv-edit-tags')
+    setInput('#vv-edit-tags', 'ins')
+    await nextTick()
+    tagField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[data-vv-tag-error]')?.textContent).toContain('标签 #ins 已存在')
+    expect(tagField.value).toBe('ins')
+    expect(document.querySelectorAll('[data-vv-tag-remove="ins"]').length).toBe(1)
+
+    setInput('#vv-edit-tags', 'x'.repeat(41))
+    await nextTick()
+    tagField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[data-vv-tag-error]')?.textContent).toContain('40')
+    expect(document.querySelector('[data-vv-tag-remove="' + 'x'.repeat(41) + '"]')).toBeNull()
+  })
+
+  it('confirms a typed but not yet entered tag when saving', async () => {
+    await mountEditor('a', false)
+    setInput('#vv-edit-tags', '尚未确认')
+    await nextTick()
+    expect(document.querySelector('[data-vv-tag-remove="尚未确认"]')).toBeNull()
+
+    const form = document.querySelector<HTMLFormElement>('#vv-editor-form')!
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(useLibraryStore().getItem('a')?.tags).toEqual(['ins', '图片', '尚未确认'])
+  })
+})
