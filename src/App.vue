@@ -30,6 +30,7 @@ import HiddenVaultDialog from '@/components/HiddenVaultDialog.vue'
 import TagEditorDialog from '@/components/TagEditorDialog.vue'
 import MediaViewer from '@/components/MediaViewer.vue'
 import DeleteConfirmDialog from '@/components/DeleteConfirmDialog.vue'
+import DuplicateDialog from '@/components/DuplicateDialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import DemoBanner from '@/components/DemoBanner.vue'
@@ -242,6 +243,7 @@ onBeforeUnmount(() => {
     <SettingsDialog v-if="!readonly" />
     <HiddenVaultDialog v-if="!readonly" />
     <TagEditorDialog v-if="!readonly" />
+    <DuplicateDialog v-if="!readonly" />
     <MediaViewer />
     <DeleteConfirmDialog v-if="!readonly" />
     <ToastHost />

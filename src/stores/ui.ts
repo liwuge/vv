@@ -123,6 +123,7 @@ export const useUiStore = defineStore('ui', () => {
   const playerId = ref<string | null>(null)
   const editorId = ref<string | null>(null)
   const editorOpen = ref(false)
+  const duplicateOpen = ref(false)
   const tagEditorOpen = ref(false)
   const tagEditorTag = ref<string | null>(null)
   const importOpen = ref(false)
@@ -298,6 +299,14 @@ export const useUiStore = defineStore('ui', () => {
     editorId.value = null
   }
 
+  function openDuplicates(): void {
+    duplicateOpen.value = true
+  }
+
+  function closeDuplicates(): void {
+    duplicateOpen.value = false
+  }
+
   function openTagEditor(tag: string | null = null): void {
     if (backend.kind === 'remote') return
     tagEditorTag.value = tag
@@ -404,6 +413,7 @@ export const useUiStore = defineStore('ui', () => {
     closeImport()
     closeQueue()
     closeSettings()
+    closeDuplicates()
     sidebarOpen.value = false
     deleteTargetId.value = null
     exitBatchMode()
@@ -622,6 +632,46 @@ export const useUiStore = defineStore('ui', () => {
       return { ...result, skipped: skipped + result.skipped }
     } catch (error) {
       return { ok: false, changed: 0, skipped, failed: 0, error: errorMessage(error) }
+    }
+  }
+
+  /** Delete selected duplicate IDs whichever collection owns them (local files are kept). */
+  async function removeDuplicateItems(ids: string[]): Promise<BatchDeleteResult> {
+    const uniqueIds = [...new Set(ids)].filter((id) => Boolean(getCatalogItem(id)))
+    if (!uniqueIds.length) return { ok: false, removed: 0, failed: 0, error: '请选择要去重的项目' }
+    let removed = 0
+    let failed = 0
+    let firstError = ''
+    for (const id of uniqueIds) {
+      const item = getCatalogItem(id)
+      if (!item) continue
+      try {
+        for (const job of downloads.jobs.filter(
+          (entry) => entry.itemId === id && (entry.status === 'queued' || entry.status === 'downloading'),
+        )) {
+          await downloads.cancel(job.id)
+        }
+        const wasHidden = Boolean(item.hidden)
+        const ok = wasHidden ? await hidden.removeHidden(id, { silent: true }) : library.removeItem(id)
+        if (!ok) {
+          failed += 1
+          continue
+        }
+        removed += 1
+        if (detailId.value === id) closeDetail()
+        if (playerId.value === id) closePlayer()
+        if (editorId.value === id) closeEditor()
+        dropBatchSelection([id])
+      } catch (error) {
+        failed += 1
+        if (!firstError) firstError = errorMessage(error)
+      }
+    }
+    return {
+      ok: failed === 0,
+      removed,
+      failed,
+      error: failed ? firstError || '有 ' + failed + ' 个项目未能删除' : undefined,
     }
   }
 
@@ -1046,6 +1096,7 @@ export const useUiStore = defineStore('ui', () => {
     playerId,
     editorId,
     editorOpen,
+    duplicateOpen,
     tagEditorOpen,
     tagEditorTag,
     importOpen,
@@ -1092,6 +1143,9 @@ export const useUiStore = defineStore('ui', () => {
     closePlayer,
     openEditor,
     closeEditor,
+    openDuplicates,
+    closeDuplicates,
+    removeDuplicateItems,
     openTagEditor,
     closeTagEditor,
     saveTagEdit,

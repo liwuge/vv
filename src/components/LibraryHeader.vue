@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowUp, ListChecks, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Copy, ListChecks, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import type { SourceId } from '@/lib/types'
 import { QUICK_META, SORT_OPTIONS } from '@/lib/library'
+import { findDuplicateGroups } from '@/lib/duplicates'
 import { SOURCE_META } from '@/lib/sources'
 import { truncate } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
@@ -12,6 +13,7 @@ import SourceIcon from '@/components/ui/SourceIcon.vue'
 const ui = useUiStore()
 
 const heading = computed(() => QUICK_META[ui.filters.quick].label)
+const duplicateGroups = computed(() => findDuplicateGroups(ui.catalogItems))
 
 const activeChips = computed(() => {
   const chips: { key: string; label: string; source?: SourceId; remove: () => void }[] = []
@@ -71,6 +73,17 @@ const activeChips = computed(() => {
         >
           <ListChecks class="size-3.5" />
           {{ ui.batchMode ? '退出批量' : '批量管理' }}
+        </UiButton>
+        <UiButton
+          v-if="ui.backendKind !== 'remote'"
+          variant="outline"
+          size="sm"
+          :title="duplicateGroups.length ? '查看 ' + duplicateGroups.length + ' 组来源地址相同的重复项目' : '按来源地址检查重复项目'"
+          data-vv-dedup-open
+          @click="ui.openDuplicates()"
+        >
+          <Copy class="size-3.5" />
+          去重{{ duplicateGroups.length ? ' ' + duplicateGroups.length : '' }}
         </UiButton>
         <span id="vv-sort-label" class="text-[11.5px] text-muted-foreground">排序</span>
         <div
