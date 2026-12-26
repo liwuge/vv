@@ -250,3 +250,84 @@ describe('PlayerDialog fullscreen layout', () => {
     expect(useToastStore().messages.at(-1)).toMatchObject({ message: '磁盘已满', tone: 'error' })
   })
 })
+
+describe('PlayerDialog address switching', () => {
+  it('switches between the parsed media URL and the original source URL', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [
+      makeVideo({
+        sourceUrl: 'https://x.com/artist/status/12345',
+        playbackUrl: 'https://cdn.example/video.mp4',
+      }),
+    ]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    const media = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-address-media]')!
+    const source = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-address-source]')!
+    expect(media).not.toBeNull()
+    expect(source).not.toBeNull()
+    expect(media.getAttribute('aria-pressed')).toBe('true')
+    expect(source.getAttribute('aria-pressed')).toBe('false')
+    expect(dialogContent()!.querySelector('video')?.getAttribute('src')).toBe(
+      'https://cdn.example/video.mp4',
+    )
+
+    const stage = dialogContent()!.querySelector<HTMLElement>('[data-vv-player-stage]')!
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 450 })
+    const rotate = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-rotate]')!
+    rotate.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+    expect(dialogContent()!.querySelector('video')?.style.transform).toContain('rotate(90deg)')
+
+    source.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(source.getAttribute('aria-pressed')).toBe('true')
+    expect(media.getAttribute('aria-pressed')).toBe('false')
+    expect(dialogContent()!.querySelector('video')?.getAttribute('src')).toBe(
+      'https://x.com/artist/status/12345',
+    )
+    expect(dialogContent()!.querySelector('video')?.style.transform).toBe('rotate(0deg)')
+
+    media.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(media.getAttribute('aria-pressed')).toBe('true')
+    expect(dialogContent()!.querySelector('video')?.getAttribute('src')).toBe(
+      'https://cdn.example/video.mp4',
+    )
+  })
+
+  it('explains when the source URL cannot be played directly as a video', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    mountPlayer()
+    library.items = [
+      makeVideo({
+        sourceUrl: 'ftp://example.com/source',
+        playbackUrl: 'https://cdn.example/video.mp4',
+      }),
+    ]
+    ui.openPlayer('video-1')
+    await settle(12)
+
+    const source = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-address-source]')!
+    source.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(8)
+
+    expect(dialogContent()!.querySelector('video')).toBeNull()
+    expect(dialogContent()!.textContent).toContain('暂无可播放的视频')
+    expect(dialogContent()!.textContent).toContain('来源地址不是可直接播放的视频地址。')
+
+    const media = dialogContent()!.querySelector<HTMLButtonElement>('[data-vv-player-address-media]')!
+    media.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(dialogContent()!.querySelector('video')?.getAttribute('src')).toBe(
+      'https://cdn.example/video.mp4',
+    )
+  })
+})

@@ -24,6 +24,7 @@ import BaseDialog from '@/components/ui/BaseDialog.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
 
 type PlaybackKind = '' | 'hls' | 'http' | 'local'
+type AddressMode = 'media' | 'source'
 
 const ui = useUiStore()
 const downloads = useDownloadsStore()
@@ -47,6 +48,7 @@ const localUnsupported = ref(false)
 const playbackKind = ref<PlaybackKind>('')
 const resolvedUrl = ref('')
 const originalUrl = ref('')
+const addressMode = ref<AddressMode>('media')
 
 let hls: Hls | null = null
 let setupToken = 0
@@ -96,6 +98,13 @@ function resetState(): void {
   originalUrl.value = ''
 }
 
+/** Switch between the parsed video URL and the original source URL. */
+function setAddressMode(mode: AddressMode): void {
+  if (addressMode.value === mode) return
+  addressMode.value = mode
+  void setupSource()
+}
+
 function measureStage(): void {
   const el = stageEl.value
   if (!el) return
@@ -133,21 +142,34 @@ async function toPlayableSrc(raw: string, kind: PlaybackKind): Promise<string> {
 
 async function setupSource(): Promise<void> {
   const token = ++setupToken
+  const current = item.value
+  if (!ui.playerOpen || !current) {
+    teardown()
+    resetState()
+    return
+  }
+
   teardown()
   resetState()
 
-  const current = item.value
-  if (!ui.playerOpen || !current) return
-
-  // 桌面端优先播放已经下载的本地文件；浏览器端则优先使用在线播放地址。
+  // “视频地址”在桌面端优先使用已下载的本地文件，其次使用在线播放地址；
+  // “来源地址”则直接使用条目的 sourceUrl，便于尝试来源自身提供的媒体地址。
   let raw = ''
-  if (isTauri.value && current.localPath) raw = current.localPath
+  if (addressMode.value === 'source') {
+    raw = current.sourceUrl.trim()
+    if (raw && !/^https?:\/\//i.test(raw) && !isLocalSource(raw)) {
+      emptyReason.value = '来源地址不是可直接播放的视频地址。'
+      return
+    }
+  } else if (isTauri.value && current.localPath) raw = current.localPath
   else raw = ui.playableUrlFor(current) || ''
   if (!raw) {
     emptyReason.value =
-      parseMagnet(current.sourceUrl) || (current.downloadUrl && /^magnet:/i.test(current.downloadUrl))
-        ? '磁力条目需要先保存并取得本地媒体文件，当前没有可直接播放的视频流。'
-        : '这个项目还没有解析到可播放的媒体地址。它可能只是来源页，或来源没有公开视频直链。'
+      addressMode.value === 'source'
+        ? '这个项目没有保存来源地址。'
+        : parseMagnet(current.sourceUrl) || (current.downloadUrl && /^magnet:/i.test(current.downloadUrl))
+          ? '磁力条目需要先保存并取得本地媒体文件，当前没有可直接播放的视频流。'
+          : '这个项目还没有解析到可播放的媒体地址。它可能只是来源页，或来源没有公开视频直链。'
     return
   }
 
@@ -347,11 +369,13 @@ watch(
   () => [ui.playerOpen, item.value?.id, item.value?.playbackUrl, item.value?.localPath, item.value?.downloadUrl, item.value?.sourceUrl] as const,
   async ([open]) => {
     if (open) {
+      addressMode.value = 'media'
       await nextTick()
       await setupSource()
     } else {
       setupToken += 1
       teardown()
+      addressMode.value = 'media'
       resetState()
     }
   },
@@ -440,6 +464,9 @@ onBeforeUnmount(() => {
             <Film class="size-5" />
           </div>
           <p class="text-[13px] font-medium text-zinc-100" :title="emptyReason">暂无可播放的视频</p>
+          <p class="mt-1.5 max-w-[360px] text-[12px] leading-5 text-zinc-400" data-vv-player-empty-reason>
+            {{ emptyReason }}
+          </p>
         </div>
 
         <div v-if="error" class="absolute inset-0 flex max-w-none items-center justify-center bg-black/80 px-6 py-8">
@@ -504,7 +531,36 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 px-4 py-3">
-        <div class="flex min-w-0 flex-1 items-center gap-2">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
+          <div
+            role="group"
+            aria-label="选择视频播放地址"
+            data-vv-player-address-mode
+            class="flex shrink-0 items-center gap-0.5 rounded-[5px] border border-white/15 p-0.5 text-[10.5px]"
+          >
+            <button
+              type="button"
+              data-vv-player-address-media
+              :aria-pressed="addressMode === 'media'"
+              class="inline-flex h-5 items-center rounded-[4px] px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              :class="addressMode === 'media' ? 'bg-white text-zinc-900' : 'text-zinc-300 hover:bg-white/10'"
+              title="使用解析得到的视频地址或已下载的本地文件"
+              @click="setAddressMode('media')"
+            >
+              视频地址
+            </button>
+            <button
+              type="button"
+              data-vv-player-address-source
+              :aria-pressed="addressMode === 'source'"
+              class="inline-flex h-5 items-center rounded-[4px] px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              :class="addressMode === 'source' ? 'bg-white text-zinc-900' : 'text-zinc-300 hover:bg-white/10'"
+              title="直接使用条目的来源地址作为播放地址"
+              @click="setAddressMode('source')"
+            >
+              来源地址
+            </button>
+          </div>
           <span v-if="kindLabel" class="shrink-0 rounded-[4px] bg-white/10 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-200">
             {{ mimeHint ? `${kindLabel} · ${mimeHint}` : kindLabel }}
           </span>
