@@ -11,9 +11,27 @@ const viewer = useViewerStore()
 const rootEl = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
 
+type AddressMode = 'media' | 'source'
+
 const title = computed(() => viewer.item?.title || '图片查看器')
-const currentImage = computed(() => viewer.images[viewer.index] ?? '')
-const hasMultiple = computed(() => viewer.images.length > 1)
+const addressMode = ref<AddressMode>('media')
+const mediaImage = computed(() => viewer.images[viewer.index] ?? '')
+const sourceImage = computed(() => viewer.item?.sourceUrl?.trim() || '')
+const currentImage = computed(() => (addressMode.value === 'source' ? sourceImage.value : mediaImage.value))
+const hasMultiple = computed(() => addressMode.value === 'media' && viewer.images.length > 1)
+const counterText = computed(() =>
+  addressMode.value === 'source' ? '来源地址' : `${viewer.index + 1} / ${viewer.images.length}`,
+)
+const imageAlt = computed(() =>
+  addressMode.value === 'source'
+    ? `${title.value} 来源地址`
+    : `${title.value} 第 ${viewer.index + 1} 张，共 ${viewer.images.length} 张`,
+)
+
+function setAddressMode(mode: AddressMode): void {
+  if (mode === 'source' && !sourceImage.value) return
+  addressMode.value = mode
+}
 
 const loading = ref(false)
 const failed = ref(false)
@@ -33,7 +51,7 @@ function rotateImage(counterClockwise = false): void {
 }
 
 watch(
-  () => [viewer.open, viewer.index, currentImage.value] as const,
+  () => [viewer.open, viewer.index, currentImage.value, addressMode.value] as const,
   ([isOpen]) => {
     rotation.value = 0
     if (!isOpen) return
@@ -96,6 +114,7 @@ watch(
       await nextTick()
       closeButton.value?.focus()
     } else {
+      addressMode.value = 'media'
       pointerStart = null
       unlockBodyScroll()
       restoreFocus()
@@ -255,7 +274,7 @@ onBeforeUnmount(() => {
           v-if="currentImage"
           :key="`${viewer.index}:${currentImage}`"
           :src="currentImage"
-          :alt="`${title} 第 ${viewer.index + 1} 张，共 ${viewer.images.length} 张`"
+          :alt="imageAlt"
           class="max-h-full max-w-full object-contain"
           :style="imageStyle"
           data-vv-viewer-image
@@ -300,7 +319,7 @@ onBeforeUnmount(() => {
         <div class="min-w-0 flex-1 pt-1 text-center">
           <h2 class="truncate text-[13px] font-medium leading-5 text-white/95">{{ title }}</h2>
           <p class="mt-0.5 font-mono text-[11px] leading-4 text-white/60" data-vv-viewer-counter>
-            {{ viewer.index + 1 }} / {{ viewer.images.length }}
+            {{ counterText }}
           </p>
         </div>
         <button
@@ -317,6 +336,38 @@ onBeforeUnmount(() => {
           <span v-if="rotation" class="font-mono text-[10.5px] text-white/60">{{ rotation }}°</span>
         </button>
       </header>
+
+      <div
+        v-if="mediaImage || sourceImage"
+        role="group"
+        aria-label="选择图片查看地址"
+        data-vv-viewer-address-mode
+        class="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/20 bg-black/60 p-0.5 text-[11px] backdrop-blur-sm"
+      >
+        <button
+          type="button"
+          data-vv-viewer-address-media
+          :aria-pressed="addressMode === 'media'"
+          class="pointer-events-auto inline-flex h-7 items-center rounded-full px-3 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          :class="addressMode === 'media' ? 'bg-white text-black' : 'text-white/75 hover:bg-white/10 hover:text-white'"
+          title="使用图集中的图片地址"
+          @click="setAddressMode('media')"
+        >
+          图片地址
+        </button>
+        <button
+          type="button"
+          data-vv-viewer-address-source
+          :aria-pressed="addressMode === 'source'"
+          :disabled="!sourceImage"
+          class="pointer-events-auto inline-flex h-7 items-center rounded-full px-3 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:cursor-not-allowed disabled:opacity-40"
+          :class="addressMode === 'source' ? 'bg-white text-black' : 'text-white/75 hover:bg-white/10 hover:text-white'"
+          :title="sourceImage ? '直接查看条目的来源地址' : '这个项目没有保存来源地址'"
+          @click="setAddressMode('source')"
+        >
+          来源地址
+        </button>
+      </div>
 
       <button
         v-if="hasMultiple"

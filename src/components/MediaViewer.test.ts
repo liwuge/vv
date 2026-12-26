@@ -362,4 +362,68 @@ describe('MediaViewer', () => {
     await settle()
     expect(imageEl()?.style.transform).toBe('rotate(0deg)')
   })
+
+  it('switches between gallery image URLs and the item source URL', async () => {
+    mountViewer()
+    store.openImages(galleryItem(), 1)
+    await settle()
+
+    const mediaButton = document.querySelector<HTMLButtonElement>('[data-vv-viewer-address-media]')!
+    const sourceButton = document.querySelector<HTMLButtonElement>('[data-vv-viewer-address-source]')!
+    expect(mediaButton.getAttribute('aria-pressed')).toBe('true')
+    expect(sourceButton.getAttribute('aria-pressed')).toBe('false')
+    expect(sourceButton.disabled).toBe(false)
+
+    click(document.querySelector('[data-vv-viewer-rotate]'))
+    await settle()
+    expect(imageEl()?.style.transform).toBe('rotate(90deg)')
+
+    click(sourceButton)
+    await settle()
+    expect(sourceButton.getAttribute('aria-pressed')).toBe('true')
+    expect(mediaButton.getAttribute('aria-pressed')).toBe('false')
+    expect(imageEl()?.getAttribute('src')).toBe('https://www.instagram.com/p/gallery-demo/')
+    expect(imageEl()?.getAttribute('alt')).toContain('来源地址')
+    expect(counterText()).toBe('来源地址')
+    expect(imageEl()?.style.transform).toBe('rotate(0deg)')
+    expect(document.querySelector('[data-vv-viewer-prev]')).toBeNull()
+    expect(document.querySelector('[data-vv-viewer-next]')).toBeNull()
+
+    pressKey('ArrowRight')
+    await settle()
+    expect(store.index).toBe(1)
+
+    click(mediaButton)
+    await settle()
+    expect(mediaButton.getAttribute('aria-pressed')).toBe('true')
+    expect(imageEl()?.getAttribute('src')).toBe(images[1])
+    expect(counterText()).toBe('2 / 3')
+    expect(document.querySelector('[data-vv-viewer-next]')).not.toBeNull()
+
+    click(sourceButton)
+    await settle()
+    store.close()
+    await settle()
+    store.openImages(galleryItem(), 0)
+    await settle()
+    expect(document.querySelector('[data-vv-viewer-address-media]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(imageEl()?.getAttribute('src')).toBe(images[0])
+  })
+
+  it('disables the source URL option when the item has no source address', async () => {
+    mountViewer()
+    store.openImages(galleryItem({ sourceUrl: '' }), 0)
+    await settle()
+
+    const mediaButton = document.querySelector<HTMLButtonElement>('[data-vv-viewer-address-media]')!
+    const sourceButton = document.querySelector<HTMLButtonElement>('[data-vv-viewer-address-source]')!
+    expect(sourceButton.disabled).toBe(true)
+    expect(sourceButton.getAttribute('title')).toContain('没有保存来源地址')
+    click(sourceButton)
+    await settle()
+
+    expect(mediaButton.getAttribute('aria-pressed')).toBe('true')
+    expect(counterText()).toBe('1 / 3')
+    expect(imageEl()?.getAttribute('src')).toBe(images[0])
+  })
 })
