@@ -929,11 +929,12 @@ onBeforeUnmount(() => {
     :open="ui.settingsOpen"
     title="设置"
     size="lg"
+    content-class="h-[min(88vh,760px)]"
     :icon="Settings"
     :padded="false"
     @update:open="(value) => !value && close()"
   >
-    <div class="grid min-h-0 flex-1 sm:grid-cols-[164px_minmax(0,1fr)]">
+    <div class="grid min-h-0 flex-1 sm:h-full sm:grid-cols-[164px_minmax(0,1fr)]">
       <nav class="flex gap-1 overflow-x-auto border-b border-border bg-muted/25 p-2 sm:flex-col sm:overflow-visible sm:border-r sm:border-b-0" aria-label="设置分类">
         <button
           v-for="entry in visibleTabs"

@@ -45,6 +45,7 @@ const queueActive = computed(() => ui.editorQueue.length > 0)
 const queuePosition = computed(() => ui.editorQueueIndex + 1)
 const queueTotal = computed(() => ui.editorQueue.length)
 const queueItem = computed(() => ui.editorItem)
+const previewCoverUrl = computed(() => form.coverUrl.trim() || queueItem.value?.images?.[0] || '')
 
 /** Stable serialization of every editable field, used to detect unsaved changes. */
 function snapshotForm(): string {
@@ -90,6 +91,13 @@ watch(
     if (open) resetForm(ui.editorItem)
   },
   { immediate: true },
+)
+
+watch(
+  () => form.coverUrl,
+  () => {
+    queueCoverFailed.value = false
+  },
 )
 
 const parsedTags = () => splitList(form.tagsText).map((tag) => tag.replace(/^#+/, '').trim()).filter(Boolean)
@@ -294,24 +302,193 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
     :title="queueActive ? '编辑资源' : ui.editorId ? '编辑项目' : '新建项目'"
     :description="queueActive ? '左右滑动或使用键盘左右方向键切换当前筛选结果中的项目，修改后保存。' : ui.editorId ? '修改资料库中的元数据与媒体地址，保存后立即生效。' : '手动录入项目信息，也可以只保存来源链接稍后整理。'"
     size="lg"
+    :padded="!queueActive"
+    :body-class="queueActive ? 'lg:overflow-hidden' : ''"
+    :content-class="queueActive ? 'h-[min(88vh,900px)] w-[90vw] max-w-none' : ''"
     :icon="ui.editorId ? Pencil : Plus"
     @update:open="(value) => !value && ui.closeEditor()"
   >
     <form
       id="vv-editor-form"
-      class="space-y-5"
+      :class="queueActive ? 'min-h-0 lg:grid lg:h-full lg:grid-cols-[minmax(300px,0.9fr)_minmax(0,1.1fr)]' : ''"
       novalidate
       @submit.prevent="save"
       @pointerdown="onPointerDown"
       @pointerup="onPointerUp"
       @pointercancel="onPointerCancel"
     >
-      <div
+      <aside
         v-if="queueActive && queueItem"
-        data-vv-resource-carousel
-        class="touch-pan-y rounded-[6px] border border-border bg-muted/35 p-3"
+        data-vv-resource-preview
+        aria-label="当前资源预览"
+        class="flex min-h-0 flex-col border-b border-border bg-muted/25 lg:border-r lg:border-b-0"
       >
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex shrink-0 items-center justify-between gap-2 px-4 py-3 sm:px-5">
+          <span class="text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">资源预览</span>
+          <div class="flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground">
+            <span data-vv-editor-position>资源 {{ queuePosition }} / {{ queueTotal }}</span>
+            <span v-if="formDirty" data-vv-editor-dirty class="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">未保存</span>
+          </div>
+        </div>
+
+        <div class="flex min-h-[220px] min-w-0 flex-1 items-center justify-center px-4 sm:px-5 lg:min-h-0 lg:pb-5">
+          <div
+            class="relative flex h-[min(42vh,460px)] w-full items-center justify-center overflow-hidden rounded-[6px] border border-border bg-black lg:h-full"
+            :class="SOURCE_META[queueItem.source].placeholderGradient"
+          >
+            <img
+              v-if="previewCoverUrl && !queueCoverFailed"
+              data-vv-editor-preview-image
+              :src="previewCoverUrl"
+              alt="当前资源的封面预览"
+              class="relative size-full object-contain"
+              draggable="false"
+              @error="queueCoverFailed = true"
+            />
+            <div v-else class="relative flex flex-col items-center gap-2 text-white/80">
+              <SourceIcon :source="queueItem.source" class="size-9" />
+              <span class="text-[11px] font-medium">{{ previewCoverUrl ? '封面加载失败' : '暂未设置封面' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="shrink-0 border-t border-border/70 px-4 py-3.5 sm:px-5">
+          <p class="line-clamp-2 text-[13px] font-medium text-foreground">{{ queueItem.title }}</p>
+          <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <SourceIcon :source="queueItem.source" class="size-3" />
+            <span>{{ SOURCE_META[queueItem.source].label }}</span>
+            <span v-if="queueItem.hidden" class="inline-flex items-center gap-0.5 rounded-[3px] bg-fuchsia-950/80 px-1.5 py-0.5 text-fuchsia-100">
+              <EyeOff class="size-2.5" />已隐藏
+            </span>
+            <span>{{ formDirty ? '有未保存更改' : '已保存' }}</span>
+          </div>
+          <p class="mt-2 text-[11px] leading-[16px] text-muted-foreground">
+            左右滑动或在非输入区域按 ← / → 切换资源；有未保存的修改时会先校验并保存。
+          </p>
+        </div>
+      </aside>
+
+      <div
+        data-vv-editor-fields
+        :class="queueActive ? 'min-w-0 space-y-5 px-4 py-4 sm:px-5 lg:min-h-0 lg:overflow-y-auto lg:px-6 lg:py-5' : 'space-y-5'"
+      >
+
+        <div
+          v-if="formError"
+          class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"
+          role="alert"
+        >
+          <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
+          <span>{{ formError }}</span>
+        </div>
+
+        <section>
+          <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">基本信息</h3>
+          <div class="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
+            <div class="sm:col-span-2">
+              <label for="vv-edit-title" class="mb-1 block text-[12px] font-medium text-foreground">
+                标题 <span class="text-destructive">*</span>
+              </label>
+              <UiInput id="vv-edit-title" v-model="form.title" maxlength="160" placeholder="项目标题" :invalid="Boolean(formError && !form.title.trim())" />
+            </div>
+
+            <div>
+              <label for="vv-edit-source" class="mb-1 block text-[12px] font-medium text-foreground">来源</label>
+              <div class="relative">
+                <SourceIcon :source="form.source" class="pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <UiSelect id="vv-edit-source" v-model="form.source" :options="sourceOptions" class="pl-8" />
+              </div>
+            </div>
+
+            <div>
+              <label for="vv-edit-year" class="mb-1 block text-[12px] font-medium text-foreground">年份</label>
+              <UiInput id="vv-edit-year" v-model="form.yearText" inputmode="numeric" maxlength="4" placeholder="例如 2026" />
+            </div>
+
+            <div>
+              <label for="vv-edit-author" class="mb-1 block text-[12px] font-medium text-foreground">作者 / 发布者</label>
+              <UiInput id="vv-edit-author" v-model="form.author" maxlength="100" placeholder="创作者、工作室或频道" />
+            </div>
+
+            <div>
+              <label for="vv-edit-duration" class="mb-1 block text-[12px] font-medium text-foreground">时长</label>
+              <UiInput id="vv-edit-duration" v-model="form.durationText" placeholder="mm:ss 或 hh:mm:ss" />
+            </div>
+
+            <div class="sm:col-span-2">
+              <label for="vv-edit-performers" class="mb-1 block text-[12px] font-medium text-foreground">出演</label>
+              <UiInput id="vv-edit-performers" v-model="form.performersText" placeholder="多位出演用逗号分隔，例如 Mina Laurent, Elena Voss" />
+              <div v-if="parsedPerformers().length" class="mt-1.5 flex flex-wrap gap-1">
+                <span v-for="name in parsedPerformers()" :key="name" class="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-secondary-foreground">{{ name }}</span>
+              </div>
+            </div>
+
+            <div class="sm:col-span-2">
+              <label for="vv-edit-tags" class="mb-1 block text-[12px] font-medium text-foreground">标签</label>
+              <UiInput id="vv-edit-tags" v-model="form.tagsText" placeholder="用逗号分隔，例如 4K, 剧情, 单人" />
+              <div v-if="parsedTags().length" class="mt-1.5 flex flex-wrap gap-1">
+                <span v-for="tag in parsedTags()" :key="tag" class="rounded-[4px] bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">#{{ tag }}</span>
+              </div>
+            </div>
+
+            <div class="sm:col-span-2">
+              <label for="vv-edit-description" class="mb-1 block text-[12px] font-medium text-foreground">简介</label>
+              <UiTextarea id="vv-edit-description" v-model="form.description" :rows="3" maxlength="800" placeholder="一段简短的内容说明（可选）" />
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">封面与媒体地址</h3>
+          <div class="space-y-3">
+            <div>
+              <label for="vv-edit-source-url" class="mb-1 block text-[12px] font-medium text-foreground">来源地址 / 磁力 URI</label>
+              <UiInput id="vv-edit-source-url" v-model="form.sourceUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://… 或 magnet:?xt=urn:btih:…" />
+            </div>
+            <div>
+              <label for="vv-edit-cover" class="mb-1 block text-[12px] font-medium text-foreground">封面地址</label>
+              <UiInput id="vv-edit-cover" v-model="form.coverUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/cover.jpg 或本地图片地址" />
+            </div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  for="vv-edit-playback"
+                  class="mb-1 block text-[12px] font-medium text-foreground"
+                  title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
+                >播放地址</label>
+                <UiInput
+                  id="vv-edit-playback"
+                  v-model="form.playbackUrl"
+                  class="font-mono text-[12px]"
+                  spellcheck="false"
+                  placeholder="https://…/video.mp4"
+                  title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
+                />
+              </div>
+              <div>
+                <label
+                  for="vv-edit-download"
+                  class="mb-1 block text-[12px] font-medium text-foreground"
+                  title="留空则尝试从来源或播放地址获取"
+                >下载地址</label>
+                <UiInput
+                  id="vv-edit-download"
+                  v-model="form.downloadUrl"
+                  class="font-mono text-[12px]"
+                  spellcheck="false"
+                  placeholder="https://…/video.mp4"
+                  title="留空则尝试从来源或播放地址获取"
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </form>
+
+    <template #footer>
+      <div class="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div v-if="queueActive" class="flex items-center gap-2">
           <UiButton
             variant="outline"
             size="sm"
@@ -323,10 +500,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
             <ChevronLeft class="size-3.5" />
             上一项
           </UiButton>
-          <div class="flex min-w-0 items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
-            <span data-vv-editor-position>资源 {{ queuePosition }} / {{ queueTotal }}</span>
-            <span v-if="formDirty" data-vv-editor-dirty class="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">未保存</span>
-          </div>
           <UiButton
             variant="outline"
             size="sm"
@@ -339,155 +512,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
             <ChevronRight class="size-3.5" />
           </UiButton>
         </div>
-        <div class="mt-3 flex items-center gap-3">
-          <div
-            class="relative h-12 w-20 shrink-0 overflow-hidden rounded-[4px]"
-            :class="SOURCE_META[queueItem.source].placeholderGradient"
-          >
-            <img
-              v-if="queueItem.coverUrl && !queueCoverFailed"
-              :src="queueItem.coverUrl"
-              alt=""
-              class="size-full object-cover"
-              @error="queueCoverFailed = true"
-            />
-            <SourceIcon :source="queueItem.source" class="absolute bottom-1 left-1 size-3.5 text-white/90" />
-          </div>
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-[12.5px] font-medium text-foreground">{{ queueItem.title }}</p>
-            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
-              <span>{{ SOURCE_META[queueItem.source].label }}</span>
-              <span v-if="queueItem.hidden" class="inline-flex items-center gap-0.5 rounded-[3px] bg-fuchsia-950/80 px-1.5 py-0.5 text-fuchsia-100">
-                <EyeOff class="size-2.5" />已隐藏
-              </span>
-              <span>{{ formDirty ? '有未保存更改' : '已保存' }}</span>
-            </div>
-          </div>
+        <div class="ml-auto flex items-center gap-2">
+          <UiButton variant="outline" :disabled="saving" @click="ui.closeEditor()">取消</UiButton>
+          <UiButton :disabled="saving" @click="save()">
+            <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
+            <Plus v-else-if="!ui.editorId" class="size-3.5" />
+            {{ saving ? '保存中…' : ui.editorId ? '保存修改' : '创建项目' }}
+          </UiButton>
         </div>
-        <p class="mt-2 text-[11px] leading-[16px] text-muted-foreground">
-          左右滑动或在非输入区域按 ← / → 切换资源；有未保存的修改时会先校验并保存。
-        </p>
       </div>
-
-      <div
-        v-if="formError"
-        class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"
-        role="alert"
-      >
-        <CircleAlert class="mt-0.5 size-3.5 shrink-0" />
-        <span>{{ formError }}</span>
-      </div>
-
-      <section>
-        <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">基本信息</h3>
-        <div class="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
-          <div class="sm:col-span-2">
-            <label for="vv-edit-title" class="mb-1 block text-[12px] font-medium text-foreground">
-              标题 <span class="text-destructive">*</span>
-            </label>
-            <UiInput id="vv-edit-title" v-model="form.title" maxlength="160" placeholder="项目标题" :invalid="Boolean(formError && !form.title.trim())" />
-          </div>
-
-          <div>
-            <label for="vv-edit-source" class="mb-1 block text-[12px] font-medium text-foreground">来源</label>
-            <div class="relative">
-              <SourceIcon :source="form.source" class="pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <UiSelect id="vv-edit-source" v-model="form.source" :options="sourceOptions" class="pl-8" />
-            </div>
-          </div>
-
-          <div>
-            <label for="vv-edit-year" class="mb-1 block text-[12px] font-medium text-foreground">年份</label>
-            <UiInput id="vv-edit-year" v-model="form.yearText" inputmode="numeric" maxlength="4" placeholder="例如 2026" />
-          </div>
-
-          <div>
-            <label for="vv-edit-author" class="mb-1 block text-[12px] font-medium text-foreground">作者 / 发布者</label>
-            <UiInput id="vv-edit-author" v-model="form.author" maxlength="100" placeholder="创作者、工作室或频道" />
-          </div>
-
-          <div>
-            <label for="vv-edit-duration" class="mb-1 block text-[12px] font-medium text-foreground">时长</label>
-            <UiInput id="vv-edit-duration" v-model="form.durationText" placeholder="mm:ss 或 hh:mm:ss" />
-          </div>
-
-          <div class="sm:col-span-2">
-            <label for="vv-edit-performers" class="mb-1 block text-[12px] font-medium text-foreground">出演</label>
-            <UiInput id="vv-edit-performers" v-model="form.performersText" placeholder="多位出演用逗号分隔，例如 Mina Laurent, Elena Voss" />
-            <div v-if="parsedPerformers().length" class="mt-1.5 flex flex-wrap gap-1">
-              <span v-for="name in parsedPerformers()" :key="name" class="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-secondary-foreground">{{ name }}</span>
-            </div>
-          </div>
-
-          <div class="sm:col-span-2">
-            <label for="vv-edit-tags" class="mb-1 block text-[12px] font-medium text-foreground">标签</label>
-            <UiInput id="vv-edit-tags" v-model="form.tagsText" placeholder="用逗号分隔，例如 4K, 剧情, 单人" />
-            <div v-if="parsedTags().length" class="mt-1.5 flex flex-wrap gap-1">
-              <span v-for="tag in parsedTags()" :key="tag" class="rounded-[4px] bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">#{{ tag }}</span>
-            </div>
-          </div>
-
-          <div class="sm:col-span-2">
-            <label for="vv-edit-description" class="mb-1 block text-[12px] font-medium text-foreground">简介</label>
-            <UiTextarea id="vv-edit-description" v-model="form.description" :rows="3" maxlength="800" placeholder="一段简短的内容说明（可选）" />
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h3 class="mb-2.5 text-[11px] font-semibold tracking-[0.07em] text-muted-foreground uppercase">封面与媒体地址</h3>
-        <div class="space-y-3">
-          <div>
-            <label for="vv-edit-source-url" class="mb-1 block text-[12px] font-medium text-foreground">来源地址 / 磁力 URI</label>
-            <UiInput id="vv-edit-source-url" v-model="form.sourceUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://… 或 magnet:?xt=urn:btih:…" />
-          </div>
-          <div>
-            <label for="vv-edit-cover" class="mb-1 block text-[12px] font-medium text-foreground">封面地址</label>
-            <UiInput id="vv-edit-cover" v-model="form.coverUrl" class="font-mono text-[12px]" spellcheck="false" placeholder="https://…/cover.jpg 或本地图片地址" />
-          </div>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                for="vv-edit-playback"
-                class="mb-1 block text-[12px] font-medium text-foreground"
-                title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
-              >播放地址</label>
-              <UiInput
-                id="vv-edit-playback"
-                v-model="form.playbackUrl"
-                class="font-mono text-[12px]"
-                spellcheck="false"
-                placeholder="https://…/video.mp4"
-                title="支持 MP4 / WebM 直链与 HLS（.m3u8）"
-              />
-            </div>
-            <div>
-              <label
-                for="vv-edit-download"
-                class="mb-1 block text-[12px] font-medium text-foreground"
-                title="留空则尝试从来源或播放地址获取"
-              >下载地址</label>
-              <UiInput
-                id="vv-edit-download"
-                v-model="form.downloadUrl"
-                class="font-mono text-[12px]"
-                spellcheck="false"
-                placeholder="https://…/video.mp4"
-                title="留空则尝试从来源或播放地址获取"
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-    </form>
-
-    <template #footer>
-      <UiButton variant="outline" :disabled="saving" @click="ui.closeEditor()">取消</UiButton>
-      <UiButton :disabled="saving" @click="save()">
-        <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
-        <Plus v-else-if="!ui.editorId" class="size-3.5" />
-        {{ saving ? '保存中…' : ui.editorId ? '保存修改' : '创建项目' }}
-      </UiButton>
     </template>
   </BaseDialog>
 </template>

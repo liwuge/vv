@@ -22,6 +22,7 @@ const props = withDefaults(
     icon?: Component
     padded?: boolean
     bodyClass?: string
+    contentClass?: string
     hideHeader?: boolean
     preventOutsideDismiss?: boolean
     /** When false the dialog stays visually on top of the page but no longer traps focus (used while a full-screen viewer sits above it). */
@@ -31,6 +32,7 @@ const props = withDefaults(
     size: 'md',
     padded: true,
     bodyClass: '',
+    contentClass: '',
     hideHeader: false,
     preventOutsideDismiss: false,
     modal: true,
@@ -86,6 +88,7 @@ function onFocusOutside(event: Event): void {
                   widthClass,
                   props.hideHeader ? 'max-h-[92vh]' : 'max-h-[min(88vh,900px)]',
                 ],
+            props.contentClass,
           )
         "
       >

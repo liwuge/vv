@@ -35,7 +35,7 @@ async function settle(rounds = 8): Promise<void> {
   }
 }
 
-function makeItem(id: string, title: string, tags: string[]): MediaItem {
+function makeItem(id: string, title: string, tags: string[], extra: Partial<MediaItem> = {}): MediaItem {
   return createMediaItem({
     id,
     title,
@@ -44,11 +44,12 @@ function makeItem(id: string, title: string, tags: string[]): MediaItem {
     tags,
     addedAt: '2026-12-24T00:00:00.000Z',
     updatedAt: '2026-12-24T00:00:00.000Z',
+    ...extra,
   })
 }
 
 const initialItems = () => [
-  makeItem('a', 'Alpha Clip', ['ins']),
+  makeItem('a', 'Alpha Clip', ['ins'], { images: ['https://example.test/alpha-gallery-first.jpg'] }),
   makeItem('b', 'Beta Clip', ['ins']),
   makeItem('c', 'Gamma Clip', ['daily']),
 ]
@@ -75,11 +76,12 @@ function position(): string {
   return document.querySelector('[data-vv-editor-position]')?.textContent?.trim() || ''
 }
 
-async function mountEditor(startId?: string): Promise<void> {
+async function mountEditor(startId?: string, openQueue = true): Promise<void> {
   const ui = useUiStore()
   ui.toggleFacet('tags', 'ins')
   await nextTick()
-  ui.openResourceEditor(startId)
+  if (openQueue) ui.openResourceEditor(startId)
+  else ui.openEditor(startId || 'a')
   host = document.createElement('div')
   document.body.appendChild(host)
   app = createApp(MediaEditorDialog)
@@ -177,5 +179,57 @@ describe('MediaEditorDialog resource carousel', () => {
     expect(position()).toBe('资源 1 / 2')
     expect(input('#vv-edit-title').value).toBe('Alpha Saved')
     expect(useLibraryStore().getItem('a')?.title).toBe('Alpha Saved')
+  })
+})
+
+describe('MediaEditorDialog wide resource layout', () => {
+  it('uses a 90vw split layout for the resource queue and keeps navigation beside save in the footer', async () => {
+    await mountEditor()
+    const dialog = document.querySelector<HTMLElement>('.vv-dialog-content')!
+    expect(dialog.classList.contains('w-[90vw]')).toBe(true)
+    expect(dialog.classList.contains('max-w-none')).toBe(true)
+    expect(dialog.classList.contains('h-[min(88vh,900px)]')).toBe(true)
+
+    const form = document.querySelector<HTMLFormElement>('#vv-editor-form')!
+    const preview = document.querySelector<HTMLElement>('[data-vv-resource-preview]')!
+    const fields = document.querySelector<HTMLElement>('[data-vv-editor-fields]')!
+    expect(form.classList.contains('lg:grid')).toBe(true)
+    expect(Array.from(form.children).indexOf(preview)).toBeLessThan(Array.from(form.children).indexOf(fields))
+    expect(fields.contains(document.querySelector('#vv-edit-title'))).toBe(true)
+    expect(preview.contains(document.querySelector('#vv-edit-title'))).toBe(false)
+
+    const footer = dialog.querySelector('footer')!
+    expect(footer.querySelector('[data-vv-editor-prev]')?.textContent).toContain('上一项')
+    expect(footer.querySelector('[data-vv-editor-next]')?.textContent).toContain('下一项')
+    expect(footer.textContent).toContain('保存修改')
+    expect(preview.querySelector('[data-vv-editor-prev]')).toBeNull()
+    expect(preview.querySelector('[data-vv-editor-position]')?.textContent?.trim()).toBe('资源 1 / 2')
+  })
+
+  it('previews the editable cover, falls back to the first gallery image, and resets a failed image', async () => {
+    await mountEditor()
+    const image = () => document.querySelector<HTMLImageElement>('[data-vv-editor-preview-image]')
+    expect(image()?.getAttribute('src')).toBe('https://example.test/alpha-gallery-first.jpg')
+
+    setInput('#vv-edit-cover', 'https://example.test/new-cover.png')
+    await nextTick()
+    expect(image()?.getAttribute('src')).toBe('https://example.test/new-cover.png')
+
+    image()!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(document.querySelector('[data-vv-resource-preview]')?.textContent).toContain('封面加载失败')
+
+    setInput('#vv-edit-cover', 'https://example.test/recovered.png')
+    await nextTick()
+    expect(image()?.getAttribute('src')).toBe('https://example.test/recovered.png')
+  })
+
+  it('keeps the compact dialog for editing a single item outside the resource queue', async () => {
+    await mountEditor('a', false)
+    const dialog = document.querySelector<HTMLElement>('.vv-dialog-content')!
+    expect(dialog.classList.contains('w-[90vw]')).toBe(false)
+    expect(document.querySelector('[data-vv-resource-preview]')).toBeNull()
+    expect(document.querySelector('[data-vv-editor-prev]')).toBeNull()
+    expect(input('#vv-edit-title').value).toBe('Alpha Clip')
   })
 })

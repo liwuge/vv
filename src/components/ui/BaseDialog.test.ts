@@ -66,6 +66,13 @@ describe('BaseDialog', () => {
     expect(document.querySelector('.vv-dialog-overlay')).not.toBeNull()
   })
 
+  it('applies a caller-provided sizing class to the dialog surface', async () => {
+    const content = await mountDialog({ contentClass: 'h-[min(88vh,760px)]' })
+
+    expect(content.classList.contains('h-[min(88vh,760px)]')).toBe(true)
+    expect(content.querySelector('.test-body')?.closest('div')?.classList.contains('h-[min(88vh,760px)]')).toBe(false)
+  })
+
   it('keeps the description accessible without rendering helper copy in the header', async () => {
     const content = await mountDialog({ description: '这是一段仅供读屏器读取的描述。' })
 

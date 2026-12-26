@@ -720,3 +720,24 @@ describe('SettingsDialog inline video loading', () => {
     expect(document.querySelector('[data-vv-video-load-mode="click"]')?.getAttribute('aria-checked')).toBe('true')
   })
 })
+
+describe('SettingsDialog layout', () => {
+  it('keeps a fixed responsive height across tabs', async () => {
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('appearance')
+    await settle()
+
+    const surface = document.querySelector<HTMLElement>('.vv-dialog-content')!
+    const layout = surface.querySelector('nav[aria-label="设置分类"]')!.parentElement!
+    const panel = document.querySelector<HTMLElement>('[data-vv-settings-tab="downloads"]')!
+    expect(surface.classList.contains('h-[min(88vh,760px)]')).toBe(true)
+    expect(layout.classList.contains('sm:h-full')).toBe(true)
+
+    panel.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+    expect(panel.getAttribute('aria-current')).toBe('page')
+    expect(surface.classList.contains('h-[min(88vh,760px)]')).toBe(true)
+    expect(surface.querySelector('nav[aria-label="设置分类"]')!.parentElement).toBe(layout)
+  })
+})
