@@ -22,6 +22,7 @@ vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import MediaDetailDialog from './MediaDetailDialog.vue'
 import DeleteConfirmDialog from './DeleteConfirmDialog.vue'
+import PlayerDialog from './PlayerDialog.vue'
 import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -78,7 +79,7 @@ async function settle(rounds = 6): Promise<void> {
   }
 }
 
-async function mountDialog(items: MediaItem[], withDeleteConfirm = false): Promise<void> {
+async function mountDialog(items: MediaItem[], withDeleteConfirm = false, withPlayer = false): Promise<void> {
   backend.loadLibrary.mockResolvedValue(items)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -86,10 +87,15 @@ async function mountDialog(items: MediaItem[], withDeleteConfirm = false): Promi
   setActivePinia(pinia)
   await useLibraryStore().init()
   await useSettingsStore().init()
-  const root = withDeleteConfirm
+  const root = withDeleteConfirm || withPlayer
     ? defineComponent({
-        name: 'DeleteFlowRoot',
-        setup: () => () => h('div', [h(MediaDetailDialog), h(DeleteConfirmDialog)]),
+        name: 'DetailFlowRoot',
+        setup: () => () =>
+          h('div', [
+            h(MediaDetailDialog),
+            ...(withDeleteConfirm ? [h(DeleteConfirmDialog)] : []),
+            ...(withPlayer ? [h(PlayerDialog)] : []),
+          ]),
       })
     : MediaDetailDialog
   const app = createApp(root)
@@ -547,5 +553,96 @@ describe('MediaDetailDialog deletion hands off to the shared confirm dialog', ()
     expect(backend.deleteLocalFile).toHaveBeenCalledWith('/Downloads/clip.mp4')
     expect(useLibraryStore().getItem(item.id)).toBeUndefined()
     expect(useToastStore().messages.at(-1)?.message).toBe('项目已从资料库移除，本地文件已删除')
+  })
+})
+
+describe('MediaDetailDialog fullscreen video handoff', () => {
+  it('moves the already loaded inline video into the fullscreen player without reloading', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const item = makeItem({
+      id: 'handoff-http',
+      title: 'Handoff clip',
+      source: 'web',
+      sourceUrl: 'https://example.com/watch',
+      playbackUrl: 'https://cdn.example/handoff.mp4',
+    })
+    await mountDialog([item], false, true)
+    const ui = useUiStore()
+    ui.openDetail(item.id)
+    await settle()
+
+    click(document.querySelector('[data-vv-inline-play]')!)
+    await settle(10)
+    const inline = document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')!
+    expect(inline).not.toBeNull()
+    expect(inline.getAttribute('src')).toBe('https://cdn.example/handoff.mp4')
+    inline.currentTime = 12.5
+    expect(inline.currentTime).toBe(12.5)
+    Object.defineProperty(inline, 'paused', { configurable: true, value: false })
+
+    const stage = document.querySelector<HTMLElement>('[data-vv-inline-stage]')!
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 450 })
+    click(document.querySelector('[data-vv-inline-rotate]')!)
+    await nextTick()
+    expect(inline.style.transform).toContain('rotate(90deg)')
+
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load')
+    const playCallsBefore = play.mock.calls.length
+    click(document.querySelector('[data-vv-inline-fullscreen]')!)
+    await settle(14)
+
+    expect(ui.detailId).toBeNull()
+    expect(ui.playerId).toBe('handoff-http')
+    expect(document.querySelector('[data-vv-player-handoff-host]')).not.toBeNull()
+    const stageVideo = document.querySelector<HTMLVideoElement>('[data-vv-player-stage] video')
+    expect(stageVideo).toBe(inline)
+    expect(stageVideo?.getAttribute('src')).toBe('https://cdn.example/handoff.mp4')
+    expect(stageVideo?.currentTime).toBe(12.5)
+    expect(stageVideo?.style.transform).toContain('rotate(90deg)')
+    expect(document.querySelector('[data-vv-player-rotate]')?.textContent).toContain('90°')
+    expect(load).not.toHaveBeenCalled()
+    expect(backend.getHlsProxyUrl).not.toHaveBeenCalled()
+    expect(play.mock.calls.length).toBeGreaterThan(playCallsBefore)
+  })
+
+  it('keeps the HLS proxy session when moving a native HLS inline video to fullscreen', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type: string) =>
+      type === 'application/vnd.apple.mpegurl' ? 'maybe' : '',
+    )
+    backend.getHlsProxyUrl.mockResolvedValue('http://127.0.0.1:5000/hls/one.m3u8')
+    backend.loadSettings.mockResolvedValue({ videoLoadMode: 'detail' })
+    const item = makeItem({
+      id: 'handoff-hls',
+      title: 'HLS handoff clip',
+      source: 'missav',
+      sourceUrl: 'https://missav.media/cn/abc-123',
+      playbackUrl: 'https://cdn.example/master.m3u8',
+    })
+    await mountDialog([item], false, true)
+    const ui = useUiStore()
+    ui.openDetail(item.id)
+    await settle(12)
+
+    const inline = document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')!
+    expect(inline).not.toBeNull()
+    expect(inline.getAttribute('src')).toBe('http://127.0.0.1:5000/hls/one.m3u8')
+    expect(backend.getHlsProxyUrl).toHaveBeenCalledTimes(1)
+    expect(backend.getHlsProxyUrl).toHaveBeenCalledWith(
+      'https://cdn.example/master.m3u8',
+      'missav',
+      'https://missav.media/cn/abc-123',
+    )
+
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load')
+    click(document.querySelector('[data-vv-inline-fullscreen]')!)
+    await settle(14)
+
+    const stageVideo = document.querySelector<HTMLVideoElement>('[data-vv-player-stage] video')
+    expect(stageVideo).toBe(inline)
+    expect(stageVideo?.getAttribute('src')).toBe('http://127.0.0.1:5000/hls/one.m3u8')
+    expect(load).not.toHaveBeenCalled()
+    expect(backend.getHlsProxyUrl).toHaveBeenCalledTimes(1)
   })
 })

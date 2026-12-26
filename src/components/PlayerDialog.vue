@@ -15,6 +15,7 @@ import Hls from 'hls.js'
 import type { MediaItem } from '@/lib/types'
 import { SOURCE_META, canDownloadMediaItem, isDirectVideoUrl, isHlsUrl, parseMagnet } from '@/lib/sources'
 import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media-rotation'
+import { takeVideoHandoff } from '@/lib/video-handoff'
 import { getBackend } from '@/lib/backend'
 import { errorMessage } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
@@ -49,6 +50,9 @@ const playbackKind = ref<PlaybackKind>('')
 const resolvedUrl = ref('')
 const originalUrl = ref('')
 const addressMode = ref<AddressMode>('media')
+const handoffVideo = ref<HTMLVideoElement | null>(null)
+const handoffHostEl = ref<HTMLElement | null>(null)
+let handoffCleanup: (() => void) | null = null
 
 let hls: Hls | null = null
 let setupToken = 0
@@ -74,6 +78,10 @@ function isLocalSource(url: string): boolean {
 }
 
 function teardown(): void {
+  if (handoffCleanup) {
+    handoffCleanup()
+    handoffCleanup = null
+  }
   if (hls) {
     hls.destroy()
     hls = null
@@ -84,6 +92,107 @@ function teardown(): void {
     video.removeAttribute('src')
     video.load()
   }
+  handoffVideo.value = null
+}
+
+/** Apply the player's fitted/rotated video geometry to the adopted element. */
+function applyVideoStyle(video: HTMLVideoElement, style: Record<string, string>): void {
+  video.style.position = style.position ?? ''
+  video.style.left = style.left ?? ''
+  video.style.top = style.top ?? ''
+  video.style.maxWidth = style.maxWidth ?? ''
+  video.style.maxHeight = style.maxHeight ?? ''
+  video.style.width = style.width ?? ''
+  video.style.height = style.height ?? ''
+  video.style.transform = style.transform ?? ''
+}
+
+watch(videoStyle, (style) => {
+  if (handoffVideo.value && videoEl.value === handoffVideo.value) applyVideoStyle(handoffVideo.value, style)
+})
+
+/** Re-attach state listeners when the inline <video> is moved into this stage. */
+function bindHandoffVideo(video: HTMLVideoElement): void {
+  handoffCleanup?.()
+  const onMetadata = () => { loading.value = false }
+  const onCanPlay = () => { loading.value = false }
+  const onPlaying = () => { loading.value = false }
+  const onWaiting = () => { loading.value = true }
+  const onError = () => onVideoError()
+  video.addEventListener('loadedmetadata', onMetadata)
+  video.addEventListener('canplay', onCanPlay)
+  video.addEventListener('playing', onPlaying)
+  video.addEventListener('waiting', onWaiting)
+  video.addEventListener('error', onError)
+  handoffCleanup = () => {
+    video.removeEventListener('loadedmetadata', onMetadata)
+    video.removeEventListener('canplay', onCanPlay)
+    video.removeEventListener('playing', onPlaying)
+    video.removeEventListener('waiting', onWaiting)
+    video.removeEventListener('error', onError)
+  }
+}
+
+/** Move the already-loaded inline video into the fullscreen stage unchanged. */
+async function adoptVideoHandoff(
+  handoff: NonNullable<ReturnType<typeof takeVideoHandoff>>,
+  current: MediaItem,
+  token: number,
+): Promise<void> {
+  originalUrl.value = handoff.originalUrl
+  resolvedUrl.value = handoff.resolvedUrl
+  playbackKind.value = handoff.playbackKind
+  rotation.value = handoff.rotation
+  loading.value = handoff.loading
+  error.value = ''
+  localUnsupported.value = false
+  hls = handoff.hls
+  handoffVideo.value = handoff.video
+  await nextTick()
+  if (token !== setupToken) return
+  const host = handoffHostEl.value
+  const video = handoff.video
+  if (!host) {
+    error.value = '播放器尚未准备好，请重新打开后再试。'
+    return
+  }
+  video.className = 'size-full object-contain outline-none'
+  video.controls = true
+  video.playsInline = true
+  video.setAttribute('playsinline', '')
+  video.setAttribute('preload', 'metadata')
+  const poster = current.coverUrl && !current.coverUrl.startsWith('/') ? current.coverUrl : ''
+  if (poster) video.setAttribute('poster', poster)
+  else video.removeAttribute('poster')
+  video.setAttribute('aria-label', `${current.title} 视频播放器`)
+  host.replaceChildren(video)
+  videoEl.value = video
+  applyVideoStyle(video, videoStyle.value)
+  bindHandoffVideo(video)
+
+  if (hls) {
+    const instance = hls
+    instance.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal || token !== setupToken) return
+      loading.value = false
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        error.value = '网络错误：无法加载 HLS 视频流。地址可能已失效或不允许跨域访问。'
+      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        error.value = 'HLS 视频解码失败。可以重试，或改用外部播放器打开。'
+      } else {
+        error.value = 'HLS 播放器无法继续读取该视频流。'
+      }
+      instance.destroy()
+      if (hls === instance) hls = null
+    })
+    instance.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (token !== setupToken) return
+      loading.value = false
+    })
+  }
+
+  if (token !== setupToken) return
+  if (handoff.shouldPlay) void startPlayback(video, token)
 }
 
 function resetState(): void {
@@ -146,6 +255,15 @@ async function setupSource(): Promise<void> {
   if (!ui.playerOpen || !current) {
     teardown()
     resetState()
+    return
+  }
+
+  // 从详情页内嵌播放器进入全屏：直接接管同一个 <video> 和 Hls 实例，
+  // 不重新请求地址、不重建或 load() 视频，因此播放进度无缝延续。
+  const handoff = takeVideoHandoff(current.id)
+  if (handoff) {
+    addressMode.value = 'media'
+    await adoptVideoHandoff(handoff, current, token)
     return
   }
 
@@ -435,7 +553,7 @@ onBeforeUnmount(() => {
 
       <div ref="stageEl" class="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-black" data-vv-player-stage>
         <video
-          v-if="!error && !emptyReason"
+          v-if="!handoffVideo && !error && !emptyReason"
           ref="videoEl"
           class="size-full object-contain outline-none"
           :style="videoStyle"
@@ -450,6 +568,12 @@ onBeforeUnmount(() => {
           @waiting="loading = true"
           @error="onVideoError"
         ></video>
+        <div
+          v-if="handoffVideo"
+          ref="handoffHostEl"
+          class="absolute inset-0 flex items-center justify-center"
+          data-vv-player-handoff-host
+        />
 
         <div
           v-if="emptyReason"

@@ -31,6 +31,7 @@ import {
 } from '@/lib/sources'
 import { clampPercent, errorMessage, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
 import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media-rotation'
+import { clearVideoHandoff, setVideoHandoff } from '@/lib/video-handoff'
 import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -146,7 +147,29 @@ function jobTitle(job: DownloadJob): string {
 
 function playFromDetail(): void {
   if (!item.value || !playable.value) return
-  const id = item.value.id
+  const current = item.value
+  const id = current.id
+  const video = inlineVideoEl.value
+  if (video && inlineActivated.value && !inlineError.value && inlineRawUrl.value) {
+    // 小窗已经把同一个 <video>（以及 Hls.js 实例）准备好了：移交给全屏播放器，
+    // 不重建元素、不重设 src、不调用 load()，保留播放进度和旋转角度。
+    const raw = inlineRawUrl.value
+    const local = inlineIsLocalSource(raw)
+    const playbackKind: 'hls' | 'http' | 'local' = local ? 'local' : isHlsUrl(raw) ? 'hls' : 'http'
+    setVideoHandoff({
+      itemId: id,
+      video,
+      hls: inlineHls,
+      playbackKind,
+      originalUrl: raw,
+      resolvedUrl: inlineResolvedUrl.value || raw,
+      rotation: inlineRotation.value,
+      shouldPlay: !video.paused || inlineLoading.value,
+      loading: inlineLoading.value,
+    })
+    inlineHandedOff = true
+    inlineHls = null
+  }
   resetDialogState()
   ui.closeDetail()
   ui.openPlayer(id)
@@ -274,7 +297,9 @@ const inlineLoading = ref(false)
 const inlineError = ref('')
 const inlineActivated = ref(false)
 let inlineHls: Hls | null = null
+let inlineHandedOff = false
 let inlineSetupToken = 0
+const inlineResolvedUrl = ref('')
 const inlineRotation = ref<QuarterTurn>(0)
 const inlineStageEl = ref<HTMLElement | null>(null)
 const inlineStageSize = ref({ width: 0, height: 0 })
@@ -344,6 +369,7 @@ function teardownInlineVideo(): void {
 function resetInlineState(): void {
   inlineLoading.value = false
   inlineError.value = ''
+  inlineResolvedUrl.value = ''
 }
 
 async function setupInlineVideo(autoPlay = false): Promise<void> {
@@ -382,6 +408,7 @@ async function setupInlineVideo(autoPlay = false): Promise<void> {
         return
       }
       if (token !== inlineSetupToken) return
+      inlineResolvedUrl.value = proxied
       const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
       if (!nativeHls && Hls.isSupported()) {
         const instance = new Hls({ enableWorker: true, capLevelToPlayerSize: true })
@@ -427,6 +454,7 @@ async function setupInlineVideo(autoPlay = false): Promise<void> {
       src = convertFileSrc(localPath)
     }
     if (token !== inlineSetupToken) return
+    inlineResolvedUrl.value = src
     video.src = src
     video.load()
     if (autoPlay) void startInlinePlayback(video, token)
@@ -519,19 +547,33 @@ function deleteFromDetail(): void {
 watch(
   () => [ui.detailOpen, item.value?.id, item.value?.sourceUrl, item.value?.source, inlineRawUrl.value] as const,
   async ([open]) => {
+    const handedOff = inlineHandedOff
     inlineSetupToken += 1
     inlineActivated.value = false
     inlineRotation.value = 0
     inlineStageSize.value = { width: 0, height: 0 }
     downloadStartError.value = ''
-    teardownInlineVideo()
+    if (handedOff) {
+      // The <video> now belongs to the fullscreen player; do not pause or unload it.
+      inlineHls = null
+      inlineVideoEl.value = null
+    } else {
+      teardownInlineVideo()
+    }
     resetInlineState()
-    if (!open || inlineLoadMode.value !== 'detail') return
-    // 设置为“打开详情页时加载”时保留原有自动加载行为。
-    inlineActivated.value = true
-    await nextTick()
-    if (!ui.detailOpen || !item.value) return
-    await setupInlineVideo()
+    if (open) {
+      inlineHandedOff = false
+      clearVideoHandoff()
+      if (inlineLoadMode.value !== 'detail') return
+      // 设置为“打开详情页时加载”时保留原有自动加载行为。
+      inlineActivated.value = true
+      await nextTick()
+      if (!ui.detailOpen || !item.value) return
+      await setupInlineVideo()
+      return
+    }
+    // Keep a pending handoff for the fullscreen player until it adopts the video.
+    if (!handedOff) clearVideoHandoff()
   },
   { immediate: true, flush: 'post' },
 )
