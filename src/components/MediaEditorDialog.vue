@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
-import { CircleAlert, LoaderCircle, Pencil, Plus } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ChevronLeft, ChevronRight, CircleAlert, EyeOff, LoaderCircle, Pencil, Plus } from '@lucide/vue'
 import type { MediaItem, SourceId } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import { SOURCE_META, isDirectVideoUrl, isHlsUrl, isHttpUrl, normalizeLinkInput, parseMagnet } from '@/lib/sources'
@@ -38,6 +38,32 @@ const form = reactive({
 
 const formError = ref('')
 const saving = ref(false)
+const queueCoverFailed = ref(false)
+const baselineJson = ref('')
+
+const queueActive = computed(() => ui.editorQueue.length > 0)
+const queuePosition = computed(() => ui.editorQueueIndex + 1)
+const queueTotal = computed(() => ui.editorQueue.length)
+const queueItem = computed(() => ui.editorItem)
+
+/** Stable serialization of every editable field, used to detect unsaved changes. */
+function snapshotForm(): string {
+  return JSON.stringify([
+    form.title,
+    form.source,
+    form.sourceUrl,
+    form.author,
+    form.performersText,
+    form.tagsText,
+    form.durationText,
+    form.yearText,
+    form.description,
+    form.coverUrl,
+    form.playbackUrl,
+    form.downloadUrl,
+  ])
+}
+const formDirty = computed(() => snapshotForm() !== baselineJson.value)
 
 function resetForm(item?: MediaItem): void {
   form.title = item?.title || ''
@@ -54,6 +80,8 @@ function resetForm(item?: MediaItem): void {
   form.downloadUrl = item?.downloadUrl || ''
   formError.value = ''
   saving.value = false
+  queueCoverFailed.value = false
+  baselineJson.value = snapshotForm()
 }
 
 watch(
@@ -80,11 +108,11 @@ function validateHttp(value: string, label: string, allowRelative = false): stri
   }
 }
 
-async function save() {
+async function persist(): Promise<boolean> {
   const title = form.title.trim()
   if (!title) {
     formError.value = '请填写项目标题'
-    return
+    return false
   }
 
   const rawSourceUrl = normalizeLinkInput(form.sourceUrl.trim())
@@ -92,32 +120,32 @@ async function save() {
     if (/^magnet:/i.test(rawSourceUrl)) {
       if (!parseMagnet(rawSourceUrl)) {
         formError.value = '磁力链接缺少合法的 btih 哈希'
-        return
+        return false
       }
     } else if (!/^https?:\/\//i.test(rawSourceUrl)) {
       formError.value = '来源地址需要是 http(s) 链接或 magnet 磁力链接'
-      return
+      return false
     }
   }
 
   const coverError = validateHttp(form.coverUrl, '封面地址', true)
   if (coverError) {
     formError.value = coverError
-    return
+    return false
   }
   const playbackError = validateHttp(form.playbackUrl, '播放地址')
   if (playbackError) {
     formError.value = playbackError
-    return
+    return false
   }
   const downloadError = validateHttp(form.downloadUrl, '下载地址')
   if (downloadError) {
     formError.value = downloadError
-    return
+    return false
   }
   if (isHlsUrl(form.downloadUrl)) {
     formError.value = 'HLS 播放列表（.m3u8）不支持直接下载，请仅填写播放地址'
-    return
+    return false
   }
 
   let durationSec: number | undefined
@@ -125,7 +153,7 @@ async function save() {
     durationSec = parseDurationInput(form.durationText)
     if (!durationSec) {
       formError.value = '时长格式不正确，请输入 mm:ss 或 hh:mm:ss'
-      return
+      return false
     }
   }
 
@@ -133,12 +161,12 @@ async function save() {
   if (form.yearText.trim()) {
     if (!/^\d{4}$/.test(form.yearText.trim())) {
       formError.value = '年份应为四位数字，例如 2026'
-      return
+      return false
     }
     year = Number(form.yearText.trim())
     if (year < 1900 || year > 2100) {
       formError.value = '年份需在 1900 到 2100 之间'
-      return
+      return false
     }
   }
 
@@ -163,7 +191,7 @@ async function save() {
       const updated = await ui.updateCatalogItem(ui.editorId, common)
       if (!updated) {
         formError.value = '项目已不存在或当前暂时无法更新，请重试'
-        return
+        return false
       }
       toast.success(updated.hidden ? '已隐藏项目信息已更新' : '项目信息已更新')
     } else {
@@ -183,25 +211,164 @@ async function save() {
         toast.info('未填写封面地址，将使用来源配色的占位封面')
       }
     }
-    ui.closeEditor()
+    baselineJson.value = snapshotForm()
+    return true
   } catch (error) {
     formError.value = error instanceof Error ? error.message : '保存失败'
+    return false
   } finally {
     saving.value = false
   }
 }
+
+async function save(): Promise<void> {
+  const saved = await persist()
+  if (!saved) return
+  if (queueActive.value) return
+  ui.closeEditor()
+}
+
+let pointerStart: { x: number; y: number } | null = null
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(target.closest('input, textarea, select, button, a, [contenteditable="true"]'))
+}
+
+/** Move one resource in the filtered carousel, saving pending edits first. */
+async function navigate(delta: number): Promise<void> {
+  if (saving.value) return
+  const index = ui.editorQueueIndex
+  const next = index + delta
+  if (index < 0 || next < 0 || next >= ui.editorQueue.length) return
+  if (formDirty.value) {
+    const saved = await persist()
+    if (!saved) return
+    if (delta === 0) return
+  }
+  pointerStart = null
+  ui.stepEditor(delta)
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!queueActive.value || saving.value) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  if (isEditableTarget(event.target)) return
+  pointerStart = { x: event.clientX, y: event.clientY }
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!pointerStart) return
+  const dx = event.clientX - pointerStart.x
+  const dy = event.clientY - pointerStart.y
+  pointerStart = null
+  if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy)) {
+    void navigate(dx < 0 ? 1 : -1)
+  }
+}
+
+function onPointerCancel(): void {
+  pointerStart = null
+}
+
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (!ui.editorOpen || !queueActive.value || saving.value) return
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+  if (isEditableTarget(event.target)) return
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    void navigate(-1)
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    void navigate(1)
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onWindowKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 </script>
 
 <template>
   <BaseDialog
     :open="ui.editorOpen"
-    :title="ui.editorId ? '编辑项目' : '新建项目'"
-    :description="ui.editorId ? '修改资料库中的元数据与媒体地址，保存后立即生效。' : '手动录入项目信息，也可以只保存来源链接稍后整理。'"
+    :title="queueActive ? '编辑资源' : ui.editorId ? '编辑项目' : '新建项目'"
+    :description="queueActive ? '左右滑动或使用键盘左右方向键切换当前筛选结果中的项目，修改后保存。' : ui.editorId ? '修改资料库中的元数据与媒体地址，保存后立即生效。' : '手动录入项目信息，也可以只保存来源链接稍后整理。'"
     size="lg"
     :icon="ui.editorId ? Pencil : Plus"
     @update:open="(value) => !value && ui.closeEditor()"
   >
-    <form id="vv-editor-form" class="space-y-5" novalidate @submit.prevent="save">
+    <form
+      id="vv-editor-form"
+      class="space-y-5"
+      novalidate
+      @submit.prevent="save"
+      @pointerdown="onPointerDown"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerCancel"
+    >
+      <div
+        v-if="queueActive && queueItem"
+        data-vv-resource-carousel
+        class="touch-pan-y rounded-[6px] border border-border bg-muted/35 p-3"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <UiButton
+            variant="outline"
+            size="sm"
+            data-vv-editor-prev
+            :disabled="saving || ui.editorQueueIndex <= 0"
+            aria-label="上一个资源"
+            @click="navigate(-1)"
+          >
+            <ChevronLeft class="size-3.5" />
+            上一项
+          </UiButton>
+          <div class="flex min-w-0 items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
+            <span data-vv-editor-position>资源 {{ queuePosition }} / {{ queueTotal }}</span>
+            <span v-if="formDirty" data-vv-editor-dirty class="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">未保存</span>
+          </div>
+          <UiButton
+            variant="outline"
+            size="sm"
+            data-vv-editor-next
+            :disabled="saving || ui.editorQueueIndex >= queueTotal - 1"
+            aria-label="下一个资源"
+            @click="navigate(1)"
+          >
+            下一项
+            <ChevronRight class="size-3.5" />
+          </UiButton>
+        </div>
+        <div class="mt-3 flex items-center gap-3">
+          <div
+            class="relative h-12 w-20 shrink-0 overflow-hidden rounded-[4px]"
+            :class="SOURCE_META[queueItem.source].placeholderGradient"
+          >
+            <img
+              v-if="queueItem.coverUrl && !queueCoverFailed"
+              :src="queueItem.coverUrl"
+              alt=""
+              class="size-full object-cover"
+              @error="queueCoverFailed = true"
+            />
+            <SourceIcon :source="queueItem.source" class="absolute bottom-1 left-1 size-3.5 text-white/90" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-[12.5px] font-medium text-foreground">{{ queueItem.title }}</p>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+              <span>{{ SOURCE_META[queueItem.source].label }}</span>
+              <span v-if="queueItem.hidden" class="inline-flex items-center gap-0.5 rounded-[3px] bg-fuchsia-950/80 px-1.5 py-0.5 text-fuchsia-100">
+                <EyeOff class="size-2.5" />已隐藏
+              </span>
+              <span>{{ formDirty ? '有未保存更改' : '已保存' }}</span>
+            </div>
+          </div>
+        </div>
+        <p class="mt-2 text-[11px] leading-[16px] text-muted-foreground">
+          左右滑动或在非输入区域按 ← / → 切换资源；有未保存的修改时会先校验并保存。
+        </p>
+      </div>
+
       <div
         v-if="formError"
         class="flex items-start gap-2 rounded-[5px] border border-destructive/25 bg-destructive/6 px-3 py-2.5 text-[12px] leading-[18px] text-destructive"

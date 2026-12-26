@@ -123,6 +123,8 @@ export const useUiStore = defineStore('ui', () => {
   const playerId = ref<string | null>(null)
   const editorId = ref<string | null>(null)
   const editorOpen = ref(false)
+  // When non-empty the editor works as a resource carousel over a filtered snapshot.
+  const editorQueueIds = ref<string[]>([])
   const duplicateOpen = ref(false)
   const tagEditorOpen = ref(false)
   const tagEditorTag = ref<string | null>(null)
@@ -197,6 +199,10 @@ export const useUiStore = defineStore('ui', () => {
   const selectedItem = computed(() => (detailId.value ? getCatalogItem(detailId.value) : undefined))
   const playerItem = computed(() => (playerId.value ? getCatalogItem(playerId.value) : undefined))
   const editorItem = computed(() => (editorId.value ? getCatalogItem(editorId.value) : undefined))
+  const editorQueue = computed<MediaItem[]>(() =>
+    editorQueueIds.value.map((id) => getCatalogItem(id)).filter((item): item is MediaItem => Boolean(item)),
+  )
+  const editorQueueIndex = computed(() => editorQueue.value.findIndex((item) => item.id === editorId.value))
   const deleteTarget = computed(() => (deleteTargetId.value ? getCatalogItem(deleteTargetId.value) : undefined))
   const anyFilter = computed(() => hasAnyFilter(filters.value))
   const detailOpen = computed({
@@ -290,13 +296,34 @@ export const useUiStore = defineStore('ui', () => {
 
   function openEditor(id?: string | null): void {
     if (id && !getCatalogItem(id)) return
+    editorQueueIds.value = []
     editorId.value = id || null
     editorOpen.value = true
+  }
+
+  /** Open the resource editor as a carousel over the current filtered result. */
+  function openResourceEditor(startId?: string | null): void {
+    const ids = filteredItems.value.map((item) => item.id)
+    if (!ids.length) return
+    editorQueueIds.value = ids
+    editorId.value = startId && ids.includes(startId) ? startId : ids[0]
+    editorOpen.value = true
+  }
+
+  function stepEditor(delta: number): boolean {
+    const queue = editorQueue.value
+    if (!queue.length) return false
+    const current = queue.findIndex((item) => item.id === editorId.value)
+    const nextIndex = Math.max(0, Math.min(queue.length - 1, current + delta))
+    if (nextIndex === current) return false
+    editorId.value = queue[nextIndex].id
+    return true
   }
 
   function closeEditor(): void {
     editorOpen.value = false
     editorId.value = null
+    editorQueueIds.value = []
   }
 
   function openDuplicates(): void {
@@ -1096,6 +1123,8 @@ export const useUiStore = defineStore('ui', () => {
     playerId,
     editorId,
     editorOpen,
+    editorQueue,
+    editorQueueIndex,
     duplicateOpen,
     tagEditorOpen,
     tagEditorTag,
@@ -1142,6 +1171,8 @@ export const useUiStore = defineStore('ui', () => {
     openPlayer,
     closePlayer,
     openEditor,
+    openResourceEditor,
+    stepEditor,
     closeEditor,
     openDuplicates,
     closeDuplicates,

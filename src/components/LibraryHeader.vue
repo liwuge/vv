@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowUp, Copy, ListChecks, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Copy, ListChecks, Pencil, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import type { SourceId } from '@/lib/types'
 import { QUICK_META, SORT_OPTIONS } from '@/lib/library'
@@ -84,6 +84,18 @@ const activeChips = computed(() => {
         >
           <Copy class="size-3.5" />
           去重{{ duplicateGroups.length ? ' ' + duplicateGroups.length : '' }}
+        </UiButton>
+        <UiButton
+          v-if="ui.backendKind !== 'remote'"
+          variant="outline"
+          size="sm"
+          :disabled="ui.filteredItems.length === 0"
+          :title="ui.anyFilter ? '左右滑动编辑当前筛选结果中的项目信息' : '左右滑动编辑全部项目的信息'"
+          data-vv-resource-edit
+          @click="ui.openResourceEditor()"
+        >
+          <Pencil class="size-3.5" />
+          编辑资源
         </UiButton>
         <span id="vv-sort-label" class="text-[11.5px] text-muted-foreground">排序</span>
         <div
