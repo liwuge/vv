@@ -14,6 +14,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import ImportLinkDialog from './ImportLinkDialog.vue'
+import { useImportStore } from '@/stores/import'
 import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -103,6 +104,7 @@ describe('ImportLinkDialog multi-link import', () => {
     expect(backend.resolveUrl).not.toHaveBeenCalled()
 
     click(importButton!)
+    expect(useUiStore().importOpen).toBe(false)
     await settle(20)
 
     expect(backend.resolveUrl).toHaveBeenCalledTimes(2)
@@ -113,6 +115,7 @@ describe('ImportLinkDialog multi-link import', () => {
     expect(backend.saveLibrary).toHaveBeenCalledTimes(1)
     expect(useUiStore().importOpen).toBe(false)
     expect(useToastStore().messages.at(-1)?.message).toBe('已添加 2 个项目到资料库')
+    expect(useImportStore().phase).toBe('idle')
   })
 
   it('keeps only failed lines in the input and explains each failure after a partial import', async () => {
@@ -127,13 +130,58 @@ describe('ImportLinkDialog multi-link import', () => {
 
     expect(useLibraryStore().items).toHaveLength(2)
     expect(backend.resolveUrl).toHaveBeenCalledTimes(2)
-    expect(useUiStore().importOpen).toBe(true)
+    // The dialog stays out of the way; progress is rendered on the library page.
+    expect(useUiStore().importOpen).toBe(false)
+    const importJob = useImportStore()
+    expect(importJob.phase).toBe('completed')
+    expect(importJob.failures).toHaveLength(1)
+    // Clicking the page-level progress banner opens the dialog again.
+    useUiStore().openImport()
+    await settle()
     const retryInput = document.querySelector('#vv-import-link') as HTMLTextAreaElement
     expect(retryInput.value).toBe(invalidMagnet)
     const alert = document.querySelector('[role="alert"]')!
     expect(alert.textContent).toContain('1 条链接未导入，已保留在输入框中，请修改后重试：')
     expect(alert.textContent).toContain(invalidMagnet)
     expect(alert.textContent).toContain('磁力链接格式不完整：缺少 btih 哈希或参数')
-    expect(buttonByText(document, '导入资料库')?.disabled).toBe(false)
+  })
+
+  it('shows the live progress panel when reopened during a background import and closing does not cancel it', async () => {
+    let release: (() => void) | undefined
+    backend.resolveUrl.mockImplementation(
+      (url: string) =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ source: 'web', sourceUrl: url, title: `解析 ${url}`, performers: [], tags: [], warnings: [] })
+        }),
+    )
+    await mountDialog()
+    setLink('https://example.com/slow-one')
+    await settle()
+    click(buttonByText(document, '导入资料库')!)
+    await settle()
+
+    const ui = useUiStore()
+    const importJob = useImportStore()
+    expect(ui.importOpen).toBe(false)
+    expect(importJob.phase).toBe('running')
+    expect(importJob.done).toBe(0)
+    expect(importJob.total).toBe(1)
+
+    ui.openImport()
+    await settle()
+    const panel = document.querySelector('[data-vv-import-running]')
+    expect(panel?.textContent).toContain('正在导入 0 / 1…')
+    expect(document.querySelector('#vv-import-link')).toBeNull()
+    click(buttonByText(document, '关闭')!)
+    await settle()
+    expect(ui.importOpen).toBe(false)
+    expect(importJob.phase).toBe('running')
+
+    release?.()
+    await settle(20)
+    expect(importJob.phase).toBe('idle')
+    expect(importJob.imported).toBe(1)
+    expect(useLibraryStore().items.map((item) => item.sourceUrl)).toEqual(['https://example.com/slow-one'])
   })
 })

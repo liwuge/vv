@@ -6,6 +6,7 @@ import { SOURCE_META, detectSource, splitLinkInputs } from '@/lib/sources'
 import { formatDuration } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
+import { useImportStore } from '@/stores/import'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
@@ -14,13 +15,12 @@ import { errorMessage } from '@/lib/utils'
 
 const ui = useUiStore()
 const settings = useSettingsStore()
+const importJob = useImportStore()
 
 const link = ref('')
 const preview = ref<ResolveResult | null>(null)
 const formError = ref('')
-const submitting = ref(false)
 const batchFailures = ref<Array<{ link: string; message: string }>>([])
-const importProgress = ref<{ done: number; total: number } | null>(null)
 
 const links = computed(() => splitLinkInputs(link.value))
 const inputRows = computed(() => Math.min(6, Math.max(3, links.value.length + 1)))
@@ -32,20 +32,66 @@ const inputPlaceholder = [
 ].join('\n')
 const detectedSource = computed<SourceId>(() => detectSource(links.value[0] || ''))
 const detectedMeta = computed(() => SOURCE_META[detectedSource.value])
-const canSubmit = computed(() => links.value.length > 0 && !submitting.value)
+const running = computed(() => importJob.running)
+const canSubmit = computed(() => links.value.length > 0 && !running.value)
+
+async function showImportFailures(): Promise<void> {
+  preview.value = null
+  formError.value = ''
+  link.value = importJob.failures.map((failure) => failure.link).join('\n')
+  await nextTick()
+  batchFailures.value = importJob.failures
+}
+
+async function showImportError(): Promise<void> {
+  preview.value = null
+  batchFailures.value = []
+  link.value = importJob.input
+  await nextTick()
+  formError.value = importJob.error || '导入失败，请重试'
+}
+
+async function loadDialogState(): Promise<void> {
+  preview.value = null
+  formError.value = ''
+  batchFailures.value = []
+  if (importJob.phase === 'running') {
+    link.value = importJob.input
+    return
+  }
+  if (importJob.phase === 'completed' && importJob.failures.length) {
+    await showImportFailures()
+    return
+  }
+  if (importJob.phase === 'failed') {
+    await showImportError()
+    return
+  }
+  link.value = ui.importPrefill
+}
 
 watch(
   () => ui.importOpen,
   (open) => {
     if (!open) return
-    link.value = ui.importPrefill
-    preview.value = null
-    formError.value = ''
-    batchFailures.value = []
-    importProgress.value = null
-    submitting.value = false
+    void loadDialogState()
   },
   { immediate: true },
+)
+
+watch(
+  () => importJob.phase,
+  (phase) => {
+    if (phase === 'completed' && importJob.failures.length) {
+      void showImportFailures()
+      return
+    }
+    if (phase === 'failed') {
+      void showImportError()
+      return
+    }
+    if (phase === 'idle' && ui.importOpen) ui.closeImport()
+  },
 )
 
 watch(link, () => {
@@ -75,7 +121,7 @@ async function previewNow() {
   if (result) { preview.value = result }
 }
 
-async function submit() {
+function submit(): void {
   if (!canSubmit.value) return
   const targets = links.value
   if (targets.length === 1) {
@@ -84,47 +130,19 @@ async function submit() {
       formError.value = '磁力链接缺少 btih 哈希'
       return
     }
-    submitting.value = true
-    formError.value = ''
-    try {
-      await ui.importLink(single, preview.value || undefined)
-    } catch (error) {
-      formError.value = errorMessage(error)
-    } finally {
-      submitting.value = false
-    }
-    return
   }
 
-  submitting.value = true
   formError.value = ''
   batchFailures.value = []
-  importProgress.value = { done: 0, total: targets.length }
-  try {
-    const result = await ui.importLinks(targets.join('\n'), (done, total) => {
-      importProgress.value = { done, total }
-    })
-    if (result.failures.length) {
-      // Keep only the failed lines so a retry cannot import the successful
-      // ones a second time. Wait for the link watcher before restoring errors.
-      link.value = result.failures.map((failure) => failure.link).join('\n')
-      await nextTick()
-      batchFailures.value = result.failures
-    } else {
-      ui.closeImport()
-    }
-  } catch (error) {
-    formError.value = errorMessage(error)
-  } finally {
-    submitting.value = false
-    importProgress.value = null
-  }
+  // Start closes the dialog immediately; resolution continues in the
+  // background store and progress is shown on the library page.
+  void importJob.start(link.value, targets.length === 1 ? preview.value || undefined : undefined)
 }
 
 function onLinkKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey)) return
   event.preventDefault()
-  if (ui.resolving || submitting.value) return
+  if (ui.resolving || running.value) return
   void submit()
 }
 </script>
@@ -139,6 +157,29 @@ function onLinkKeydown(event: KeyboardEvent): void {
     @update:open="(value) => !value && ui.closeImport()"
   >
     <div class="space-y-4">
+      <div
+        v-if="running"
+        class="flex flex-col gap-3 rounded-[6px] border border-primary/25 bg-primary/[0.06] px-3.5 py-4"
+        data-vv-import-running
+        role="status"
+      >
+        <div class="flex items-center gap-2 text-[13px] font-medium text-foreground">
+          <LoaderCircle class="size-4 animate-spin text-primary" />
+          正在导入 {{ importJob.done }} / {{ importJob.total }}…
+          <span class="ml-auto font-mono text-[11.5px] text-muted-foreground">{{ importJob.percent }}%</span>
+        </div>
+        <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            class="h-full rounded-full bg-primary transition-[width] duration-200"
+            :style="{ width: `${importJob.percent}%` }"
+          />
+        </div>
+        <p class="text-[11.5px] leading-[17px] text-muted-foreground">
+          导入会在后台继续进行，关闭这个窗口不会中断。可以在页面的导入进度条上再次打开这里。
+        </p>
+      </div>
+
+      <template v-if="!running">
       <div>
         <div class="mb-1.5 flex items-center justify-between gap-2">
           <label for="vv-import-link" class="text-[12px] font-medium text-foreground">链接地址</label>
@@ -163,7 +204,6 @@ function onLinkKeydown(event: KeyboardEvent): void {
           id="vv-import-link"
           v-model="link"
           :rows="inputRows"
-          :disabled="submitting"
           :invalid="Boolean(formError)"
           class="font-mono text-[12px] leading-5"
           :placeholder="inputPlaceholder"
@@ -236,29 +276,25 @@ function onLinkKeydown(event: KeyboardEvent): void {
           {{ preview.warnings.join(' ') }}
         </div>
       </div>
-
+      </template>
     </div>
 
     <template #footer>
-      <UiButton variant="outline" :disabled="submitting" @click="ui.closeImport()">取消</UiButton>
-      <UiButton variant="outline" :disabled="links.length !== 1 || ui.resolving || submitting" @click="previewNow()">
-        <LoaderCircle v-if="ui.resolving" class="size-3.5 animate-spin" />
-        <Sparkles v-else class="size-3.5" />
-        {{ ui.resolving ? '解析中…' : '解析预览' }}
-      </UiButton>
-      <UiButton :disabled="!canSubmit || ui.resolving" @click="submit()">
-        <LoaderCircle v-if="submitting" class="size-3.5 animate-spin" />
-        <Plus v-else class="size-3.5" />
-        {{
-          submitting
-            ? importProgress
-              ? `正在导入 ${importProgress.done}/${importProgress.total}…`
-              : '正在导入…'
-            : links.length > 1
-              ? `导入 ${links.length} 条`
-              : '导入资料库'
-        }}
-      </UiButton>
+      <template v-if="running">
+        <UiButton variant="outline" @click="ui.closeImport()">关闭</UiButton>
+      </template>
+      <template v-else>
+        <UiButton variant="outline" @click="ui.closeImport()">取消</UiButton>
+        <UiButton variant="outline" :disabled="links.length !== 1 || ui.resolving" @click="previewNow()">
+          <LoaderCircle v-if="ui.resolving" class="size-3.5 animate-spin" />
+          <Sparkles v-else class="size-3.5" />
+          {{ ui.resolving ? '解析中…' : '解析预览' }}
+        </UiButton>
+        <UiButton :disabled="!canSubmit || ui.resolving" @click="submit()">
+          <Plus class="size-3.5" />
+          {{ links.length > 1 ? `导入 ${links.length} 条` : '导入资料库' }}
+        </UiButton>
+      </template>
     </template>
   </BaseDialog>
 </template>

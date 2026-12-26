@@ -18,6 +18,7 @@ import LockScreen from '@/components/LockScreen.vue'
 import AppToolbar from '@/components/AppToolbar.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
 import LibraryHeader from '@/components/LibraryHeader.vue'
+import ImportProgressBar from '@/components/ImportProgressBar.vue'
 import VirtualMediaGrid from '@/components/VirtualMediaGrid.vue'
 import BatchToolbar from '@/components/BatchToolbar.vue'
 import MediaDetailDialog from '@/components/MediaDetailDialog.vue'
@@ -172,6 +173,7 @@ onBeforeUnmount(() => {
 
       <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
         <LibraryHeader />
+        <ImportProgressBar v-if="!readonly" />
         <BatchToolbar v-if="!readonly && ui.batchMode" />
 
         <div
