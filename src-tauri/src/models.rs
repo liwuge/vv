@@ -25,6 +25,28 @@ pub struct MediaItem {
     pub file_name: Option<String>,
     pub favorite: bool,
     pub last_viewed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_media: Option<TelegramMedia>,
+}
+
+/// Media descriptor for a single Telegram message handled over MTProto.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramMedia {
+    /// video | photo | audio | file
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +106,8 @@ pub struct ResolveResult {
     pub year: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_media: Option<TelegramMedia>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

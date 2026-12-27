@@ -8,6 +8,8 @@ import type {
   SettingsTab,
   SortKey,
   SourceId,
+  DownloadKind,
+  TelegramMedia,
 } from '@/lib/types'
 import { SOURCE_IDS } from '@/lib/types'
 import {
@@ -24,6 +26,7 @@ import {
   isImageOnlyMedia,
   isInstagramSourceUrl,
   isMissavSourceUrl,
+  isTelegramMessageUrl,
   isYtDlpSourceUrl,
   isXStatusUrl,
   normalizeLinkInput,
@@ -813,6 +816,7 @@ export const useUiStore = defineStore('ui', () => {
       description: resolved.description,
       durationSec: resolved.durationSec,
       year: resolved.year,
+      telegramMedia: resolved.telegramMedia,
     }
   }
 
@@ -908,6 +912,7 @@ export const useUiStore = defineStore('ui', () => {
       const hasResolvedMediaMetadata = Boolean(
         result.playbackUrl ||
           result.downloadUrl ||
+          result.telegramMedia ||
           result.coverUrl ||
           result.images?.length ||
           result.description?.trim() ||
@@ -925,6 +930,22 @@ export const useUiStore = defineStore('ui', () => {
       }
       const mergedPerformers = [...new Set([...(result.performers || []), ...current.performers])]
       const mergedTags = [...new Set([...current.tags, ...(result.tags || [])])]
+      const telegramMedia = result.telegramMedia
+      const telegramPatch = telegramMedia
+        ? {
+            playbackUrl: result.playbackUrl,
+            downloadUrl: result.downloadUrl,
+            coverUrl: result.coverUrl || current.coverUrl,
+            images: result.images?.length ? result.images : undefined,
+            telegramMedia,
+          }
+        : {
+            playbackUrl: result.playbackUrl || current.playbackUrl,
+            downloadUrl: result.downloadUrl || current.downloadUrl,
+            coverUrl: result.coverUrl || current.coverUrl,
+            images: result.images?.length ? result.images : current.images,
+            telegramMedia: current.telegramMedia,
+          }
       const updated = await updateCatalogItem(id, {
         title: result.title?.trim() || current.title,
         source: isKnownSource(result.source) ? result.source : current.source,
@@ -933,10 +954,7 @@ export const useUiStore = defineStore('ui', () => {
         performers: mergedPerformers,
         tags: mergedTags,
         description: result.description || current.description,
-        coverUrl: result.coverUrl || current.coverUrl,
-        images: result.images?.length ? result.images : current.images,
-        playbackUrl: result.playbackUrl || current.playbackUrl,
-        downloadUrl: result.downloadUrl || current.downloadUrl,
+        ...telegramPatch,
         durationSec: result.durationSec ?? current.durationSec,
         year: result.year ?? current.year,
       })
@@ -976,7 +994,31 @@ export const useUiStore = defineStore('ui', () => {
     return existingName || `${item.title}.mp4`
   }
 
-  function getDownloadRequest(item: MediaItem): { url: string; kind: 'http' | 'magnet' | 'ytdlp'; suggestedName: string } {
+  function suggestedTelegramDownloadName(item: MediaItem, media: TelegramMedia): string {
+    const originalName = media.fileName?.trim() || item.fileName?.trim()
+    if (originalName) return originalName
+    const mime = (media.mimeType || '').toLowerCase()
+    const mimeExtensions: Record<string, string> = {
+      'video/mp4': 'mp4',
+      'video/webm': 'webm',
+      'video/quicktime': 'mov',
+      'video/x-matroska': 'mkv',
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'audio/mpeg': 'mp3',
+      'audio/mp4': 'm4a',
+      'audio/ogg': 'ogg',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+    }
+    const extension = mimeExtensions[mime] || ({ video: 'mp4', photo: 'jpg', audio: 'mp3', file: 'bin' }[media.kind] ?? 'bin')
+    const stem = item.title.trim().replace(/\.(?:mp4|webm|mov|m4v|mkv|jpg|jpeg|png|webp|gif|mp3|m4a|ogg|wav)$/i, '').trim() || 'telegram-download'
+    return `${stem}.${extension}`
+  }
+
+  function getDownloadRequest(item: MediaItem): { url: string; kind: DownloadKind; suggestedName: string } {
     const magnet = parseMagnet(item.sourceUrl) || (item.downloadUrl ? parseMagnet(item.downloadUrl) : null)
     if (magnet) {
       const base = magnet.displayName || item.fileName?.replace(/\.magnet$/i, '') || item.title
@@ -984,6 +1026,17 @@ export const useUiStore = defineStore('ui', () => {
         url: magnet.uri,
         kind: 'magnet',
         suggestedName: `${base}.magnet`,
+      }
+    }
+    if (item.telegramMedia) {
+      const telegramUrl = normalizeLinkInput(item.sourceUrl)
+      if (!isTelegramMessageUrl(telegramUrl)) {
+        throw new Error('Telegram 下载需要有效的消息链接，请重新解析后再试')
+      }
+      return {
+        url: telegramUrl,
+        kind: 'telegram',
+        suggestedName: suggestedTelegramDownloadName(item, item.telegramMedia),
       }
     }
     // X 帖子、Instagram 与 yt-dlp 白名单站点的媒体直链往往带签名、会过期；
@@ -1044,6 +1097,8 @@ export const useUiStore = defineStore('ui', () => {
       }
       if (request.kind === 'magnet') {
         toast.success('磁力任务已开始保存')
+      } else if (request.kind === 'telegram') {
+        toast.success('已开始通过 Telegram 下载，可在下载队列查看进度')
       } else if (request.kind === 'ytdlp') {
         toast.success('已开始通过 yt-dlp 下载，可在下载队列查看进度')
       } else {

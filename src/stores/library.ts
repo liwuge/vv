@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { LibraryPersisted, MediaItem } from '@/lib/types'
 import { createMediaItem, newId, type ItemDraft } from '@/lib/sources'
+import type { TelegramMedia } from '@/lib/types'
 import { isLegacyDemoItem } from '@/lib/legacySamples'
 import { getBackend } from '@/lib/backend'
 import { createDemoItems, DEMO_MODE } from '@/lib/demo'
@@ -103,6 +104,7 @@ export const useLibraryStore = defineStore('library', () => {
     description?: string
     durationSec?: number
     year?: number
+    telegramMedia?: TelegramMedia
   }): MediaItem {
     return createItemFromDraft({
       title: resolved.title.trim() || '未命名项目',
@@ -118,6 +120,7 @@ export const useLibraryStore = defineStore('library', () => {
       description: resolved.description,
       durationSec: resolved.durationSec,
       year: resolved.year,
+      telegramMedia: resolved.telegramMedia,
     })
   }
 

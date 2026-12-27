@@ -316,6 +316,100 @@ describe('preparing download requests', () => {
     })
   })
 
+  it('uses Telegram resolved media URLs directly over HTTP instead of yt-dlp', () => {
+    const ui = useUiStore()
+    const sourceUrl = 'https://t.me/telegram/441?embed=1&mode=tme'
+    const mediaUrl = 'https://cdn1.telesco.pe/file/clip.mp4?token=abc'
+    expect(ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl,
+      playbackUrl: mediaUrl,
+      downloadUrl: mediaUrl,
+      title: 'Telegram clip',
+    }))).toEqual({
+      url: mediaUrl,
+      kind: 'http',
+      suggestedName: 'Telegram clip.mp4',
+    })
+    expect(() => ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl,
+      title: 'Telegram preview only',
+    }))).toThrow('该来源没有直接的下载地址')
+  })
+
+  it('queues Telegram MTProto media through the authorized account instead of yt-dlp', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/42?embed=1',
+      title: 'Private clip',
+      telegramMedia: { kind: 'video', mimeType: 'video/mp4' },
+    }))).toEqual({
+      url: 'https://t.me/private_channel/42?embed=1',
+      kind: 'telegram',
+      suggestedName: 'Private clip.mp4',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/43',
+      title: 'Gallery photo',
+      telegramMedia: { kind: 'photo', mimeType: 'image/jpeg' },
+    }))).toEqual({
+      url: 'https://t.me/private_channel/43',
+      kind: 'telegram',
+      suggestedName: 'Gallery photo.jpg',
+    })
+    expect(ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/44',
+      title: 'Archive',
+      telegramMedia: { kind: 'file', fileName: 'release 01.zip' },
+    }))).toEqual({
+      url: 'https://t.me/private_channel/44',
+      kind: 'telegram',
+      suggestedName: 'release 01.zip',
+    })
+    expect(() => ui.getDownloadRequest(media({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/joinchat/private-invite',
+      title: 'Broken',
+      telegramMedia: { kind: 'photo' },
+    }))).toThrow('Telegram 下载需要有效的消息链接')
+  })
+
+  it('shows Telegram copy when queuing an MTProto download', async () => {
+    const ui = useUiStore()
+    const sourceUrl = 'https://t.me/private_channel/42'
+    mockBackend.startDownload.mockResolvedValueOnce({
+      id: 'telegram-download',
+      itemId: item.id,
+      url: sourceUrl,
+      suggestedName: 'Private clip.mp4',
+      source: 'telegram',
+      kind: 'telegram',
+      status: 'queued',
+      bytesDownloaded: 0,
+      speedBps: 0,
+      createdAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    })
+    await ui.downloadItem(media({
+      id: item.id,
+      source: 'telegram',
+      sourceUrl,
+      title: 'Private clip',
+      telegramMedia: { kind: 'video', mimeType: 'video/mp4' },
+    }))
+    expect(mockBackend.startDownload).toHaveBeenCalledWith(expect.objectContaining({
+      url: sourceUrl,
+      kind: 'telegram',
+      source: 'telegram',
+      suggestedName: 'Private clip.mp4',
+    }))
+    expect(useToastStore().messages.at(-1)?.message).toBe('已开始通过 Telegram 下载，可在下载队列查看进度')
+  })
+
   it('uses generic yt-dlp success copy when starting an Instagram download', async () => {
     const ui = useUiStore()
     mockBackend.startDownload.mockResolvedValueOnce({
@@ -430,6 +524,47 @@ describe('preparing download requests', () => {
     }))
 
     expect(result).toEqual({ ok: true, jobId: 'ok-download' })
+  })
+})
+
+describe('refreshing Telegram metadata through MTProto', () => {
+  it('replaces stale public preview URLs with the authorized account media descriptor', async () => {
+    const library = useLibraryStore()
+    const ui = useUiStore()
+    const stale = library.createItemFromDraft({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/42',
+      title: 'Public preview',
+      playbackUrl: 'https://cdn1.telesco.pe/file/old.mp4?token=expired',
+      downloadUrl: 'https://cdn1.telesco.pe/file/old.mp4?token=expired',
+      images: ['https://cdn1.telesco.pe/file/old.jpg?token=expired'],
+      tags: ['视频'],
+    })
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'telegram',
+      sourceUrl: stale.sourceUrl,
+      title: 'Authorized post',
+      author: '@private_channel',
+      coverUrl: 'data:image/jpeg;base64,cover',
+      description: 'MTProto caption',
+      tags: ['图片'],
+      telegramMedia: { kind: 'photo', mimeType: 'image/jpeg', fileName: 'photo-01.jpg', width: 1200, height: 1200, size: 4096 },
+      warnings: [],
+    })
+    const refreshed = await ui.refreshItem(stale.id)
+    await library.flush()
+    expect(refreshed).toMatchObject({
+      title: 'Authorized post',
+      source: 'telegram',
+      author: '@private_channel',
+      coverUrl: 'data:image/jpeg;base64,cover',
+      description: 'MTProto caption',
+      telegramMedia: { kind: 'photo', mimeType: 'image/jpeg', fileName: 'photo-01.jpg' },
+    })
+    expect(refreshed?.playbackUrl).toBeUndefined()
+    expect(refreshed?.downloadUrl).toBeUndefined()
+    expect(refreshed?.images).toBeUndefined()
+    expect(useToastStore().messages.at(-1)?.message).toBe('来源信息已刷新')
   })
 })
 

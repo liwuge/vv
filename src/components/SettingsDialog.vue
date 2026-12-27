@@ -19,6 +19,7 @@ import {
   Package,
   RefreshCw,
   RotateCw,
+  Send,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -52,6 +53,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
+import TelegramSettingsPanel from '@/components/TelegramSettingsPanel.vue'
 
 const ui = useUiStore()
 const settings = useSettingsStore()
@@ -82,6 +84,7 @@ const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'downloads', label: '下载与解析', icon: Download },
   { id: 'x', label: '依赖和 Cookie', icon: Package },
+  { id: 'telegram', label: 'Telegram', icon: Send },
   { id: 'network', label: '网络与代理', icon: Globe },
   { id: 'updates', label: '在线更新', icon: RotateCw },
   { id: 'security', label: '访问与安全', icon: ShieldCheck },
@@ -1420,6 +1423,9 @@ onBeforeUnmount(() => {
                 <p v-if="instagramStatusError" class="mt-1.5 break-words text-[11.5px] text-destructive" role="alert" data-vv-instagram-cookie-error>{{ instagramStatusError }}</p>
               </div>
             </template>
+          </section>
+          <section v-else-if="tab === 'telegram'" class="space-y-5" data-vv-settings-telegram>
+            <TelegramSettingsPanel />
           </section>
           <section v-else-if="tab === 'network'" class="space-y-4">
             <div>

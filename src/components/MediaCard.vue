@@ -92,7 +92,7 @@ const detailLine = computed(() => {
   return pieces.join(' · ')
 })
 const canStream = computed(() => Boolean(playableMediaUrl(props.item)))
-const canDownload = computed(() => !isImageOnlyMedia(props.item))
+const canDownload = computed(() => Boolean(props.item.telegramMedia) || !isImageOnlyMedia(props.item))
 </script>
 
 <template>

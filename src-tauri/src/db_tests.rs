@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::models::{AppSettings, DownloadJob, MediaItem};
+use crate::models::{AppSettings, DownloadJob, MediaItem, TelegramMedia};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -71,6 +71,7 @@ fn sample_item(id: &str) -> MediaItem {
         file_name: Some(format!("{id}.mp4")),
         favorite: id.ends_with("one"),
         last_viewed_at: Some("2026-12-03T00:00:00.000Z".into()),
+        telegram_media: None,
     }
 }
 
@@ -165,7 +166,16 @@ fn library_settings_and_downloads_roundtrip() {
         );
     }
 
-    let items = vec![sample_item("one"), minimal_item("two")];
+    let mut items = vec![sample_item("one"), minimal_item("two")];
+    items[0].telegram_media = Some(TelegramMedia {
+        kind: "video".into(),
+        file_name: Some("clip.mp4".into()),
+        mime_type: Some("video/mp4".into()),
+        size: Some(4096),
+        duration_sec: Some(12.5),
+        width: Some(1280),
+        height: Some(720),
+    });
     save_library(&db, &items).unwrap();
     let loaded = load_library(&db).unwrap().unwrap();
     assert_eq!(json_value(&loaded), json_value(&items));
@@ -199,6 +209,32 @@ fn library_settings_and_downloads_roundtrip() {
     // to the first-run demo content.
     save_library(&db, &[]).unwrap();
     assert!(load_library(&db).unwrap().unwrap().is_empty());
+}
+
+#[test]
+fn version_one_database_adds_telegram_media_without_losing_items() {
+    let tmp = TempDir::new("v1-schema");
+    let db = tmp.database();
+    let original = sample_item("legacy-one");
+    save_library(&db, std::slice::from_ref(&original)).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE library DROP COLUMN telegram_media; PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+
+    let conn = connect(&db).unwrap();
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    assert!(table_has_column(&conn, "library", "telegram_media").unwrap());
+    assert_eq!(
+        json_value(&load_library(&db).unwrap().unwrap()),
+        json_value(&[original])
+    );
 }
 
 #[test]
@@ -409,7 +445,16 @@ fn legacy_migration_without_legacy_files_is_a_noop() {
 fn backup_restore_and_delete_roundtrip() {
     let tmp = TempDir::new("backup");
     let db = tmp.database();
-    let items = vec![sample_item("one"), minimal_item("two")];
+    let mut items = vec![sample_item("one"), minimal_item("two")];
+    items[0].telegram_media = Some(TelegramMedia {
+        kind: "photo".into(),
+        file_name: Some("image.jpg".into()),
+        mime_type: Some("image/jpeg".into()),
+        size: Some(2048),
+        duration_sec: None,
+        width: Some(1280),
+        height: Some(1280),
+    });
     let jobs = vec![sample_download("job")];
     save_library(&db, &items).unwrap();
     save_downloads(&db, &jobs).unwrap();
@@ -517,7 +562,16 @@ fn restoring_an_invalid_backup_does_not_touch_the_database() {
 fn sql_export_import_roundtrip_quotes_text_and_preserves_all_tables() {
     let tmp = TempDir::new("sql-roundtrip");
     let db = tmp.database();
-    let items = vec![sample_item("one"), minimal_item("two")];
+    let mut items = vec![sample_item("one"), minimal_item("two")];
+    items[0].telegram_media = Some(TelegramMedia {
+        kind: "audio".into(),
+        file_name: Some("voice.ogg".into()),
+        mime_type: Some("audio/ogg".into()),
+        size: Some(8192),
+        duration_sec: Some(32.0),
+        width: None,
+        height: None,
+    });
     let settings = sample_settings();
     let jobs = vec![sample_download("job")];
     let access = access_state();
@@ -537,7 +591,7 @@ fn sql_export_import_roundtrip_quotes_text_and_preserves_all_tables() {
     for needle in [
         "PRAGMA foreign_keys = OFF;",
         "BEGIN TRANSACTION;",
-        "PRAGMA user_version = 1;",
+        "PRAGMA user_version = 2;",
         "CREATE TABLE IF NOT EXISTS library",
         "INSERT INTO \"library\"",
         "INSERT INTO \"settings\"",
@@ -692,10 +746,10 @@ fn invalid_or_unsafe_sql_is_rejected_without_replacing_current_data() {
     assert!(error.contains("不是有效的 VV 备份"));
     assert_current("garbage");
 
-    let unsupported = format!("PRAGMA user_version = 2;\n{SCHEMA_SQL}");
+    let unsupported = format!("PRAGMA user_version = 3;\n{SCHEMA_SQL}");
     fs::write(&sql_path, unsupported).unwrap();
     let error = import_sql(&db, &sql_path).unwrap_err();
-    assert!(error.contains("版本不受支持（2）"));
+    assert!(error.contains("版本不受支持（3）"));
     assert_current("version");
 
     let missing_fields = format!("PRAGMA user_version = 1;\nCREATE TABLE library (id TEXT);\n");

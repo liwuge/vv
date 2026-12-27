@@ -126,7 +126,10 @@ fn detect_source(url: &Url) -> &'static str {
         .any(|base| host_matches(&host, base))
     {
         "instagram"
-    } else if host == "t.me" || host == "telegram.me" || host == "telegram.dog" {
+    } else if ["t.me", "telegram.me", "telegram.dog"]
+        .iter()
+        .any(|base| host_matches(&host, base))
+    {
         "telegram"
     } else if host.contains("missav.") {
         "missav"
@@ -439,6 +442,16 @@ pub async fn resolve(
         return Ok(fallback);
     }
 
+    if source == "telegram" && telegram_message_target(&url).is_some() {
+        let mut resolved = resolve_telegram(&url, input, settings).await;
+        if !warnings.is_empty() {
+            let mut combined = std::mem::take(&mut warnings);
+            combined.append(&mut resolved.warnings);
+            resolved.warnings = combined;
+        }
+        return Ok(resolved);
+    }
+
     if source == "instagram" {
         match resolve_instagram(&url, input, settings, cookie_jars.for_source("instagram")).await {
             Ok(resolved) => return Ok(resolved),
@@ -581,6 +594,333 @@ fn x_status_id(url: &Url) -> Option<String> {
         .first()
         .filter(|id| (5..=25).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit()))
         .map(|id| (*id).to_string())
+}
+
+/// Extract the channel and message id from a public t.me message link.
+/// Both https://t.me/<channel>/<id> and preview links such as
+/// https://t.me/s/<channel>/<id> (optionally with an embed query string) work.
+fn telegram_message_target(url: &Url) -> Option<(String, String)> {
+    let host = url
+        .host_str()?
+        .trim_start_matches("www.")
+        .to_ascii_lowercase();
+    if !["t.me", "telegram.me", "telegram.dog"]
+        .iter()
+        .any(|base| host_matches(&host, base))
+    {
+        return None;
+    }
+    let segments: Vec<&str> = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let (channel, id) = match segments.as_slice() {
+        ["s", channel, id] | [channel, id] => (*channel, *id),
+        _ => return None,
+    };
+    if channel.is_empty()
+        || channel.eq_ignore_ascii_case("s")
+        || channel.chars().all(|c| c.is_ascii_digit())
+        || !(1..=20).contains(&id.len())
+        || !id.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((channel.to_string(), id.to_string()))
+}
+
+fn telegram_preview_error(html: &str) -> Option<String> {
+    let regex = Regex::new(
+        r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_error\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
+    )
+    .expect("Telegram preview error regex is valid");
+    regex
+        .captures(html)
+        .map(|captures| telegram_html_text(&captures[1]))
+        .filter(|message| !message.is_empty())
+}
+
+fn telegram_html_text(fragment: &str) -> String {
+    let breaks = Regex::new(r"(?is)<br\b[^>]*>|</?(?:p|div|blockquote)\b[^>]*>")
+        .expect("Telegram line break regex is valid");
+    let spaced = breaks.replace_all(fragment, " ");
+    let tags = Regex::new(r"(?is)<[^>]+>").expect("Telegram tag regex is valid");
+    let stripped = tags.replace_all(&spaced, "");
+    clean_text(&stripped)
+}
+
+fn telegram_style_url(style: &str) -> Option<String> {
+    let regex = Regex::new(r#"(?is)background-image\s*:\s*url\(\s*['"]?([^'")]+?)['"]?\s*\)"#)
+        .expect("Telegram background URL regex is valid");
+    regex
+        .captures(style)
+        .and_then(|captures| captures.get(1))
+        .map(|value| clean_text(value.as_str()))
+        .filter(|value| !value.is_empty())
+}
+
+fn telegram_message_block<'a>(html: &'a str, target: &str) -> Option<&'a str> {
+    let tag_re = Regex::new(r"(?is)<div\b[^>]*>").expect("Telegram div regex is valid");
+    let mut starts: Vec<usize> = Vec::new();
+    let mut matched: Option<usize> = None;
+    for found in tag_re.find_iter(html) {
+        let tag = found.as_str();
+        if !tag.contains("tgme_widget_message") {
+            continue;
+        }
+        let attrs = parse_attributes(tag);
+        let is_message = attrs.get("class").is_some_and(|classes| {
+            classes
+                .split_whitespace()
+                .any(|class| class == "tgme_widget_message")
+        });
+        if !is_message {
+            continue;
+        }
+        let start = found.start();
+        starts.push(start);
+        if attrs
+            .get("data-post")
+            .is_some_and(|post| post.eq_ignore_ascii_case(target))
+        {
+            matched = Some(start);
+        }
+    }
+    let start = matched?;
+    let end = starts
+        .into_iter()
+        .find(|candidate| *candidate > start)
+        .unwrap_or(html.len());
+    Some(&html[start..end])
+}
+
+fn telegram_message_text(block: &str) -> Option<String> {
+    let regex = Regex::new(
+        r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_text\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
+    )
+    .expect("Telegram text regex is valid");
+    regex
+        .captures(block)
+        .map(|captures| telegram_html_text(&captures[1]))
+        .filter(|text| !text.is_empty())
+}
+
+fn telegram_owner_name(block: &str) -> Option<String> {
+    let regex = Regex::new(
+        r#"(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_owner_name\b[^"']*["'][^>]*>(.*?)</a\s*>"#,
+    )
+    .expect("Telegram owner regex is valid");
+    regex
+        .captures(block)
+        .map(|captures| telegram_html_text(&captures[1]))
+        .filter(|name| !name.is_empty())
+}
+
+fn telegram_message_datetime(block: &str) -> Option<String> {
+    let tag_re = Regex::new(r"(?is)<time\b[^>]*>").expect("Telegram time regex is valid");
+    for tag in tag_re.find_iter(block) {
+        let attrs = parse_attributes(tag.as_str());
+        if let Some(value) = attrs.get("datetime") {
+            let value = clean_text(value);
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn telegram_duration_seconds(raw: &str) -> Option<f64> {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.is_empty()
+        || parts.len() > 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let mut total: u64 = 0;
+    for part in parts {
+        let value = part.parse::<u64>().ok()?;
+        total = total.saturating_mul(60).saturating_add(value);
+    }
+    Some(total as f64)
+}
+
+fn telegram_video_duration(block: &str) -> Option<f64> {
+    let regex = Regex::new(
+        r#"(?is)<time\b[^>]*\bclass\s*=\s*["'][^"']*\bmessage_video_duration\b[^"']*["'][^>]*>(.*?)</time\s*>"#,
+    )
+    .expect("Telegram video duration regex is valid");
+    regex
+        .captures(block)
+        .map(|captures| telegram_html_text(&captures[1]))
+        .and_then(|duration| telegram_duration_seconds(&duration))
+        .filter(|seconds| *seconds > 0.0)
+}
+
+fn telegram_video_url(block: &str, base: &Url) -> Option<String> {
+    let tag_re =
+        Regex::new(r"(?is)<(?:video|source)\b[^>]*>").expect("Telegram video tag regex is valid");
+    let mut fallback = None;
+    for tag in tag_re.find_iter(block) {
+        let attrs = parse_attributes(tag.as_str());
+        for key in ["src", "data-src"] {
+            let Some(raw) = attrs.get(key) else {
+                continue;
+            };
+            let Some(url) = absolute_http_url(base, raw) else {
+                continue;
+            };
+            if is_media_url(&url) {
+                return Some(url);
+            }
+            fallback.get_or_insert(url);
+        }
+    }
+    fallback
+}
+
+fn telegram_video_thumbnail(block: &str, base: &Url) -> Option<String> {
+    let regex = Regex::new(
+        r#"(?is)<i\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_video_thumb\b[^"']*["'][^>]*>"#,
+    )
+    .expect("Telegram video thumb regex is valid");
+    let tag = regex.find(block)?.as_str();
+    let attrs = parse_attributes(tag);
+    let raw = attrs
+        .get("style")
+        .and_then(|style| telegram_style_url(style))?;
+    absolute_http_url(base, &raw)
+}
+
+fn telegram_photo_urls(block: &str, base: &Url) -> Vec<String> {
+    let tag_re = Regex::new(r"(?is)<a\b[^>]*>").expect("Telegram anchor regex is valid");
+    let mut images: Vec<String> = Vec::new();
+    for tag in tag_re.find_iter(block) {
+        if !tag.as_str().contains("tgme_widget_message_photo_wrap") {
+            continue;
+        }
+        let attrs = parse_attributes(tag.as_str());
+        let is_photo = attrs.get("class").is_some_and(|classes| {
+            classes
+                .split_whitespace()
+                .any(|class| class == "tgme_widget_message_photo_wrap")
+        });
+        if !is_photo {
+            continue;
+        }
+        let Some(raw) = attrs
+            .get("style")
+            .and_then(|style| telegram_style_url(style))
+        else {
+            continue;
+        };
+        let Some(url) = absolute_http_url(base, &raw) else {
+            continue;
+        };
+        if !images.contains(&url) {
+            images.push(url);
+        }
+    }
+    images
+}
+
+fn parse_telegram_message(html: &str, input: &str, url: &Url) -> Option<ResolveResult> {
+    let (channel, id) = telegram_message_target(url)?;
+    let block = telegram_message_block(html, &format!("{channel}/{id}"))?;
+    let (fallback_title, fallback_author) = local_title(url, "telegram");
+    let text = telegram_message_text(block).unwrap_or_default();
+    let cleaned_text = clean_text(&text);
+    let images = telegram_photo_urls(block, url);
+    let video_url = telegram_video_url(block, url);
+    let video_thumbnail = telegram_video_thumbnail(block, url);
+    let duration = telegram_video_duration(block);
+    let cover_url = images.first().cloned().or(video_thumbnail);
+    let mut tags = extract_hashtags(&cleaned_text);
+    if !images.is_empty() {
+        push_unique_tag(&mut tags, "图片");
+    }
+    if video_url.is_some() {
+        push_unique_tag(&mut tags, "视频");
+    }
+    let mut result = ResolveResult {
+        source: "telegram".into(),
+        source_url: input.to_string(),
+        title: x_title(&cleaned_text, &fallback_title),
+        author: telegram_owner_name(block).or(fallback_author),
+        description: (!cleaned_text.is_empty()).then(|| truncate_chars(&cleaned_text, 2000)),
+        cover_url,
+        images,
+        tags,
+        year: year_from_date(telegram_message_datetime(block).as_deref()),
+        ..Default::default()
+    };
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(video_url) = video_url {
+        set_media_urls(&mut result, &video_url);
+    }
+    if result.duration_sec.is_none() {
+        result.duration_sec = duration;
+    }
+    Some(result)
+}
+
+async fn resolve_telegram(url: &Url, input: &str, settings: &AppSettings) -> ResolveResult {
+    let mut fallback = placeholder_for(input, url, "telegram");
+    let Some((channel, id)) = telegram_message_target(url) else {
+        return fallback;
+    };
+    let client = match build_client(settings, "telegram", Some(Duration::from_secs(25))) {
+        Ok(client) => client,
+        Err(error) => {
+            fallback.warnings = vec![format!("本地读取 Telegram 页面失败：{error}")];
+            return fallback;
+        }
+    };
+    let mut errors: Vec<String> = Vec::new();
+    for candidate in [
+        format!("https://t.me/{channel}/{id}?embed=1&mode=tme"),
+        format!("https://t.me/s/{channel}/{id}"),
+    ] {
+        match fetch_html(&client, &candidate).await {
+            Ok(html) => {
+                if let Some(resolved) = parse_telegram_message(&html, input, url) {
+                    return resolved;
+                }
+                if let Some(error) = telegram_preview_error(&html) {
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
+            }
+            Err(error) => {
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+    }
+    let canonical = format!("https://t.me/{channel}/{id}");
+    match fetch_html(&client, &canonical).await {
+        Ok(html) => enrich_from_html(&html, url, "telegram", &mut fallback),
+        Err(error) => {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+    }
+    if errors.is_empty() {
+        errors.push("公开预览页中没有找到该消息".into());
+    }
+    fallback.warnings = vec![format!(
+        "Telegram 消息预览不可用（{}）；已保留原始链接并尝试读取页面摘要。若该频道限制了网页预览，请在 Telegram 内查看。",
+        errors.join("；")
+    )];
+    fallback
 }
 
 async fn fetch_json_limited(client: &Client, endpoint: &str) -> Result<serde_json::Value, String> {
@@ -954,7 +1294,7 @@ async fn resolve_instagram(
     }
 }
 
-fn truncate_chars(text: &str, limit: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, limit: usize) -> String {
     let count = text.chars().count();
     if count <= limit {
         return text.to_string();
@@ -2259,6 +2599,148 @@ mod tests {
         let (title, author) = local_title(&tg, "telegram");
         assert_eq!(title, "vv_artarchive_demo · 消息 17");
         assert_eq!(author.as_deref(), Some("@vv_artarchive_demo"));
+    }
+
+    #[test]
+    fn telegram_message_target_accepts_post_and_preview_links() {
+        for (link, expected) in [
+            (
+                "https://t.me/demo_news/441?embed=1&mode=tme",
+                Some(("demo_news", "441")),
+            ),
+            ("https://t.me/s/demo_news/441", Some(("demo_news", "441"))),
+            (
+                "https://telegram.me/demo_news/17",
+                Some(("demo_news", "17")),
+            ),
+            ("https://sub.t.me/demo_news/17", Some(("demo_news", "17"))),
+        ] {
+            let url = Url::parse(link).unwrap();
+            assert_eq!(
+                telegram_message_target(&url)
+                    .as_ref()
+                    .map(|(channel, id)| (channel.as_str(), id.as_str())),
+                expected,
+                "{link}"
+            );
+        }
+        for link in [
+            "https://t.me/demo_news",
+            "https://t.me/s/demo_news",
+            "https://t.me/+invite",
+            "https://t.me/c/123/456",
+            "https://t.me/demo_news/not-a-number",
+            "https://t.me/demo_news/441/video",
+            "https://example.com/demo_news/441",
+        ] {
+            assert!(
+                telegram_message_target(&Url::parse(link).unwrap()).is_none(),
+                "{link}"
+            );
+        }
+        assert_eq!(
+            detect_source(&Url::parse("https://sub.t.me/demo_news/441").unwrap()),
+            "telegram"
+        );
+    }
+
+    #[test]
+    fn telegram_video_message_parses_metadata_and_direct_media() {
+        let html = r##"<html><body>
+<div class="tgme_widget_message preview js-widget_message" data-post="demo_news/441">
+  <div class="tgme_widget_message_author accent_color"><a class="tgme_widget_message_owner_name" href="https://t.me/demo_news"><span dir="auto">Demo News</span></a></div>
+  <a class="tgme_widget_message_video_player js-message_video_player" href="https://t.me/demo_news/441">
+    <i class="tgme_widget_message_video_thumb" style="background-image:url('https://cdn.example/thumb.jpg')"></i>
+    <video src="https://cdn.example/clip.mp4?token=a&amp;b=2" class="tgme_widget_message_video js-message_video"></video>
+    <time class="message_video_duration js-message_video_duration">1:06</time>
+  </a>
+  <div class="tgme_widget_message_text js-message_text" dir="auto"><b>Hello</b> world<br/>#Clip #Demo</div>
+  <div class="tgme_widget_message_footer"><a class="tgme_widget_message_date" href="https://t.me/demo_news/441"><time datetime="2026-05-14T16:08:31+00:00" class="datetime">May 14</time></a></div>
+</div>
+</body></html>"##;
+        let input = "https://t.me/demo_news/441?embed=1&mode=tme";
+        let url = Url::parse(input).unwrap();
+        let result = parse_telegram_message(html, input, &url).unwrap();
+        assert_eq!(result.source, "telegram");
+        assert_eq!(result.source_url, input);
+        assert_eq!(result.title, "Hello world #Clip #Demo");
+        assert!(result.description.is_none());
+        assert_eq!(result.author.as_deref(), Some("Demo News"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://cdn.example/thumb.jpg")
+        );
+        assert_eq!(
+            result.playback_url.as_deref(),
+            Some("https://cdn.example/clip.mp4?token=a&b=2")
+        );
+        assert_eq!(result.download_url, result.playback_url);
+        assert_eq!(result.duration_sec, Some(66.0));
+        assert_eq!(result.year, Some(2026));
+        assert_eq!(result.tags, vec!["Clip", "Demo", "视频"]);
+        assert!(result.images.is_empty());
+        assert!(result.warnings.is_empty());
+        assert!(telegram_preview_error(html).is_none());
+    }
+
+    #[test]
+    fn telegram_photo_message_selects_target_block_and_all_photos() {
+        let html = r##"<html><body>
+<div class="tgme_widget_message js-widget_message" data-post="demo_news/441">
+  <a class="tgme_widget_message_video_player" href="https://t.me/demo_news/441"><video src="https://cdn.example/wrong.mp4"></video></a>
+  <div class="tgme_widget_message_text js-message_text">Wrong block #wrong</div>
+</div>
+<div class="tgme_widget_message js-widget_message" data-post="demo_news/442">
+  <a class="tgme_widget_message_owner_name" href="https://t.me/demo_news"><span dir="auto">Demo News</span></a>
+  <a class="tgme_widget_message_photo_wrap 12345" href="https://t.me/demo_news/442" style="width:800px;background-image:url('https://cdn.example/one.jpg?a=1&amp;b=2')"><div class="tgme_widget_message_photo" style="padding-top:100%"></div></a>
+  <a class="tgme_widget_message_photo_wrap 67890" href="https://t.me/demo_news/442" style="width:800px;background-image:url('https://cdn.example/two.jpg')"><div class="tgme_widget_message_photo" style="padding-top:100%"></div></a>
+  <div class="tgme_widget_message_text js-message_text" dir="auto">Two <b>photos</b> #Gallery</div>
+  <a class="tgme_widget_message_date" href="https://t.me/demo_news/442"><time datetime="2025-07-19T17:57:31+00:00" class="time">17:57</time></a>
+</div>
+<div class="tgme_widget_message js-widget_message" data-post="demo_news/443">
+  <div class="tgme_widget_message_text js-message_text">Next block #next</div>
+</div>
+</body></html>"##;
+        let input = "https://t.me/demo_news/442";
+        let url = Url::parse(input).unwrap();
+        let result = parse_telegram_message(html, input, &url).unwrap();
+        assert_eq!(result.title, "Two photos #Gallery");
+        assert_eq!(result.author.as_deref(), Some("Demo News"));
+        assert_eq!(
+            result.images,
+            vec![
+                "https://cdn.example/one.jpg?a=1&b=2".to_string(),
+                "https://cdn.example/two.jpg".to_string()
+            ]
+        );
+        assert_eq!(result.cover_url, result.images.first().cloned());
+        assert!(result.playback_url.is_none());
+        assert!(result.download_url.is_none());
+        assert_eq!(result.tags, vec!["Gallery", "图片"]);
+        assert_eq!(result.year, Some(2025));
+        assert!(result.duration_sec.is_none());
+    }
+
+    #[test]
+    fn telegram_preview_errors_and_invalid_clock_values_are_handled() {
+        let restricted = r##"<div class="tgme_widget_message_error" dir="auto">This channel can’t be displayed because it was used to spread pornographic content.</div>"##;
+        assert_eq!(
+            telegram_preview_error(restricted).as_deref(),
+            Some("This channel can’t be displayed because it was used to spread pornographic content.")
+        );
+        let message = r##"<div class="tgme_widget_message js-widget_message" data-post="demo_news/441"><div class="tgme_widget_message_error" dir="auto"></div></div>"##;
+        assert!(telegram_preview_error(message).is_none());
+        let url = Url::parse("https://t.me/demo_news/441").unwrap();
+        assert!(parse_telegram_message(
+            "<html><body>No preview</body></html>",
+            "https://t.me/demo_news/441",
+            &url
+        )
+        .is_none());
+        assert_eq!(telegram_duration_seconds("0:06"), Some(6.0));
+        assert_eq!(telegram_duration_seconds("1:02:03"), Some(3723.0));
+        assert_eq!(telegram_duration_seconds(""), None);
+        assert_eq!(telegram_duration_seconds("1:xx"), None);
     }
 
     #[test]

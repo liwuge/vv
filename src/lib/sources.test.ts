@@ -162,6 +162,49 @@ describe('shared download eligibility', () => {
       images: ['https://cdn.example/one.jpg'],
     })
     expect(canDownloadMediaItem(photo)).toBe(false)
+
+    const telegramVideo = createMediaItem({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/telegram/441?embed=1&mode=tme',
+      playbackUrl: 'https://cdn1.telesco.pe/file/clip.mp4?token=abc',
+      downloadUrl: 'https://cdn1.telesco.pe/file/clip.mp4?token=abc',
+      tags: ['视频'],
+    })
+    expect(canDownloadMediaItem(telegramVideo)).toBe(true)
+    expect(canDownloadMediaItem(createMediaItem({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/telegram/441',
+    }))).toBe(false)
+    expect(canDownloadMediaItem(createMediaItem({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/telegram/442',
+      images: ['https://cdn1.telesco.pe/file/one.jpg'],
+      tags: ['图片'],
+    }))).toBe(false)
+  })
+
+  it('allows Telegram media resolved through an authorized MTProto session', () => {
+    const photo = createMediaItem({
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/42',
+      title: 'Photo post',
+      tags: ['图片'],
+      telegramMedia: { kind: 'photo', mimeType: 'image/jpeg', width: 1280, height: 1280, size: 2048 },
+    })
+    expect(canDownloadMediaItem(photo)).toBe(true)
+    expect(isImageOnlyMedia(photo)).toBe(true)
+    expect(canDownloadMediaItem({
+      ...photo,
+      telegramMedia: { kind: 'video', mimeType: 'video/mp4', durationSec: 12, size: 4096 },
+    })).toBe(true)
+    expect(canDownloadMediaItem({
+      ...photo,
+      telegramMedia: { kind: 'audio', mimeType: 'audio/mpeg' },
+    })).toBe(true)
+    expect(canDownloadMediaItem({
+      ...photo,
+      telegramMedia: { kind: 'file', fileName: 'archive.zip' },
+    })).toBe(true)
   })
 })
 

@@ -1,6 +1,6 @@
 # VV · 本地优先的媒体资料库
 
-VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTok / Bilibili 等 yt-dlp 站点、Telegram、missav.ai、磁力链接和普通网页里的媒体入口收进同一处，集中整理、收藏、在线播放、下载和保存磁力文件。不需要账号或云同步，资料库、设置和下载队列都保存在本机。
+VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTok / Bilibili 等 yt-dlp 站点、Telegram、missav.ai、磁力链接和普通网页里的媒体入口收进同一处，集中整理、收藏、在线播放、下载和保存磁力文件。除可选的 Telegram 账号登录外，不需要账号或云同步；资料库、设置和下载队列都保存在本机。
 
 项目有两套运行形态：**Tauri 2 原生桌面应用**使用 Rust 后端完成真实联网解析、代理、下载与本地文件管理；**浏览器预览**用于快速查看界面与交互，数据放在 localStorage，解析和下载是本地演示，不会写入真实文件。
 
@@ -24,9 +24,10 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 - **详情与编辑**：查看/修改标题、来源、作者、出演、标签、简介、时长、年份、封面、播放地址、下载地址和本地路径；标签支持 `#标签` 自动提取，并按媒体内容自动补上「图片」「视频」「GIF」「音频」等类型标签。编辑资源时，在标签输入框中输入标签后按 Enter 确认即可加入，可连续添加多枚，点击标签上的 × 移除；输入法候选阶段的 Enter 不会误确认标签。图片帖在详情中展示作品图集，可逐张或全部下载原图；点击图片会打开覆盖整个客户端的全屏查看器，可用左右按钮、方向键或左右滑动切换，Esc 关闭。视频帖详情内嵌播放（HLS 地址经本地代理加载），内嵌视频旁可进入全屏播放。图片查看器支持旋转：按钮或 R / Shift+R 可顺时针 / 逆时针旋转 90°，切换图片或重新打开会恢复 0°。查看器底部可在「图片地址」与「来源地址」之间切换：来源地址会直接作为当前图片加载并重置旋转角度；没有保存来源地址时该选项不可用。
 - **删除条目**：卡片和详情均可删除。详情内点击「删除项目」会先关闭详情弹窗，再打开统一的删除确认框（与卡片删除一致）；确认后条目移除、弹窗关闭。默认只移除资料库记录，**保留硬盘上已下载的文件**；如果条目记录了本地路径，可在确认框勾选「同时删除已下载的本地文件」。该条目仍在进行的下载会先被取消。
 - **内置播放器**：播放可访问的 MP4 / WebM / MOV / M4V 等直链；用 hls.js 或浏览器原生能力播放 `.m3u8`（MissAV 的 HLS 需带 Referer 且被 CORS 限制，桌面端经本机 Rust 代理加载），浏览器预览中可播放的媒体才实际加载；原生端也可播放已下载到本机的文件。播放器以全屏窗口打开，详情页也会内嵌播放视频，无需先打开播放器弹窗。内嵌播放默认先显示封面，点击视频区域后立即挂载、加载并自动播放（可在「设置 → 下载与解析」中改为打开详情页即加载）；全屏播放器打开后也会自动播放。全屏播放器底部可在「视频地址」（解析出的播放地址或本地文件）与「来源地址」之间切换，切换地址会按新地址重新加载。若在详情内嵌视频已加载时点「全屏播放」，会把同一个视频元素及加载状态、播放进度和旋转角度交给全屏播放器继续播放，不会重新请求或加载视频；单独打开全屏播放器时才正常加载。若浏览器 / WebView 阻止有声自动播放，会静音重试并提示，可在控制条中恢复声音。视频加载、解码或播放失败，以及下载无法开始或进行中的下载失败时，会在详情页或播放器内显示具体错误信息和重试 / 下载入口。内嵌视频和全屏视频可每次顺时针旋转 90°并显示当前角度，重新打开会恢复到 0°。
-- **下载队列**：原生端支持 HTTP(S) 单文件下载，以及 X、Instagram、MissAV 与其它 yt-dlp 站点的视频下载（MissAV 会先解析出 HLS 地址并附带 Referer；X / Instagram 可使用按来源保存的 Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。yt-dlp 下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → 依赖和 Cookie」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。有活跃任务时，队列顶部还会显示合计下载速度、当前网络状态（连通性、延迟与线路类型）以及出口 IP 的归属地区；状态来自对 `myip.ipip.net` 的探测，不参与实际传输。队列状态持久化在本地 SQLite 数据库 `vv.db` 中。
+- **下载队列**：原生端支持 HTTP(S) 单文件下载（包括 Telegram 公开预览解析出的视频直链），也会通过 MTProto 下载已登录 Telegram 账号可读的受限频道目标消息（图片、视频、音频或文件，队列中标记为「Telegram 下载」）；此外支持 X、Instagram、MissAV 与其它 yt-dlp 站点的视频下载（MissAV 会先解析出 HLS 地址并附带 Referer；X / Instagram 可使用按来源保存的 Cookie），显示进度与速度，可取消、重试、移除记录或移除并删除本地文件。yt-dlp 下载需要 yt-dlp（ffmpeg 可选，用于合并音视频并获取更高画质），可在「设置 → 依赖和 Cookie」一键下载到应用数据目录并自动保存路径；打开设置会扫描本机，已有工具会自动写入路径并锁定输入框，也可手动指定可执行文件路径（留空自动查找）。有活跃任务时，队列顶部还会显示合计下载速度、当前网络状态（连通性、延迟与线路类型）以及出口 IP 的归属地区；状态来自对 `myip.ipip.net` 的探测，不参与实际传输。队列状态持久化在本地 SQLite 数据库 `vv.db` 中。
 - **下载 yt-dlp / ffmpeg**：打开「设置 → 依赖和 Cookie」时自动扫描本机的 yt-dlp 与 ffmpeg，已安装则写入路径并锁定输入框；未找到时可一键下载到应用数据目录，显示进度，校验 SHA-256 并探测可执行文件版本后自动填入路径。
 - **从已登录浏览器读取 Cookie**：在「设置 → 依赖和 Cookie」点击「从 Chrome 读取」或「从 Edge 读取」，可从本机已登录的 Chrome / Edge 读取 X 或 Instagram Cookie 并保存；支持 macOS 与 Windows（macOS 首次可能需要在系统钥匙串弹窗中点「允许」；Windows 可读取旧版 DPAPI / AES-GCM 的 v10 / v11 Cookie，遇到新版 App-Bound Encryption 的 v20 Cookie 会提示改为手动粘贴）。只读取对应站点 Cookie，不会上传。
+- **Telegram 账号登录**：在「设置 → Telegram」填写在 [my.telegram.org](https://my.telegram.org) 的 API development tools 创建的个人应用 API ID、API Hash 与带国家码的手机号，输入 Telegram 官方客户端收到的验证码；开启两步验证的账号再输入两步验证密码。登录后，受限频道的单条 `t.me/…` 消息可由 MTProto 读取正文、频道名、日期、媒体类型 / 大小 / 时长与压缩缩略图，并在下载队列中通过 Telegram 账号下载图片、视频、音频或文件（不依赖 yt-dlp）；公开频道仍可通过公开预览解析。API 凭据与登录会话只保存在本机应用数据目录的 `telegram/` 中，不写入设置、资料库、导出数据或备份；不保存两步验证密码。退出登录会注销并清理本地会话；VV 不会代为注册账号或自动加入频道，只能读取当前账号本来就有权限查看的目标消息。
 - **后台运行与系统托盘**：点击窗口关闭按钮只隐藏主窗口，应用和下载继续在后台运行；可从系统托盘（或 macOS Dock 图标）重新显示。托盘菜单提供「显示 VV」「隐藏窗口」「退出 VV」，只有托盘「退出 VV」或系统退出命令才会结束进程。仅桌面端提供。
 - **局域网浏览器访问**：在「设置 → 访问与安全」开启「局域网访问」并设置端口（默认 17890），同一局域网内的手机或电脑可用浏览器打开界面显示的 `http://<局域网 IP>:<端口>`，输入电脑的访问密码即可只读浏览资料库、播放本地视频和查看图集；不提供导入、编辑、下载、隐藏项目或设置。电脑需运行 VV，隐藏窗口后仍可访问；停止局域网访问或退出 VV 后关闭。仅桌面端提供。地址使用 HTTP 明文传输，请只在可信局域网中开启。
 - **磁力保存**：校验 40 位十六进制或 32 位 Base32 btih；原生端把标准化的磁力 URI 写成 `.magnet` 指针文件并定位到磁盘，**不会下载 BT 载荷本身**。
@@ -44,7 +45,7 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 | 本地存储 | SQLite（rusqlite，bundled）；数据库快照备份与标准 SQL 导入导出 |
 | 访问验证 | 桌面端 Argon2id；浏览器预览使用 Web Crypto PBKDF2-SHA256（210,000 次）与随机盐 |
 | 隐藏与隐藏锁 | ring ChaCha20-Poly1305 + Argon2id；32 字节随机数据密钥、密码与恢复码两个独立密钥槽 |
-| 测试 | Vitest + happy-dom（396 个前端用例）、Rust `cargo test --lib`（140 个后端用例，另有 4 个需联网用例默认忽略） |
+| 测试 | Vitest + happy-dom（413 个前端用例）、Rust `cargo test --lib`（154 个后端用例，另有 4 个需联网用例默认忽略） |
 
 ## 用 WebStorm 启动
 
@@ -156,8 +157,8 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 **发布可被更新的版本：**
 
 1. 当前仓库的 `tauri.conf.json` 已配置更新公钥；请将与之匹配的私钥内容保存到 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，私钥密码保存到 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。如果尚未生成密钥，可运行 `corepack pnpm tauri signer generate -w ~/.tauri/vv-updater.key`，再把生成的公钥写入 `plugins.updater.pubkey` 并重新打包。私钥和密码不要提交到仓库。
-2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一起提高（例如 `0.1.18`），运行 `node scripts/release-version.mjs` 确认四处一致，同时更新 [`.github/release-notes.md`](.github/release-notes.md)，然后提交并推送到 `main`。
-3. 创建并推送标签（`git tag -a v0.1.18 -m "VV v0.1.18" && git push origin v0.1.18`），或在 Actions → Release → Run workflow 勾选 `publish=true`。工作流会自动创建/复用草稿 Release，等三个平台全部构建成功并校验 `latest.json`、`.sig`、`SHA256SUMS.txt` 后正式发布、设为 latest，再部署官网；任一平台失败时草稿保持未发布。只要推送标签即可，不必守着 Actions 等打包完成。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
+2. 把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一起提高（例如 `0.1.19`），运行 `node scripts/release-version.mjs` 确认四处一致，同时更新 [`.github/release-notes.md`](.github/release-notes.md)，然后提交并推送到 `main`。
+3. 创建并推送标签（`git tag -a v0.1.19 -m "VV v0.1.19" && git push origin v0.1.19`），或在 Actions → Release → Run workflow 勾选 `publish=true`。工作流会自动创建/复用草稿 Release，等三个平台全部构建成功并校验 `latest.json`、`.sig`、`SHA256SUMS.txt` 后正式发布、设为 latest，再部署官网；任一平台失败时草稿保持未发布。只要推送标签即可，不必守着 Actions 等打包完成。`releases/latest` 只指向已发布且非 prerelease 的最新版本；草稿或预发布版不会被已安装客户端看到。
 4. 已经安装 `v0.1.1` 或之后版本的客户端，会在下一次检查时看到新版本。更早的 `v0.1.0` 预构建包不包含在线更新功能，需要先手动安装一次 `v0.1.1`。签名私钥必须始终匹配安装包内的公钥，否则更新会被拒绝；详细维护流程见 [`docs/release.md`](docs/release.md)。
 
 ## 两种运行模式
@@ -182,12 +183,13 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 
 ## 设置
 
-设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分七个目录。表单设置点「保存设置」生效；X / Instagram Cookie 的保存/清除/从浏览器读取和 yt-dlp / ffmpeg 下载完成后立即生效，并自动保存工具路径：
+设置只有一个入口：右上角齿轮。侧栏底部不再重复放设置按钮。设置面板分八个目录。表单设置点「保存设置」生效；X / Instagram Cookie 的保存/清除/从浏览器读取、Telegram 登录与退出和 yt-dlp / ffmpeg 下载完成后立即生效，并自动保存工具路径：
 
 - **外观**：浅色、深色、跟随系统。
 - **下载与解析**：下载目录输入框和原生系统「选择」按钮、外部解析服务地址、导入链接时自动解析、详情页内嵌视频加载时机（默认点击视频时加载，也可设为打开详情页即加载）、图片缓存统计与清空。目录留空时原生端使用系统「下载」目录下的 `vv/`；可填绝对路径或 `~/…`，下载时自动创建。图片缓存区显示已缓存张数、占用与目录，可刷新统计；清空缓存不会删除项目或已下载文件。
 - **X / Instagram**：查看 X Cookie、Instagram Cookie、yt-dlp、ffmpeg 的检测状态（可用时显示版本与路径）。打开设置会自动扫描本机 PATH 与常见安装位置：检测到的 yt-dlp / ffmpeg 路径会自动写入设置并锁定输入框；未检测到时可在设置页一键下载到应用数据目录（显示进度，校验 SHA-256 并探测版本后自动填入并锁定），也可以手动填写路径。X 区可粘贴 Cookie 请求头或 Cookie-Editor 导出的 JSON 保存 X 登录 Cookie（至少 `auth_token` 与 `ct0`）；Instagram 区同样支持 Cookie-Editor JSON、Cookie 请求头或 Netscape 格式（需要 `sessionid`，建议同时提供 `csrftoken`）。两者可分别随时清除，保存成功后按钮下方会持续显示已保存的 Cookie 条数与关键字段状态，清除后也会提示。也可以点「从 Chrome 读取」或「从 Edge 读取」从已登录的浏览器读取 Cookie（支持 macOS 与 Windows，具体方式与限制见下文；只读取对应站点 Cookie，不上传）。Cookie 保存、清除与浏览器读取立即生效，不依赖「保存设置」；公开内容无需 Cookie，敏感或受限内容才需要。
-- **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的公开元数据请求与工具下载按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp`，MissAV 页面解析、HLS 本地代理与下载按 `missav`，HTTP 下载按任务来源选代理。
+- **Telegram**：登录本人的 Telegram 账号以读取并下载受限频道中链接指向的单条消息。填写在 my.telegram.org 的 API development tools 创建的 API ID 与 API Hash 及带国家码的手机号，发送并输入验证码；若账号开启两步验证，再输入两步验证密码。设置页内置申请步骤、推荐填写项、`At least 5 characters` 与 `Too many attempts. Please try again later.` 等常见表单报错的处理说明。登录后可退出登录或清除本机保存的凭据与会话。API 凭据与登录会话只保存在本机应用数据目录 `telegram/`，不写入设置、资料库、导出或备份，也不保存验证码与两步验证密码。连接失败时可检查 `telegram` 来源的代理；MTProto 仅支持 `socks5://` / `socks5h://`；若浏览器预览解析受限频道失败，请登录本人账号。
+- **网络与代理**：跟随系统、自定义、不使用代理；全局代理地址和各来源的分来源规则。X 的公开元数据请求与工具下载按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp`，MissAV 页面解析、HLS 本地代理与下载按 `missav`，HTTP 下载按任务来源选代理。Telegram 的 MTProto 登录、解析与下载按 `telegram` 来源规则，只支持 `socks5://` / `socks5h://` 代理；填写其它协议时会明确提示，不会回退直连。
 - **访问与安全**：自动锁定分钟数、修改密码、立即锁定。修改锁定时间后需要点「保存设置」；锁定后打开播放器、设置等浮层会先关闭，再进入锁屏。密码写入进行中会暂时阻止关闭设置或重复提交。
 - **访问与安全 · 局域网访问**：可设置 1024–65535 的端口（默认 17890）并开启 / 停止内置局域网访问；开启后列出局域网地址与本机地址，可一键复制，端口在停止后重新开启时生效。开关即时生效，修改访问密码会使已有局域网登录失效。同一局域网中的手机或电脑用浏览器打开地址，并通过电脑的访问密码登录；局域网端是只读的，登录 Cookie 12 小时后过期。此功能使用 HTTP 明文传输，请只在可信局域网中开启。
 - **在线更新**：查看当前版本、手动检查、下载与安装进度、失败重试和启动时自动检查开关。更新会按上述流程校验并清理安装包；详细说明见「在线更新」。
@@ -211,11 +213,14 @@ X / Instagram 与其它 yt-dlp 站点下载依赖外部 yt-dlp 和可选的 ffmp
 | `backups/` | SQLite 快照目录（0700）：手动备份 `vv-backup-*.sqlite3`，导入前、恢复前的自动安全备份也在这里；快照文件权限 0600 |
 | `x_cookies.txt` | 仅在保存 X Cookie 后存在；Netscape 格式的 X/Twitter Cookie jar（0600），不写入资料库或设置文件 |
 | `instagram_cookies.txt` | 仅在保存 Instagram Cookie 后存在；Netscape 格式的 Instagram Cookie jar（0600），不写入资料库或设置文件 |
+| `telegram/` | 仅在登录 Telegram 后存在（目录 0700）：`account.json`（0600，API 凭据与账号手机号）、`session.sqlite3` 及其 WAL/SHM（0600，MTProto 登录会话）；不包含在 SQLite 备份或 SQL 导出中 |
 | `tools/` | 在设置页下载的 yt-dlp / ffmpeg 可执行文件；未下载时不存在 |
 
 图片缓存不放在 `app_data_dir`，而是位于 Tauri `app_cache_dir` 下的 `vv-media-cache/`：文件按图片 URL 的 SHA-256 加扩展名命名，不保存明文 URL 清单；缓存不影响资料库导出。桌面端单张图片最大 64 MiB，非图片响应不会写入缓存，可通过设置页的「清空媒体缓存」整体清除。
 
 设置页的 yt-dlp / ffmpeg 下载会先写入 `tools/` 下的隐藏临时文件，校验 SHA-256 并通过 `--version` 探测后，再替换为最终文件并自动保存路径；失败或校验不通过会删除临时文件，不替换已有工具。下载请求会使用 `x` 来源的代理规则。从 Chrome / Edge 导入时只把目标站点 Cookie 写入 `x_cookies.txt` / `instagram_cookies.txt`，不保存钥匙串密码或 DPAPI 主密钥；macOS 直接只读打开浏览器数据库，Windows 会把数据库临时复制到仅当前用户可用的目录并在读取结束后删除。
+
+Telegram 的 API 凭据与 MTProto 登录会话单独保存在 `telegram/` 下：`account.json`（API ID、API Hash、手机号与可选用户名）、`session.sqlite3` 及其 WAL/SHM 文件；Unix 上目录权限 0700、文件 0600，Windows 上位于当前用户的应用数据目录。它们不写入 `vv.db`、设置、导出 SQL 或 SQLite 备份；验证码与两步验证密码不会保存，未完成的登录在重启后需重新发送验证码。退出登录会调用 Telegram `sign_out` 并删除本地会话与账号文件。
 
 macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其他平台遵循 Tauri 约定。原生端使用 SQLite 数据库 `vv.db` 保存资料库、设置、下载任务、访问锁哈希和加密的隐藏空间记录；状态修改在 SQLite 事务中提交，数据库与备份文件在 Unix 上仅当前用户可读写（0600），备份目录为 0700。首次启动新版本时会自动读取旧的 `library.json`、`settings.json`、`downloads.json`、`access.json`、`hidden_vault.json` 并一次性迁移到 `vv.db`；迁移在单个事务中完成，原 JSON 文件保留在原位但不再作为当前数据，迁移标记防止重复导入。旧文件损坏时迁移会报错并保留原数据，不会静默覆盖。浏览器预览仍使用 localStorage。
 
@@ -223,7 +228,7 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 
 - **文件命名**：过滤 `/\:*?"<>|` 与控制字符，限制长度并保留合法扩展名，自动追加 `(1)`、`(2)` 避免覆盖。
 - **HTTP 下载**：流式单文件，进度约 240 ms 更新一次、约 1 秒持久化一次；写入同目录隐藏临时文件，核对声明的长度后完成改名。仅支持 `http(s)`；`.m3u8` 是播放列表而非单个媒体文件，因此只允许在线播放，自动解析、手动编辑和原生下载入口都会拒绝把它当作视频下载；原生入口还检查 HLS MIME 与响应开头的 `#EXTM3U` 清单标记，避免没有后缀的播放列表被另存为视频，也不会把分片自动合并成单文件。磁力保存写出 `.magnet` 指针文本。
-- **yt-dlp 视频下载**：X 帖子、Instagram、MissAV 与 yt-dlp 白名单站点链接在下载队列中走 yt-dlp（需安装 yt-dlp，推荐同时安装 ffmpeg）；下载到下载目录内的隐藏临时目录，完成后把最大成品文件改名移动到预留位置。X Cookie / Instagram Cookie 会按任务来源通过 `--cookies` 交给 yt-dlp（不会交叉使用），代理遵循对应来源规则。MissAV 会先重新读取页面（原域名被拦截时自动换用镜像）、解码 packed JS 得到 HLS 地址，再把 HLS 地址连同实际成功页面的 `--referer` 交给 yt-dlp（不把页面 URL 直接交给 yt-dlp），HLS 播放地址可能过期。取消、失败或移除活动任务会清理临时目录；重试会重新解析帖子链接，因为媒体直链会过期。下载保留 `--no-playlist`，轮播 / 多条目帖子只保存首个条目。
+- **yt-dlp 视频下载**：X 帖子、Instagram、MissAV 与 yt-dlp 白名单站点链接在下载队列中走 yt-dlp（需安装 yt-dlp，推荐同时安装 ffmpeg）；下载到下载目录内的隐藏临时目录，完成后把最大成品文件改名移动到预留位置。X Cookie / Instagram Cookie 会按任务来源通过 `--cookies` 交给 yt-dlp（不会交叉使用），代理遵循对应来源规则。MissAV 会先重新读取页面（原域名被拦截时自动换用镜像）、解码 packed JS 得到 HLS 地址，再把 HLS 地址连同实际成功页面的 `--referer` 交给 yt-dlp（不把页面 URL 直接交给 yt-dlp），HLS 播放地址可能过期。取消、失败或移除活动任务会清理临时目录；重试会重新解析帖子链接，因为媒体直链会过期。下载保留 `--no-playlist`，轮播 / 多条目帖子只保存首个条目。公开预览解析出的 Telegram 单条消息视频直链不经过 yt-dlp，而是直接走 HTTP 下载；该类签名地址会过期，若下载失败可重新解析。登录 Telegram 账号后的受限频道媒体则走 MTProto（下载类型 `telegram`）：通过已登录的 Telegram 客户端逐块写入下载目录的隐藏临时文件 `.名称.任务ID.telegram`，显示进度与速度；取消、失败或移除活动任务会清理临时文件。可下载目标消息的图片、视频、音频或文件，不依赖会过期的 CDN 链接。
 - **完成与取消**：取消会终止活动请求并清理本次临时文件，不会把取消的任务重新标为完成，也不会误删同名的既有成品；服务器提前截断响应时任务会失败并允许重试。
 - **重启恢复**：未完成任务不会自动续传，而是变为失败并可重试；已完成文件不受影响。
 - **删除与下载的关系**：删除条目会取消该条目的活跃下载，并移除资料库或隐藏项目记录与浏览记录。默认保留硬盘上的文件；条目有本地路径时，可在删除确认弹窗（卡片、详情或隐藏项目的「删除项目」都会打开它）勾选「同时删除已下载的本地文件」（默认不勾选），成功后会删除该普通文件并同步清除下载队列中的任务记录和本地路径（隐藏项目的本地路径同样会写回加密的隐藏空间记录）。后端只允许删除绝对路径的普通文件，会拒绝文件夹和符号链接；删除失败时条目与任务记录保留，便于重试或打开原位置检查。下载队列里的「删除文件」仍是独立的快捷操作，需再次确认。
@@ -248,12 +253,16 @@ macOS 的典型目录是 `~/Library/Application Support/com.vv.library/`，其�
 | `https://x.com/…`、`twitter.com/…` | `x` | 先尝试可选的外部解析服务；失败或未配置时，用 X 状态 ID 依次请求 fxtwitter v2、fxtwitter v1 与 vxtwitter 的公开元数据（读取标题/正文、作者、日期、封面、照片或视频、标签与年份，并自动加「图片 / 视频 / GIF」类型标签）；都失败或拿不到媒体时，再用本机 yt-dlp 兜底解析 |
 | `https://www.instagram.com/reel/…`、`/p/…` 等 | `instagram` | 先交给本机 yt-dlp 解析（可使用保存的 Instagram Cookie），视频帖自动加「视频」等类型标签。若 yt-dlp 失败（例如纯图片轮播帖报 `No video formats found`），再请求 Instagram 网页媒体接口 `api/v1/media/{pk}/info/`：把全部原图地址收进 `images`（首图也作封面），读取标题、作者、正文、年份与 `#标签`，并加「图片」/「视频」类型标签；没有视频地址时保存为图片帖，详情页展示作品图集，可逐张或全部下载原图（不经过 yt-dlp）；有视频时详情页可内嵌播放。两者都失败保留占位与警告 |
 | YouTube、TikTok、Bilibili、Vimeo、Reddit、微博、小红书等 33 个白名单站点 | `ytdlp` | 直接交给本机 yt-dlp 解析，按站点自动加「视频 / 音频 / 图片 / GIF」等类型标签；失败保留占位与警告 |
-| `https://t.me/…`、`telegram.me/…` | `telegram` | 尽力读取公开页面元数据 / JSON-LD，失败保留占位与警告 |
+| `https://t.me/…`、`telegram.me/…` | `telegram` | 单条消息链接（`t.me/<频道>/<消息>`、`t.me/s/<频道>/<消息>` 及 `?embed=1`）按目标 `data-post` 只解析该条：读取正文、作者、日期、视频（CDN 直链）与时长，或全部照片；视频直链同时作为播放 / 下载地址，直接走 HTTP 下载，不走 yt-dlp。未登录 Telegram 时使用以上公开预览；登录后「设置 → Telegram」会优先通过 MTProto 读取受限频道的目标消息（正文、频道名、日期、媒体类型 / 大小 / 时长与压缩缩略图），不保存 CDN 播放 / 下载直链，图片、视频、音频与文件由下载队列经 MTProto 下载。公开预览被 Telegram 限制（如成人频道提示）时保留链接，尽力读取普通页 Open Graph 摘要并加入 warnings 提示需在 Telegram 内查看；非单条链接及其他失败情况仍走通用页面元数据 / JSON-LD，保留占位与警告 |
 | `https://missav.ai/…` 及镜像域名 | `missav` | 使用 Firefox 指纹的 wreq 客户端（按 `missav` 来源代理）读取页面：原域名被 Cloudflare 挑战或读取失败时，按相同路径和查询参数依次尝试 missav.media / missav.mrst.one / missav.ws / missav.ai 镜像，选首个含 HLS 的页面；重复的 `og:video:tag` 优先作为标签，通用 keywords 仅作补充；提取 Open Graph 标题、封面、出演、时长、年份，并解码页面里的 packed JavaScript 得到 HLS 播放地址。详情页内嵌播放 / 内置播放器会经本机 `127.0.0.1` HLS 代理加载（重写播放列表、附带 Referer / Origin，规避 CORS）；下载队列走 yt-dlp（HLS 地址 + `--referer`）。所有镜像都被 Cloudflare 挑战、页面结构变化或找不到 HLS 时保留占位与警告 |
 | 视频扩展名结尾的 HTTP(S) 地址 | 域名判定 | 直接得到播放/下载地址，无需抓取页面；m3u8 仅作在线播放 |
 | `magnet:?xt=urn:btih:…` | `magnet` | 校验 btih、提取可选 `dn` 名称并标准化为磁力记录 |
 
 X 公开元数据请求使用应用自身的 User-Agent（`vv/` 加版本号），避免 vxtwitter 的 Cloudflare 把浏览器 UA 当作挑战而返回 403。X 公开接口可能随平台策略、内容可见性或地区网络情况变动，公开元数据不需要登录 Cookie；受限内容可在「设置 → 依赖和 Cookie」保存自己的 X Cookie，供 yt-dlp 解析与下载使用（至少需要 `auth_token` 与 `ct0`）；Instagram 使用同一设置页的 Instagram Cookie 区（`sessionid`，建议同时带 `csrftoken`）。复制直接媒体直链是否可用取决于源站允许。若公开元数据与 yt-dlp 都失败，原始链接仍会保存并给出警告，可设置 X 专属代理/全局代理，或配置外部解析服务后重新解析。为避免向无关域名泄露，X 的公开 API 请求与 X 的 yt-dlp 调用按 `x` 来源规则；Instagram 的 yt-dlp 解析与下载按 `instagram`，其它 yt-dlp 站点按 `ytdlp` 来源选代理。Instagram 先交给 yt-dlp，失败时再尝试 Instagram 网页媒体接口（使用已保存的 Instagram Cookie，按 `instagram` 来源代理）；YouTube、TikTok、Bilibili 等白名单站点直接交给 yt-dlp 解析；失败会保留占位与警告；自动类型标签根据接口字段、扩展名、编码与尺寸等元数据推断。对普通网页和小站，Rust 会从静态 HTML 读取 Open Graph / Twitter Card、常见 `meta`、video/source、内联媒体地址，并解析 `application/ld+json`（含 `@graph`、`mainEntity`、`itemListElement`）中的 `VideoObject`、`Movie`、`TVEpisode`、`Article` 等类型，用于补全 JSON-LD 标题、作者、出演、封面、简介、时长（ISO 8601，如 `PT1M30S`）、发布日期年份、关键词和 `contentUrl` 媒体地址。抓取只做静态 HTML 读取，不执行页面脚本，也不绕过登录或付费限制。响应大小与超时有限制；远程 HTML 与数据库里的访问记录是数据而非指令。MissAV 页面在 Cloudflare 后，普通 reqwest / curl 请求会收到 403 或验证页，因此 Rust 用 wreq 的 Firefox135 指纹模拟并按 `missav` 来源代理请求；原域名被挑战时，会对同一路径自动尝试 missav.media、missav.mrst.one、missav.ws、missav.ai 镜像，下载时用实际成功页面的 origin 作 Referer；页面中的 HLS 地址位于 packed JS 内，需要本地解码。HLS 播放列表与分片通过内存中的本地 127.0.0.1 代理转发（重写播放列表、附带 Referer / Origin，只允许与初始 HLS 同 host 的地址），不会写入磁盘，应用退出后会话失效。下载时会重新读取页面取得新鲜的 HLS 地址并带页面 Referer。
+
+未登录 Telegram 时，Telegram 单条消息链接不需要 Cookie：解析器依次请求官方消息嵌入预览（`t.me/<频道>/<消息>?embed=1&mode=tme`）、公开频道预览（`t.me/s/<频道>/<消息>`）并读取普通消息页，按 `data-post` 锁定目标消息，避免把同页前后消息混进来。视频的 CDN 地址通常带过期 token，重新解析即可刷新；图片帖只保存原图 URL 列表。若 Telegram 对频道显示 “This channel can’t be displayed…” 等限制提示，解析会保留原链接，读取普通消息页可见的 Open Graph 标题 / 简介 / 封面并加入明确警告，不会宣称得到媒体。频道私密、已删除或网页结构变化时同样保留占位并给出警告。
+
+在「设置 → Telegram」登录本人账号后，解析器会优先调用 MTProto：用频道用户名与消息 ID 直接读取单条消息，支持受限频道的图片、视频、音频与文件；媒体描述保存在 `telegramMedia`（类型、文件名、MIME、大小、时长与尺寸），封面使用压缩缩略图 data URL。MTProto 成功解析会清除公开预览留下的旧 CDN 播放 / 下载地址。下载在下载队列中另行通过 MTProto 完成，不依赖 yt-dlp。账号未登录时仍使用上述公开预览；登录后 MTProto 失败会降级到公开预览并在 warnings 中说明原因。VV 不会自动加入频道或代为注册，只读取当前账号本来有权限查看的消息。连接按 `telegram` 来源规则选代理，只支持 `socks5://` / `socks5h://`；代理失败会明确提示，不会回退直连。
 
 ## 外部解析服务约定
 
@@ -296,7 +305,7 @@ Accept: application/json
 - **跟随系统**：沿用操作系统当前的代理配置，不覆盖系统代理。
 - **自定义代理**：支持 `http://`、`https://`、`socks5://`、`socks5h://`、`socks4://`、`socks4a://`；分来源规则优先级高于全局规则。
 - **不使用代理**：全局直连，分来源规则仍可单独指定。
-- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、yt-dlp / ffmpeg 下载、yt-dlp 对 X / Instagram / 其它站点的解析与下载、MissAV 页面解析与 HLS 本地代理（wreq 浏览器模拟）、外部解析服务请求、HTTP 下载与在线更新检查/下载、下载队列的网络状态与出口 IP 归属地区探测。普通视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定；MissAV 的 HLS 播放经本地代理，因此遵循应用的 `missav` 来源代理规则。
+- 代理覆盖 Rust 后端的来源页解析、X 公开元数据、yt-dlp / ffmpeg 下载、yt-dlp 对 X / Instagram / 其它站点的解析与下载、MissAV 页面解析与 HLS 本地代理（wreq 浏览器模拟）、外部解析服务请求、HTTP 下载与在线更新检查/下载、下载队列的网络状态与出口 IP 归属地区探测。普通视频播放的网络访问由浏览器/操作系统代理与来源站 CORS 决定；MissAV 的 HLS 播放经本地代理，因此遵循应用的 `missav` 来源代理规则。Telegram 的 MTProto 连接、解析与下载按 `telegram` 来源规则选代理，但只支持 `socks5://` / `socks5h://`；不支持 HTTP(S) 或 SOCKS4，连接或代理解析失败会明确提示，不会回退直连。
 
 ## 目录结构
 
@@ -320,7 +329,8 @@ vv/
 │   │   ├── ImportProgressBar.vue # 后台导入实时进度条（点击可重新打开导入窗口）
 │   │   ├── MediaCard.vue      # 卡片操作（含收藏、已隐藏徽标、隐藏与删除）
 │   │   ├── DeleteConfirmDialog.vue
-│   │   ├── SettingsDialog.vue # 七目录设置（含 X / Instagram、数据与备份、在线更新与发布说明）
+│   │   ├── SettingsDialog.vue # 八目录设置（含 X / Instagram、Telegram、数据与备份、在线更新与发布说明）
+│   │   ├── TelegramSettingsPanel.vue # Telegram 账号登录、验证码 / 两步验证与退出
 │   │   ├── 详情、导入、编辑（含资源轮播）、播放、下载队列等对话框
 │   │   ├── DuplicateDialog.vue # 按来源地址分组去重，展示各项信息并选择保留项
 │   │   ├── MediaViewer.vue     # 全屏图片查看器（按钮 / 键盘 / 滑动切换）
@@ -353,7 +363,8 @@ vv/
 │   │   ├── access.rs          # Argon2id 访问记录、验证、改密、单测
 │   │   ├── models.rs          # 后端数据结构与默认设置
 │   │   ├── network.rs         # 代理模式、分来源规则、HTTP 客户端与网络/出口 IP 探测
-│   │   ├── resolver.rs        # 静态网页/JSON-LD/X 元数据、Instagram 媒体接口 / yt-dlp 多站点、MissAV 与磁力
+│   │   ├── resolver.rs        # 静态网页/JSON-LD/X 元数据、Instagram 媒体接口 / yt-dlp 多站点、MissAV 与磁力、Telegram 公开预览
+│   │   ├── telegram.rs        # Telegram MTProto 登录、受限频道消息读取与媒体下载（grammers）
 │   │   ├── downloads.rs       # 队列状态机与 HTTP / yt-dlp 视频下载（含 MissAV HLS）
 │   │   ├── x.rs               # X / Instagram Cookie jar、yt-dlp 定位/解析/下载与进度解析
 │   │   ├── x_tools.rs         # 设置页 yt-dlp / ffmpeg 一键下载、SHA-256 校验与进度事件
@@ -388,7 +399,7 @@ vv/
 ## 边界
 
 - 不包含账号系统、云同步、BT 下载引擎、自建 HLS 转封装 / DRM 移除或通用来源站点反爬策略。MissAV 的页面访问使用浏览器指纹模拟（wreq Firefox135）和代理；Cloudflare 挑战（包括全部镜像）或站点改版仍可能让它失败。
-- X 能力覆盖元数据解析与视频下载；X 纯图片帖仍只保存封面与元数据，不提供图集。Instagram 先由 yt-dlp 解析；纯图片轮播帖（yt-dlp 报 `No video formats found`）会改读 Instagram 网页媒体接口，收集全部原图到 `images`，把首图作为封面并保存标题、作者、正文、年份与标签，详情页展示作品图集，可逐张或全部下载原图；该接口通常需要已登录的 Instagram Cookie，并遵循 `instagram` 来源代理。Instagram 视频与白名单站点由 yt-dlp 解析，失败时保留占位记录；有视频时，轮播 / 多条目帖子只解析并下载首个可用视频条目，不整组下载。MissAV 解析不依赖 yt-dlp：页面解析与 HLS 播放通过 Rust 的 wreq 浏览器模拟和本机 HLS 代理，下载经 yt-dlp；页面结构、Cloudflare 验证（镜像也可能被拦）、HLS 地址过期或缺少代理都可能导致失败。X 公开接口与 yt-dlp 提取器可能随平台策略变化而失效，受限内容需要登录 Cookie。
+- X 能力覆盖元数据解析与视频下载；X 纯图片帖仍只保存封面与元数据，不提供图集。Instagram 先由 yt-dlp 解析；纯图片轮播帖（yt-dlp 报 `No video formats found`）会改读 Instagram 网页媒体接口，收集全部原图到 `images`，把首图作为封面并保存标题、作者、正文、年份与标签，详情页展示作品图集，可逐张或全部下载原图；该接口通常需要已登录的 Instagram Cookie，并遵循 `instagram` 来源代理。Instagram 视频与白名单站点由 yt-dlp 解析，失败时保留占位记录；有视频时，轮播 / 多条目帖子只解析并下载首个可用视频条目，不整组下载。MissAV 解析不依赖 yt-dlp：页面解析与 HLS 播放通过 Rust 的 wreq 浏览器模拟和本机 HLS 代理，下载经 yt-dlp；页面结构、Cloudflare 验证（镜像也可能被拦）、HLS 地址过期或缺少代理都可能导致失败。X 公开接口与 yt-dlp 提取器可能随平台策略变化而失效，受限内容需要登录 Cookie。Telegram 公开预览受限的频道须在「设置 → Telegram」使用本人账号登录；登录后只读取目标链接指向的单条消息，不合并相册 / 多消息组，也不支持邀请链接、注册、发送消息或自动加入频道；非媒体消息只保留可用文本元数据。MTProto 连接仅支持 SOCKS5 代理。
 - 详情内嵌播放和内置播放器的 HLS 地址会先注册到本机 127.0.0.1 临时代理（只允许同 host 子资源、会话只保存在内存、不写盘）；该代理仅服务桌面端 HLS 播放，普通浏览器预览无法绕过 CORS / Referer 限制。图片帖的图集逐张下载走普通 HTTP 下载（不绑定条目的 itemId，不会把条目变成本地视频）；Instagram CDN 图片 URL 常以 .heic 结尾但实际返回 JPEG，文件名按 .jpg 保存。
 - 「图片 / 视频 / GIF / 音频」类型标签依据接口字段、扩展名、编码、尺寸等元数据推断（也保留原有 `#标签`），不是对媒体文件的逐字节探测。
 - 设置页的 yt-dlp / ffmpeg 下载需要访问 GitHub；网络受限时可在「网络与代理」设置 `x` 来源的代理。自动下载使用 GitHub Release 公布的 SHA-256 校验值，校验或探测失败不会替换已有工具；浏览器预览不提供下载入口。

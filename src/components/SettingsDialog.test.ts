@@ -36,6 +36,11 @@ const backend = vi.hoisted(() => ({
   databaseRestoreBackup: vi.fn(),
   exportSqlFile: vi.fn(),
   importSqlFile: vi.fn(),
+  getTelegramStatus: vi.fn(),
+  requestTelegramCode: vi.fn(),
+  submitTelegramCode: vi.fn(),
+  submitTelegramPassword: vi.fn(),
+  logoutTelegram: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
@@ -157,6 +162,16 @@ beforeEach(() => {
     libraryCount: 12,
     downloadCount: 4,
   } satisfies SqlImportResult)
+  backend.getTelegramStatus.mockReset().mockResolvedValue({
+    configured: false,
+    hasSession: false,
+    authorized: false,
+    stage: 'idle',
+  })
+  backend.requestTelegramCode.mockReset()
+  backend.submitTelegramCode.mockReset()
+  backend.submitTelegramPassword.mockReset()
+  backend.logoutTelegram.mockReset()
 })
 
 afterEach(() => {
@@ -722,6 +737,17 @@ describe('SettingsDialog inline video loading', () => {
 })
 
 describe('SettingsDialog layout', () => {
+  it('opens the Telegram login panel from its settings tab', async () => {
+    mountDialog()
+    const ui = useUiStore()
+    ui.openSettings('telegram')
+    await settle(6)
+    expect(document.querySelector('[data-vv-settings-telegram]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-telegram]')).not.toBeNull()
+    expect(backend.getTelegramStatus).toHaveBeenCalledOnce()
+    expect(document.body.textContent).toContain('Telegram 账号')
+  })
+
   it('keeps a fixed responsive height across tabs', async () => {
     mountDialog()
     const ui = useUiStore()

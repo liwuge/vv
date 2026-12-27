@@ -647,6 +647,7 @@ mod tests {
             file_name: Some(format!("{id}.mp4")),
             favorite: false,
             last_viewed_at: None,
+            telegram_media: None,
         }
     }
 

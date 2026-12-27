@@ -11,6 +11,7 @@ mod models;
 mod network;
 mod resolver;
 mod storage;
+mod telegram;
 mod tray;
 mod update;
 mod x;
@@ -405,10 +406,83 @@ fn choose_directory(start: Option<&Path>) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn resolve_url(app: AppHandle, input: String) -> Result<ResolveResult, String> {
+async fn resolve_url(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+    input: String,
+) -> Result<ResolveResult, String> {
     let settings = read_settings(&app).await?;
     let cookie_jars = x::cookie_jars(&app);
+    if telegram::parse_message_link(&input).is_some() {
+        match telegram::lookup_message(&app, &state, &settings, &input).await {
+            telegram::TelegramLookup::Resolved(result) => return Ok(result),
+            telegram::TelegramLookup::NotConfigured => {}
+            telegram::TelegramLookup::NotAuthorized => {
+                let mut result = resolver::resolve(&input, &settings, &cookie_jars).await?;
+                result.warnings.insert(
+                    0,
+                    "Telegram 登录尚未完成，当前为公开预览结果。请在 设置 → Telegram 完成验证码或两步验证登录。".into(),
+                );
+                return Ok(result);
+            }
+            telegram::TelegramLookup::Failed(error) => {
+                let mut result = resolver::resolve(&input, &settings, &cookie_jars).await?;
+                result
+                    .warnings
+                    .insert(0, format!("Telegram 登录账号解析失败：{error}"));
+                return Ok(result);
+            }
+        }
+    }
     resolver::resolve(&input, &settings, &cookie_jars).await
+}
+
+#[tauri::command]
+async fn telegram_status(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+) -> Result<telegram::TelegramStatus, String> {
+    let settings = read_settings(&app).await?;
+    telegram::telegram_status(&app, &state, &settings).await
+}
+
+#[tauri::command]
+async fn telegram_request_code(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+    input: telegram::TelegramRequestCodeInput,
+) -> Result<telegram::TelegramStatus, String> {
+    let settings = read_settings(&app).await?;
+    telegram::telegram_request_code(&app, &state, &settings, input).await
+}
+
+#[tauri::command]
+async fn telegram_submit_code(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+    input: telegram::TelegramCodeInput,
+) -> Result<telegram::TelegramStatus, String> {
+    let settings = read_settings(&app).await?;
+    telegram::telegram_submit_code(&app, &state, &settings, input).await
+}
+
+#[tauri::command]
+async fn telegram_submit_password(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+    input: telegram::TelegramPasswordInput,
+) -> Result<telegram::TelegramStatus, String> {
+    let settings = read_settings(&app).await?;
+    telegram::telegram_submit_password(&app, &state, &settings, input).await
+}
+
+#[tauri::command]
+async fn telegram_logout(
+    app: AppHandle,
+    state: tauri::State<'_, telegram::TelegramState>,
+) -> Result<telegram::TelegramStatus, String> {
+    let settings = read_settings(&app).await?;
+    telegram::telegram_logout(&app, &state, &settings).await
 }
 
 #[tauri::command]
@@ -722,6 +796,7 @@ pub fn run() {
             app.manage(x_tools::XToolsState::default());
             app.manage(hidden_vault::HiddenVaultState::default());
             app.manage(lan_server::LanServerState::default());
+            app.manage(telegram::TelegramState::default());
             let handle_for_lan = handle.clone();
             tauri::async_runtime::spawn(async move {
                 lan_server::restore(&handle_for_lan).await;
@@ -760,6 +835,11 @@ pub fn run() {
             hidden_vault::hidden_vault_recover,
             pick_directory,
             resolve_url,
+            telegram_status,
+            telegram_request_code,
+            telegram_submit_code,
+            telegram_submit_password,
+            telegram_logout,
             x_status,
             x_save_cookies,
             x_import_browser_cookies,

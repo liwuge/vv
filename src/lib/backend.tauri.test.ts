@@ -88,6 +88,50 @@ describe('tauri backend Instagram cookie commands', () => {
   })
 })
 
+describe('tauri backend Telegram commands', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    invoke.mockReset()
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+  })
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  })
+
+  it('passes the camelCase login payloads to the exact Telegram commands', async () => {
+    const { getBackend } = await import('./backend')
+    const backend = getBackend()
+    const status = {
+      configured: true,
+      hasSession: true,
+      authorized: false,
+      stage: 'code',
+      phoneMasked: '+86 138 **** 0000',
+    }
+    invoke.mockResolvedValue(status)
+
+    await expect(backend.getTelegramStatus()).resolves.toEqual(status)
+    expect(invoke).toHaveBeenLastCalledWith('telegram_status', undefined)
+
+    const input = { apiId: 123456, apiHash: 'a'.repeat(32), phone: '+8613800000000' }
+    await expect(backend.requestTelegramCode(input)).resolves.toEqual(status)
+    expect(invoke).toHaveBeenLastCalledWith('telegram_request_code', { input })
+
+    await expect(backend.submitTelegramCode('123456')).resolves.toEqual(status)
+    expect(invoke).toHaveBeenLastCalledWith('telegram_submit_code', { input: { code: '123456' } })
+
+    await expect(backend.submitTelegramPassword('secret-pass')).resolves.toEqual(status)
+    expect(invoke).toHaveBeenLastCalledWith('telegram_submit_password', {
+      input: { password: 'secret-pass' },
+    })
+
+    await expect(backend.logoutTelegram()).resolves.toEqual(status)
+    expect(invoke).toHaveBeenLastCalledWith('telegram_logout', undefined)
+    expect(invoke).toHaveBeenCalledTimes(5)
+  })
+})
+
 describe('tauri backend hidden vault commands', () => {
   beforeEach(() => {
     vi.resetModules()

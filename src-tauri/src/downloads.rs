@@ -142,23 +142,13 @@ impl DownloadState {
         settings: AppSettings,
         request: DownloadRequest,
     ) -> Result<DownloadJob, String> {
-        let kind = request.kind.trim().to_ascii_lowercase();
-        if kind != "http" && kind != "magnet" && kind != "ytdlp" {
-            return Err(
-                "不支持的下载类型，只支持 http(s) 下载、yt-dlp 下载和磁力链接保存。".into(),
-            );
-        }
-        let mut url = request.url.trim().to_string();
-        if kind == "magnet" {
-            let magnet = parse_magnet(&url)?;
-            url = magnet.uri;
-        } else {
-            validate_http_download_url(&url)?;
-        }
+        let (kind, url) = normalize_download_request(&request.kind, &request.url)?;
 
         let source = if request.source.trim().is_empty() {
             if kind == "ytdlp" {
                 "ytdlp".to_string()
+            } else if kind == "telegram" {
+                "telegram".to_string()
             } else {
                 "web".to_string()
             }
@@ -220,6 +210,18 @@ impl DownloadState {
                 {
                     fail_task(&task_app, &task_id, error).await;
                 }
+            } else if task_kind == "telegram" {
+                if let Err(error) = run_telegram_task(
+                    &task_app,
+                    &task_id,
+                    &task_settings,
+                    &task_url,
+                    &task_destination,
+                )
+                .await
+                {
+                    fail_task(&task_app, &task_id, error).await;
+                }
             } else if task_kind == "ytdlp" {
                 if let Err(error) = run_ytdlp_task(
                     &task_app,
@@ -256,6 +258,27 @@ impl DownloadState {
 
         Ok(job)
     }
+}
+
+/// Validate the requested kind and normalize its target before reserving a
+/// destination file. Telegram links are kept as message links; their media is
+/// re-read from the logged-in MTProto session when the task starts.
+fn normalize_download_request(raw_kind: &str, raw_url: &str) -> Result<(String, String), String> {
+    let kind = raw_kind.trim().to_ascii_lowercase();
+    if kind != "http" && kind != "magnet" && kind != "ytdlp" && kind != "telegram" {
+        return Err(
+            "不支持的下载类型，只支持 http(s)、yt-dlp、Telegram 消息和磁力链接下载。".into(),
+        );
+    }
+    let mut url = raw_url.trim().to_string();
+    if kind == "telegram" {
+        crate::telegram::validate_message_url(&url)?;
+    } else if kind == "magnet" {
+        url = parse_magnet(&url)?.uri;
+    } else {
+        validate_http_download_url(&url)?;
+    }
+    Ok((kind, url))
 }
 
 pub async fn list_downloads(
@@ -441,7 +464,7 @@ async fn run_http_task(
     }
 
     let total = response.content_length();
-    update_active_job(
+    if update_active_job(
         app,
         id,
         |job| {
@@ -453,7 +476,11 @@ async fn run_http_task(
         },
         true,
     )
-    .await;
+    .await
+    .is_none()
+    {
+        return Ok(());
+    }
 
     let mut file = File::create(&part)
         .await
@@ -563,6 +590,12 @@ async fn run_magnet_task(
         true,
     )
     .await;
+    if !current_job(app, id)
+        .await
+        .is_some_and(|job| is_active(&job.status))
+    {
+        return Ok(());
+    }
 
     let mut file = File::create(&part)
         .await
@@ -614,6 +647,120 @@ fn ytdlp_temp_dir(destination: &Path, id: &str) -> PathBuf {
         .and_then(|name| name.to_str())
         .unwrap_or("vv-download");
     destination.with_file_name(format!(".{name}.{id}.ytdlp"))
+}
+
+fn telegram_temp_path(destination: &Path, id: &str) -> PathBuf {
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("vv-download");
+    destination.with_file_name(format!(".{name}.{id}.telegram"))
+}
+
+/// Download the media of the target Telegram message through the logged-in
+/// MTProto session. Messages are re-read first because file references expire;
+/// the download itself is streamed in chunks without holding the login lock.
+async fn run_telegram_task(
+    app: &AppHandle,
+    id: &str,
+    settings: &AppSettings,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let client = crate::telegram::download_client(app, settings).await?;
+    let source = crate::telegram::load_download_source(&client, url).await?;
+    let part = telegram_temp_path(destination, id);
+    if part.exists() {
+        let _ = fs::remove_file(&part).await;
+    }
+    let total = source.total_bytes;
+    update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "downloading".into();
+            job.error = None;
+            if let Some(total) = total {
+                job.total_bytes = Some(total);
+            }
+        },
+        true,
+    )
+    .await;
+
+    let mut file = File::create(&part)
+        .await
+        .map_err(|error| format!("无法创建临时文件 {}：{error}", part.display()))?;
+    let mut iterator = client.iter_download(&source.media).chunk_size(512 * 1024);
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut window_bytes: u64 = 0;
+    loop {
+        let chunk = iterator.next().await.map_err(|error| {
+            format!(
+                "Telegram 下载中断：{}",
+                crate::telegram::describe_error(&error)
+            )
+        })?;
+        let Some(chunk) = chunk else { break };
+        if chunk.is_empty() {
+            continue;
+        }
+        let still_active = current_job(app, id)
+            .await
+            .is_some_and(|job| is_active(&job.status));
+        if !still_active {
+            return Ok(());
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|error| format!("写入下载文件失败：{error}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        window_bytes = window_bytes.saturating_add(chunk.len() as u64);
+        let elapsed = crate::telegram::progress_elapsed(last_emit);
+        if elapsed >= PROGRESS_INTERVAL {
+            let speed = window_bytes as f64 / elapsed.as_secs_f64().max(0.001);
+            let bytes_now = downloaded;
+            update_active_job(
+                app,
+                id,
+                |job| {
+                    job.status = "downloading".into();
+                    job.bytes_downloaded = bytes_now;
+                    if let Some(total) = total {
+                        job.total_bytes = Some(total);
+                    }
+                    job.speed_bps = speed;
+                },
+                false,
+            )
+            .await;
+            last_emit = Instant::now();
+            window_bytes = 0;
+        }
+    }
+    file.flush()
+        .await
+        .map_err(|error| format!("无法完成下载文件：{error}"))?;
+    file.sync_all()
+        .await
+        .map_err(|error| format!("无法完成下载文件：{error}"))?;
+    drop(file);
+    if let Some(total) = total {
+        if downloaded != total {
+            return Err(format!(
+                "下载文件不完整：预期 {total} 字节，实际收到 {downloaded} 字节，请重试。"
+            ));
+        }
+    }
+    finish_task(app, id, &part, destination, |job| {
+        job.status = "completed".into();
+        job.bytes_downloaded = downloaded;
+        job.total_bytes = Some(total.unwrap_or(downloaded));
+        job.speed_bps = 0.0;
+        job.error = None;
+    })
+    .await
 }
 
 fn destination_with_extension(destination: &Path, extension: &str) -> PathBuf {
@@ -1016,6 +1163,7 @@ fn cleanup_active_artifacts_for(job: &DownloadJob) {
     let destination = PathBuf::from(dest_path);
     let part = temporary_path(&destination, &job.id);
     let _ = std::fs::remove_file(&part);
+    let _ = std::fs::remove_file(telegram_temp_path(&destination, &job.id));
     let temp_dir = ytdlp_temp_dir(&destination, &job.id);
     let _ = std::fs::remove_dir_all(&temp_dir);
     // Only remove the destination if it is still our empty reservation.
@@ -1297,6 +1445,29 @@ mod tests {
         let part = temporary_path(dest, "task-1");
         assert_eq!(part, PathBuf::from("/tmp/vv/.Title.mp4.task-1.part"));
         assert_eq!(part.parent(), dest.parent());
+        assert_eq!(
+            telegram_temp_path(dest, "task-1"),
+            PathBuf::from("/tmp/vv/.Title.mp4.task-1.telegram")
+        );
+    }
+
+    #[test]
+    fn validates_telegram_download_kind_and_target() {
+        assert_eq!(
+            normalize_download_request(" Telegram ", " https://t.me/telegram/441?embed=1 ")
+                .unwrap(),
+            (
+                "telegram".into(),
+                "https://t.me/telegram/441?embed=1".into()
+            )
+        );
+        assert!(normalize_download_request("telegram", "https://t.me/+invite").is_err());
+        assert!(normalize_download_request("telegram", "https://x.com/user/status/1").is_err());
+        assert!(normalize_download_request("ftp", "https://example.com/a")
+            .unwrap_err()
+            .contains("不支持的下载类型"));
+        assert!(normalize_download_request("http", "https://cdn.example/live.m3u8").is_err());
+        assert!(normalize_download_request("http", "https://cdn.example/clip.mp4").is_ok());
     }
 
     #[test]
@@ -1333,6 +1504,26 @@ mod tests {
             created_at: now_iso(),
             updated_at: now_iso(),
         }
+    }
+
+    #[test]
+    fn telegram_temp_path_is_cleaned_with_active_artifacts() {
+        let dir = std::env::temp_dir().join(format!("vv-telegram-clean-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let destination = dir.join("clip.mp4");
+        std::fs::write(&destination, b"").unwrap();
+        let part = telegram_temp_path(&destination, "tg-task");
+        std::fs::write(&part, b"partial").unwrap();
+        let mut job = pending_job("tg-task", "cancelled");
+        job.kind = "telegram".into();
+        job.source = "telegram".into();
+        job.dest_path = Some(destination.to_string_lossy().into_owned());
+
+        cleanup_active_artifacts_for(&job);
+
+        assert!(!part.exists());
+        assert!(!destination.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

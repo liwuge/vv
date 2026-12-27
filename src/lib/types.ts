@@ -36,6 +36,40 @@ export interface MediaItem {
   fileName?: string
   /** 仅渲染层使用：由已解锁的隐藏保险库合并进来的项目标记，不持久化。 */
   hidden?: boolean
+  /** Telegram MTProto 解析得到的媒体描述；下载必须经已登录的 Telegram 客户端完成。 */
+  telegramMedia?: TelegramMedia
+}
+
+export type TelegramMediaKind = 'video' | 'photo' | 'audio' | 'file'
+
+export interface TelegramMedia {
+  kind: TelegramMediaKind
+  fileName?: string
+  mimeType?: string
+  size?: number
+  durationSec?: number
+  width?: number
+  height?: number
+}
+
+/** idle：尚未登录；code：等待验证码；password：等待两步验证密码。 */
+export type TelegramStage = 'idle' | 'code' | 'password'
+
+export interface TelegramStatus {
+  configured: boolean
+  hasSession: boolean
+  authorized: boolean
+  stage: TelegramStage
+  phoneMasked?: string
+  username?: string
+  passwordHint?: string
+  error?: string
+}
+
+export interface TelegramRequestCodeInput {
+  apiId: number
+  apiHash: string
+  phone: string
 }
 
 export interface LibraryFilters {
@@ -78,7 +112,7 @@ export interface AppSettings {
   lanServerPort: number
 }
 
-export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'network' | 'updates' | 'security' | 'data'
+export type SettingsTab = 'appearance' | 'downloads' | 'x' | 'telegram' | 'network' | 'updates' | 'security' | 'data'
 
 /** 本地 SQLite 数据库的概况（仅桌面端提供）。 */
 export interface DatabaseInfo {
@@ -185,9 +219,11 @@ export interface ResolveResult {
   durationSec?: number
   year?: number
   warnings?: string[]
+  /** Telegram MTProto 单条消息的媒体描述（照片、视频、音频或文件）。 */
+  telegramMedia?: TelegramMedia
 }
 
-export type DownloadKind = 'http' | 'magnet' | 'ytdlp'
+export type DownloadKind = 'http' | 'magnet' | 'ytdlp' | 'telegram'
 
 export type DownloadStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled'
 

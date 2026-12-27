@@ -1,4 +1,4 @@
-import { SOURCE_IDS, type MediaItem, type ResolveResult, type SourceId } from './types'
+import { SOURCE_IDS, type MediaItem, type ResolveResult, type SourceId, type TelegramMedia } from './types'
 
 export interface SourceMeta {
   id: SourceId
@@ -239,6 +239,39 @@ export function isXStatusUrl(raw: string): boolean {
   return Boolean(id && /^\d{1,25}$/.test(id))
 }
 
+/**
+ * 判断链接是否为单条 Telegram 消息（t.me/<频道>/<消息ID> 或 t.me/s/...）。
+ * 与 Rust 端 telegram::parse_message_link 保持一致；仅识别消息，不识别频道主页或邀请链接。
+ */
+export function isTelegramMessageUrl(raw: string): boolean {
+  let url: URL
+  try {
+    url = new URL(normalizeLinkInput(raw))
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  const host = url.hostname.toLowerCase().replace(/^www\./, '')
+  const allowed = ['t.me', 'telegram.me', 'telegram.dog'].some(
+    (base) => host === base || host.endsWith('.' + base),
+  )
+  if (!allowed) return false
+  const segments = url.pathname.split('/').filter(Boolean)
+  let channel: string | undefined
+  let id: string | undefined
+  if (segments.length === 3 && segments[0]?.toLowerCase() === 's') {
+    channel = segments[1]
+    id = segments[2]
+  } else if (segments.length === 2) {
+    channel = segments[0]
+    id = segments[1]
+  }
+  if (!channel || channel.toLowerCase() === 's' || /^\d+$/.test(channel)) return false
+  if (!id || !/^\d{1,20}$/.test(id) || /^0+$/.test(id)) return false
+  const numeric = Number(id)
+  return Number.isFinite(numeric) && numeric > 0 && numeric <= 0x7fffffff
+}
+
 export function isDirectVideoUrl(raw: string): boolean {
   try {
     const url = new URL(raw.trim())
@@ -427,6 +460,7 @@ export function canDownloadMediaItem(item: MediaItem): boolean {
   return Boolean(
     parseMagnet(item.sourceUrl) ||
       parseMagnet(item.downloadUrl || '') ||
+      item.telegramMedia ||
       downloadableVideoUrl(item) ||
       (ytDlpCapable && !isImageOnlyMedia(item)),
   )
@@ -553,6 +587,24 @@ export interface ItemDraft {
   lastViewedAt?: string
   localPath?: string
   fileName?: string
+  telegramMedia?: TelegramMedia
+}
+
+/** Sanitize Telegram media metadata loaded from persisted/remote JSON. */
+export function normalizeTelegramMedia(value: unknown): TelegramMedia | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Partial<TelegramMedia>
+  if (raw.kind !== 'video' && raw.kind !== 'photo' && raw.kind !== 'audio' && raw.kind !== 'file') return undefined
+  const result: TelegramMedia = { kind: raw.kind }
+  const fileName = cleanString(raw.fileName)
+  if (fileName) result.fileName = fileName
+  const mimeType = cleanString(raw.mimeType)
+  if (mimeType) result.mimeType = mimeType
+  for (const key of ['size', 'durationSec', 'width', 'height'] as const) {
+    const number = raw[key]
+    if (typeof number === 'number' && Number.isFinite(number) && number >= 0) result[key] = number
+  }
+  return result
 }
 
 function cleanString(value: unknown): string | undefined {
@@ -578,6 +630,7 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
   const downloadUrl = cleanString(draft.downloadUrl)
   const localPath = cleanString(draft.localPath)
   const fileName = cleanString(draft.fileName)
+  const telegramMedia = normalizeTelegramMedia(draft.telegramMedia)
   const sourceUrl = cleanString(draft.sourceUrl) || ''
   const images = cleanStringList(draft.images).filter((value) => isHttpUrl(value))
   const normalizedTags = cleanStringList(draft.tags)
@@ -605,6 +658,7 @@ export function createMediaItem(draft: ItemDraft = {}): MediaItem {
     lastViewedAt: cleanString(draft.lastViewedAt),
     localPath,
     fileName,
+    telegramMedia,
   }
 }
 

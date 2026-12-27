@@ -265,6 +265,7 @@ fn parse_missav_result(
         duration_sec,
         year,
         images: Vec::new(),
+        telegram_media: None,
         warnings,
     }
 }

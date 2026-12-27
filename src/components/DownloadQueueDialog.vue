@@ -415,7 +415,7 @@ function close(): void {
                 </span>
               </div>
               <p class="mt-1 truncate text-[11px] text-muted-foreground">
-                {{ sourceLabel(job.source) }} · {{ job.kind === 'magnet' ? '磁力任务' : job.kind === 'ytdlp' ? 'yt-dlp 下载' : 'HTTP 下载' }} · {{ formatSavedAt(job.createdAt) }}
+                {{ sourceLabel(job.source) }} · {{ job.kind === 'magnet' ? '磁力任务' : job.kind === 'ytdlp' ? 'yt-dlp 下载' : job.kind === 'telegram' ? 'Telegram 下载' : 'HTTP 下载' }} · {{ formatSavedAt(job.createdAt) }}
               </p>
             </div>
           </div>

@@ -19,6 +19,8 @@ import type {
   SqlExportResult,
   SqlImportResult,
   SourceId,
+  TelegramRequestCodeInput,
+  TelegramStatus,
   UpdateInfo,
   UpdateProgressEvent,
   VvMediaCacheApi,
@@ -55,6 +57,11 @@ export interface VvBackend {
   saveInstagramCookies(input: string): Promise<InstagramCookieStatus>
   clearInstagramCookies(): Promise<InstagramCookieStatus>
   importInstagramCookiesFromBrowser(browser: BrowserCookieSource): Promise<InstagramCookieStatus>
+  getTelegramStatus(): Promise<TelegramStatus>
+  requestTelegramCode(input: TelegramRequestCodeInput): Promise<TelegramStatus>
+  submitTelegramCode(code: string): Promise<TelegramStatus>
+  submitTelegramPassword(password: string): Promise<TelegramStatus>
+  logoutTelegram(): Promise<TelegramStatus>
   downloadXTool(tool: XToolId): Promise<XStatus>
   subscribeXToolProgress(listener: (event: XToolProgressEvent) => void): Promise<() => void>
   accessConfigured(): Promise<boolean>
@@ -353,6 +360,26 @@ function createWebBackend(): VvBackend {
       throw new Error('浏览器预览不支持从浏览器读取 Instagram Cookie，请使用桌面端')
     },
 
+    async getTelegramStatus() {
+      return { configured: false, hasSession: false, authorized: false, stage: 'idle' as const }
+    },
+
+    async requestTelegramCode(_input) {
+      throw new Error('浏览器预览不支持 Telegram 登录，请使用桌面端')
+    },
+
+    async submitTelegramCode(_code) {
+      throw new Error('浏览器预览不支持 Telegram 登录，请使用桌面端')
+    },
+
+    async submitTelegramPassword(password) {
+      throw new Error('浏览器预览不支持 Telegram 登录，请使用桌面端')
+    },
+
+    async logoutTelegram() {
+      throw new Error('浏览器预览不支持 Telegram 登录，请使用桌面端')
+    },
+
     async downloadXTool(_tool) {
       throw new Error('浏览器预览不支持下载 X 工具，请使用桌面端')
     },
@@ -641,6 +668,13 @@ export function createRemoteBackend(): VvBackend {
     async saveInstagramCookies() { throw new Error(REMOTE_READ_ONLY) },
     async clearInstagramCookies() { throw new Error(REMOTE_READ_ONLY) },
     async importInstagramCookiesFromBrowser() { throw new Error(REMOTE_READ_ONLY) },
+    async getTelegramStatus() {
+      return { configured: false, hasSession: false, authorized: false, stage: 'idle' as const }
+    },
+    async requestTelegramCode() { throw new Error(REMOTE_READ_ONLY) },
+    async submitTelegramCode() { throw new Error(REMOTE_READ_ONLY) },
+    async submitTelegramPassword() { throw new Error(REMOTE_READ_ONLY) },
+    async logoutTelegram() { throw new Error(REMOTE_READ_ONLY) },
     async downloadXTool() { throw new Error(REMOTE_READ_ONLY) },
     async subscribeXToolProgress() { return () => {} },
 
@@ -807,6 +841,26 @@ function createTauriBackend(): VvBackend {
 
     async importInstagramCookiesFromBrowser(browser) {
       return invoke<InstagramCookieStatus>('instagram_import_browser_cookies', { browser })
+    },
+
+    async getTelegramStatus() {
+      return invoke<TelegramStatus>('telegram_status')
+    },
+
+    async requestTelegramCode(input) {
+      return invoke<TelegramStatus>('telegram_request_code', { input })
+    },
+
+    async submitTelegramCode(code) {
+      return invoke<TelegramStatus>('telegram_submit_code', { input: { code } })
+    },
+
+    async submitTelegramPassword(password) {
+      return invoke<TelegramStatus>('telegram_submit_password', { input: { password } })
+    },
+
+    async logoutTelegram() {
+      return invoke<TelegramStatus>('telegram_logout')
     },
 
     async downloadXTool(tool) {

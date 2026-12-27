@@ -305,4 +305,21 @@ describe('DownloadQueueDialog job labels', () => {
     expect(document.body.textContent).toContain('yt-dlp 下载')
     expect(document.body.textContent).not.toContain('X 视频')
   })
+
+  it('labels Telegram MTProto jobs as Telegram downloads', async () => {
+    const { ui, downloads } = mountDialog()
+    downloads.jobs = [makeJob({
+      id: 'telegram-mtproto-job',
+      source: 'telegram',
+      kind: 'telegram',
+      status: 'downloading',
+      suggestedName: 'private-clip.mp4',
+    })]
+    ui.openQueue()
+    await settle()
+
+    expect(document.body.textContent).toContain('private-clip.mp4')
+    expect(document.body.textContent).toContain('Telegram 下载')
+    expect(document.body.textContent).not.toContain('HTTP 下载')
+  })
 })

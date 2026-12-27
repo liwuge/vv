@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS library (
     local_path TEXT,
     file_name TEXT,
     favorite INTEGER NOT NULL DEFAULT 0,
-    last_viewed_at TEXT
+    last_viewed_at TEXT,
+    telegram_media TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -104,6 +105,7 @@ const LIBRARY_COLUMNS: &[&str] = &[
     "file_name",
     "favorite",
     "last_viewed_at",
+    "telegram_media",
 ];
 const SETTINGS_COLUMNS: &[&str] = &[
     "id",
@@ -257,15 +259,34 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(sql_error)?;
-    if version > 1 {
+    if version > 2 {
         return Err(format!("数据库版本过新（{version}），当前应用无法打开"));
     }
     if version == 0 {
         conn.execute_batch(SCHEMA_SQL).map_err(sql_error)?;
-        conn.pragma_update(None, "user_version", 1)
+        conn.pragma_update(None, "user_version", 2)
+            .map_err(sql_error)?;
+    } else if version == 1 {
+        if !table_has_column(conn, "library", "telegram_media")? {
+            conn.execute("ALTER TABLE library ADD COLUMN telegram_media TEXT", [])
+                .map_err(sql_error)?;
+        }
+        conn.pragma_update(None, "user_version", 2)
             .map_err(sql_error)?;
     }
     Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({})", quote_identifier(table)))
+        .map_err(sql_error)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(sql_error)?
+        .collect::<rusqlite::Result<HashSet<String>>>()
+        .map_err(sql_error)?;
+    Ok(names.contains(column))
 }
 
 fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>, String> {
@@ -328,9 +349,13 @@ fn parse_string_list(raw: &str, field: &str) -> Result<Vec<String>, String> {
 }
 
 fn load_library_conn(conn: &Connection) -> Result<Vec<crate::models::MediaItem>, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, title, source, source_url, playback_url, download_url, cover_url, images, author, performers, tags, description, duration_sec, year, added_at, updated_at, local_path, file_name, favorite, last_viewed_at FROM library ORDER BY position ASC")
-        .map_err(sql_error)?;
+    let with_telegram = table_has_column(conn, "library", "telegram_media")?;
+    let query = if with_telegram {
+        "SELECT id, title, source, source_url, playback_url, download_url, cover_url, images, author, performers, tags, description, duration_sec, year, added_at, updated_at, local_path, file_name, favorite, last_viewed_at, telegram_media FROM library ORDER BY position ASC"
+    } else {
+        "SELECT id, title, source, source_url, playback_url, download_url, cover_url, images, author, performers, tags, description, duration_sec, year, added_at, updated_at, local_path, file_name, favorite, last_viewed_at FROM library ORDER BY position ASC"
+    };
+    let mut stmt = conn.prepare(query).map_err(sql_error)?;
     let mut rows = stmt.query([]).map_err(sql_error)?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().map_err(sql_error)? {
@@ -338,6 +363,18 @@ fn load_library_conn(conn: &Connection) -> Result<Vec<crate::models::MediaItem>,
         let performers_json: String = row.get(9).map_err(sql_error)?;
         let tags_json: String = row.get(10).map_err(sql_error)?;
         let favorite: i64 = row.get(18).map_err(sql_error)?;
+        let telegram_json: Option<String> = if with_telegram {
+            row.get(20).map_err(sql_error)?
+        } else {
+            None
+        };
+        let telegram_media = match telegram_json {
+            Some(raw) => Some(
+                serde_json::from_str(&raw)
+                    .map_err(|error| format!("媒体库字段 telegram_media 无法解析：{error}"))?,
+            ),
+            None => None,
+        };
         items.push(crate::models::MediaItem {
             id: row.get(0).map_err(sql_error)?,
             title: row.get(1).map_err(sql_error)?,
@@ -359,6 +396,7 @@ fn load_library_conn(conn: &Connection) -> Result<Vec<crate::models::MediaItem>,
             file_name: row.get(17).map_err(sql_error)?,
             favorite: favorite != 0,
             last_viewed_at: row.get(19).map_err(sql_error)?,
+            telegram_media,
         });
     }
     Ok(items)
@@ -377,13 +415,17 @@ pub fn load_library(path: &Path) -> Result<Option<Vec<crate::models::MediaItem>>
 fn replace_library(conn: &Connection, items: &[crate::models::MediaItem]) -> Result<(), String> {
     conn.execute("DELETE FROM library", []).map_err(sql_error)?;
     let mut stmt = conn
-        .prepare("INSERT INTO library (position, id, title, source, source_url, playback_url, download_url, cover_url, images, author, performers, tags, description, duration_sec, year, added_at, updated_at, local_path, file_name, favorite, last_viewed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)")
+        .prepare("INSERT INTO library (position, id, title, source, source_url, playback_url, download_url, cover_url, images, author, performers, tags, description, duration_sec, year, added_at, updated_at, local_path, file_name, favorite, last_viewed_at, telegram_media) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)")
         .map_err(sql_error)?;
     for (position, item) in items.iter().enumerate() {
         let images = serde_json::to_string(&item.images).map_err(|error| error.to_string())?;
         let performers =
             serde_json::to_string(&item.performers).map_err(|error| error.to_string())?;
         let tags = serde_json::to_string(&item.tags).map_err(|error| error.to_string())?;
+        let telegram_media = match &item.telegram_media {
+            Some(value) => Some(serde_json::to_string(value).map_err(|error| error.to_string())?),
+            None => None,
+        };
         stmt.execute(params![
             position as i64,
             item.id,
@@ -406,6 +448,7 @@ fn replace_library(conn: &Connection, items: &[crate::models::MediaItem]) -> Res
             item.file_name,
             if item.favorite { 1_i64 } else { 0_i64 },
             item.last_viewed_at,
+            telegram_media,
         ])
         .map_err(sql_error)?;
     }
@@ -834,7 +877,10 @@ fn validate_database_conn(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(sql_error)?;
-    if version != 1 {
+    // Version 1 databases and exports predate Telegram media metadata. They
+    // contain the same tables without library.telegram_media and are accepted
+    // as legacy input so local backups and SQL exports keep working.
+    if !matches!(version, 1 | 2) {
         return Err(format!("数据库版本不受支持（{version}）"));
     }
     let check: String = conn
@@ -874,6 +920,9 @@ fn validate_database_conn(conn: &Connection) -> Result<(), String> {
             .into_iter()
             .collect();
         for column in *columns {
+            if version == 1 && *table == "library" && *column == "telegram_media" {
+                continue;
+            }
             if !present.contains(*column) {
                 return Err(format!("数据表 {table} 缺少字段 {column}"));
             }
@@ -937,7 +986,7 @@ fn write_sql_snapshot(conn: &Connection, writer: &mut dyn Write) -> Result<(), S
     writeln!(writer, "-- VV SQLite database export").map_err(write_error)?;
     writeln!(writer, "PRAGMA foreign_keys = OFF;").map_err(write_error)?;
     writeln!(writer, "BEGIN TRANSACTION;").map_err(write_error)?;
-    writeln!(writer, "PRAGMA user_version = 1;").map_err(write_error)?;
+    writeln!(writer, "PRAGMA user_version = 2;").map_err(write_error)?;
     writeln!(writer, "{}", SCHEMA_SQL.trim()).map_err(write_error)?;
     for (table, columns) in TABLES {
         let quoted_table = quote_identifier(table);

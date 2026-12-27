@@ -212,4 +212,48 @@ describe('library store persistence', () => {
     expect(updated?.tags).toEqual(['纪录', '夜景'])
     await library.flush()
   })
+
+  it('keeps Telegram MTProto media descriptors through import, updates, and reload', async () => {
+    mockBackend.loadLibrary.mockResolvedValue(null)
+    mockBackend.saveLibrary.mockResolvedValue(undefined)
+    let library = useLibraryStore()
+    await library.init()
+    mockBackend.saveLibrary.mockClear()
+
+    const descriptor = {
+      kind: 'photo' as const,
+      mimeType: 'image/jpeg',
+      fileName: 'poster.jpg',
+      width: 1200,
+      height: 1200,
+      size: 4096,
+    }
+    const added = library.importResolved({
+      title: 'Private photo',
+      source: 'telegram',
+      sourceUrl: 'https://t.me/private_channel/42',
+      tags: ['图片'],
+      coverUrl: 'data:image/jpeg;base64,cover',
+      telegramMedia: descriptor,
+    })
+    await library.flush()
+
+    expect(added.telegramMedia).toEqual(descriptor)
+    const snapshot = JSON.parse(
+      JSON.stringify(mockBackend.saveLibrary.mock.calls.at(-1)?.[0]),
+    ) as MediaItem[]
+    expect(snapshot[0]?.telegramMedia).toEqual(descriptor)
+    expect(snapshot[0]?.playbackUrl).toBeUndefined()
+    expect(snapshot[0]?.downloadUrl).toBeUndefined()
+
+    setActivePinia(createPinia())
+    mockBackend.loadLibrary.mockResolvedValue(snapshot)
+    library = useLibraryStore()
+    await library.init()
+    expect(library.items[0]?.telegramMedia).toEqual(descriptor)
+
+    const updated = library.updateItem(library.items[0]!.id, { favorite: true })
+    expect(updated?.favorite).toBe(true)
+    expect(updated?.telegramMedia).toEqual(descriptor)
+  })
 })
