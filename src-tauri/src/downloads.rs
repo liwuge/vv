@@ -26,6 +26,9 @@ pub struct DownloadState {
     tasks: Mutex<HashMap<String, JoinHandle<()>>>,
     last_persist: Mutex<Instant>,
     persist_guard: Mutex<()>,
+    /// Serializes queue replacement with start/cancel/remove. Worker progress
+    /// updates are guarded by `jobs` itself and do not take this lock.
+    lifecycle: Mutex<()>,
 }
 
 impl DownloadState {
@@ -67,6 +70,7 @@ impl DownloadState {
             tasks: Mutex::new(HashMap::new()),
             last_persist: Mutex::new(Instant::now() - PERSIST_INTERVAL),
             persist_guard: Mutex::new(()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -93,6 +97,7 @@ impl DownloadState {
     /// import or a backup restore. Interrupted entries follow the same recovery
     /// rules as a process restart.
     pub async fn reload_from_database(&self, app: &AppHandle) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         let _guard = self.persist_guard.lock().await;
         if self.has_running_downloads().await {
             return Err("当前有下载任务正在进行，请等待完成或取消后再更换数据库。".into());
@@ -142,6 +147,7 @@ impl DownloadState {
         settings: AppSettings,
         request: DownloadRequest,
     ) -> Result<DownloadJob, String> {
+        let _lifecycle = self.lifecycle.lock().await;
         let (kind, url) = normalize_download_request(&request.kind, &request.url)?;
 
         let source = if request.source.trim().is_empty() {
@@ -193,7 +199,9 @@ impl DownloadState {
             // cannot overtake this initial queued snapshot.
             let _ = app.emit(DOWNLOAD_EVENT, &job);
         }
-        persist_jobs(&app).await;
+        // Keep the lifecycle lock until the worker handle is registered, so a
+        // database reload cannot observe an empty task map between these steps.
+        persist_jobs_locked(&app).await;
 
         let (gate_tx, gate_rx) = oneshot::channel::<()>();
         let task_app = app.clone();
@@ -301,6 +309,7 @@ pub async fn cancel_download(
     state: tauri::State<'_, DownloadState>,
     id: String,
 ) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
     let cancelled = {
         let mut jobs = state.jobs.write().await;
         let Some(job) = jobs.get_mut(&id) else {
@@ -322,7 +331,7 @@ pub async fn cancel_download(
     if let Some(job) = cancelled {
         abort_task(&app, &id).await;
         cleanup_active_artifacts_for(&job);
-        persist_jobs(&app).await;
+        persist_jobs_locked(&app).await;
     }
     Ok(())
 }
@@ -333,6 +342,7 @@ pub async fn remove_download(
     id: String,
     delete_file: bool,
 ) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
     // Completed jobs are terminal: delete an explicitly requested local file
     // before forgetting the record. A permission error must leave both the
     // record and the frontend row intact so the user can retry or inspect it.
@@ -376,7 +386,7 @@ pub async fn remove_download(
             }
         }
         state.jobs.write().await.remove(&id);
-        persist_jobs(&app).await;
+        persist_jobs_locked(&app).await;
         return Ok(());
     }
 
@@ -385,7 +395,7 @@ pub async fn remove_download(
     abort_task(&app, &id).await;
     cleanup_active_artifacts_for(&snapshot);
 
-    persist_jobs(&app).await;
+    persist_jobs_locked(&app).await;
     Ok(())
 }
 
@@ -859,7 +869,16 @@ async fn run_ytdlp_download(
     .await;
 
     let mut command = crate::x::build_download_command(
-        exe, settings, cookie_jar, url, temp_dir, has_ffmpeg, source, referer,
+        exe,
+        settings,
+        crate::x::DownloadCommandOptions {
+            cookie_jar,
+            target: url,
+            work_dir: temp_dir,
+            has_ffmpeg,
+            source,
+            referer,
+        },
     );
     let mut child = command
         .spawn()
@@ -1106,6 +1125,13 @@ async fn persist_jobs(app: &AppHandle) {
     let state = app.state::<DownloadState>();
     // Serialize writers so an older snapshot can never overwrite a newer one.
     let _guard = state.persist_guard.lock().await;
+    persist_jobs_locked(app).await;
+}
+
+/// Persist using the caller's `persist_guard`. Lifecycle operations hold it
+/// to keep database replacement ordered with queue snapshots.
+async fn persist_jobs_locked(app: &AppHandle) {
+    let state = app.state::<DownloadState>();
     let path = match crate::database_path(app) {
         Ok(path) => path,
         Err(error) => {

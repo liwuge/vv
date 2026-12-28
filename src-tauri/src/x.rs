@@ -836,16 +836,28 @@ fn build_resolve_command(
     command
 }
 
+pub(crate) struct DownloadCommandOptions<'a> {
+    pub cookie_jar: Option<&'a Path>,
+    pub target: &'a str,
+    pub work_dir: &'a Path,
+    pub has_ffmpeg: bool,
+    pub source: &'a str,
+    pub referer: Option<&'a str>,
+}
+
 pub(crate) fn build_download_command(
     exe: &Path,
     settings: &AppSettings,
-    cookie_jar: Option<&Path>,
-    target: &str,
-    work_dir: &Path,
-    has_ffmpeg: bool,
-    source: &str,
-    referer: Option<&str>,
+    options: DownloadCommandOptions<'_>,
 ) -> Command {
+    let DownloadCommandOptions {
+        cookie_jar,
+        target,
+        work_dir,
+        has_ffmpeg,
+        source,
+        referer,
+    } = options;
     let mut command = Command::new(exe);
     command.args([
         "--ignore-config",
@@ -969,6 +981,7 @@ fn select_ytdlp_format_urls(info: &Value) -> (Option<String>, Option<String>, Op
     let mut muxed: FormatPick = None;
     let mut video_only: FormatPick = None;
     let mut hls: FormatPick = None;
+    let mut audio_only: FormatPick = None;
     let mut saw_video = false;
     if let Some(formats) = info.get("formats").and_then(Value::as_array) {
         for format in formats {
@@ -1004,6 +1017,9 @@ fn select_ytdlp_format_urls(info: &Value) -> (Option<String>, Option<String>, Op
                 None => false,
             };
             if !has_video {
+                if has_audio {
+                    consider_format(&mut audio_only, 0, bitrate, url);
+                }
                 continue;
             }
             saw_video = true;
@@ -1020,7 +1036,11 @@ fn select_ytdlp_format_urls(info: &Value) -> (Option<String>, Option<String>, Op
         }
     }
     if !saw_video {
-        if let Some(url) = info
+        if let Some((_, _, url)) = audio_only {
+            // Audio-only posts (for example a voice note) still deserve a
+            // playable/downloadable URL when yt-dlp lists formats but no video.
+            consider_format(&mut muxed, 0, 0.0, &url);
+        } else if let Some(url) = info
             .get("url")
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
