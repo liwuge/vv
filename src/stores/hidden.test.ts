@@ -75,6 +75,11 @@ describe('hidden vault password validation', () => {
     expect(validateHiddenPassword('a'.repeat(129), 'a'.repeat(129))).toContain('不能超过 128')
     expect(validateHiddenPassword('secret-1', 'secret-12')).toBe('两次输入的密码不一致')
     expect(validateHiddenPassword('secret-1', 'secret-1')).toBeNull()
+    // Count Unicode code points, not UTF-16 code units, so three emoji do not
+    // pass this check and then fail the backend's code-point minimum.
+    expect(validateHiddenPassword('😀😀', '😀😀')).toContain('至少需要 6')
+    expect(validateHiddenPassword('😀😀😀', '😀😀😀')).toContain('至少需要 6')
+    expect(validateHiddenPassword('😀😀😀😀😀😀', '😀😀😀😀😀😀')).toBeNull()
   })
 })
 
@@ -385,5 +390,40 @@ describe('hidden items as a property of the unified catalog', () => {
     await expect(ui.confirmDelete()).resolves.toBe(true)
     expect(hidden.items).toEqual([])
     expect(library.items.map((item) => item.id)).toEqual(['item-visible'])
+  })
+
+  it('queues a hidden update during another write instead of dropping it', async () => {
+    const hidden = useHiddenStore()
+    hidden.unlocked = true
+    hidden.items = [hiddenItem]
+    let releaseFirst: () => void = () => {}
+    mockBackend.hiddenVaultAdd.mockImplementationOnce(
+      (item: MediaItem) =>
+        new Promise<HiddenVaultView>((resolve) => {
+          releaseFirst = () => resolve(view([item]))
+        }),
+    )
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => view([item]))
+
+    const first = hidden.updateHiddenItem('item-hidden', { title: '第一处修改' })
+    const second = hidden.updateHiddenItem('item-hidden', {
+      localPath: '/downloads/video.mp4',
+      fileName: 'video.mp4',
+    })
+    await Promise.resolve()
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledTimes(1)
+
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledTimes(2)
+    expect(mockBackend.hiddenVaultAdd.mock.calls[1][0]).toMatchObject({
+      title: '第一处修改',
+      localPath: '/downloads/video.mp4',
+      fileName: 'video.mp4',
+      addedAt: hiddenItem.addedAt,
+    })
+    expect(mockBackend.hiddenVaultAdd.mock.calls[1][0].updatedAt).not.toBe(hiddenItem.updatedAt)
+    expect(hidden.items[0]).toMatchObject({ title: '第一处修改', localPath: '/downloads/video.mp4' })
+    expect(hidden.busy).toBe(false)
   })
 })

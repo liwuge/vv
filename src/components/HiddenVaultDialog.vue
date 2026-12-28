@@ -69,6 +69,13 @@ watch(
   },
 )
 
+watch(
+  () => hidden.recoverySaved,
+  (saved) => {
+    if (saved) blockedClose.value = false
+  },
+)
+
 function onOpenChange(value: boolean): void {
   if (value) return
   if (hidden.dialog === 'recovery') {

@@ -21,10 +21,11 @@ export interface HiddenBatchResult {
 }
 
 export function validateHiddenPassword(password: string, confirmation: string): string | null {
-  if (password.length < HIDDEN_PASSWORD_MIN_LENGTH) {
+  const length = [...password].length
+  if (length < HIDDEN_PASSWORD_MIN_LENGTH) {
     return `隐藏密码至少需要 ${HIDDEN_PASSWORD_MIN_LENGTH} 个字符`
   }
-  if (password.length > HIDDEN_PASSWORD_MAX_LENGTH) {
+  if (length > HIDDEN_PASSWORD_MAX_LENGTH) {
     return `隐藏密码不能超过 ${HIDDEN_PASSWORD_MAX_LENGTH} 个字符`
   }
   if (password !== confirmation) return '两次输入的密码不一致'
@@ -45,6 +46,18 @@ export const useHiddenStore = defineStore('hidden', () => {
 
   // Bumped on lock: async work started before a lock must not restore state.
   let epoch = 0
+  const busyWaiters: Array<() => void> = []
+
+  /** Release the shared busy flag and wake operations waiting to run next. */
+  function releaseBusy(): void {
+    busy.value = false
+    busyWaiters.splice(0).forEach((wake) => wake())
+  }
+
+  function waitForBusyClear(): Promise<void> {
+    if (!busy.value) return Promise.resolve()
+    return new Promise((resolve) => busyWaiters.push(resolve))
+  }
 
   const itemCount = computed(() => items.value.length)
 
@@ -103,7 +116,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       if (token !== epoch) return
       useToastStore().error(err, '无法打开隐藏项目')
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -130,7 +143,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       pendingHide.value = null
       useToastStore().error(err, '无法打开隐藏项目')
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -153,7 +166,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       useToastStore().error(err, '隐藏失败')
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -248,7 +261,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       error.value = errorMessage(err)
       return { ...base, skipped, error: errorMessage(err) }
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -300,17 +313,24 @@ export const useHiddenStore = defineStore('hidden', () => {
     id: string,
     patch: Partial<MediaItem>,
   ): Promise<MediaItem | undefined> {
-    if (!unlocked.value || busy.value) return undefined
+    const token = epoch
+    while (busy.value) await waitForBusyClear()
+    if (token !== epoch || !unlocked.value) return undefined
     const target = items.value.find((entry) => entry.id === id)
     if (!target) {
       error.value = '未找到该隐藏项目'
       return undefined
     }
-    const token = epoch
     busy.value = true
     error.value = ''
     try {
-      const next: MediaItem = { ...target, ...patch, id: target.id }
+      const next: MediaItem = {
+        ...target,
+        ...patch,
+        id: target.id,
+        addedAt: target.addedAt,
+        updatedAt: new Date().toISOString(),
+      }
       delete next.hidden
       const view = await getBackend().hiddenVaultAdd(next)
       if (token !== epoch) return undefined
@@ -322,7 +342,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       useToastStore().error(err, '更新隐藏项目失败')
       return undefined
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
   async function hideItem(item: MediaItem): Promise<boolean> {
@@ -358,7 +378,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       error.value = errorMessage(err)
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -413,7 +433,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       error.value = errorMessage(err)
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -449,7 +469,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       error.value = errorMessage(err)
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -478,6 +498,9 @@ export const useHiddenStore = defineStore('hidden', () => {
   async function refresh(): Promise<boolean> {
     if (!unlocked.value) return false
     const token = epoch
+    while (busy.value) await waitForBusyClear()
+    if (token !== epoch || !unlocked.value) return false
+    busy.value = true
     try {
       const view = await getBackend().hiddenVaultList()
       if (token !== epoch) return false
@@ -487,6 +510,8 @@ export const useHiddenStore = defineStore('hidden', () => {
       if (token !== epoch) return false
       error.value = errorMessage(err)
       return false
+    } finally {
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -513,7 +538,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       useToastStore().error(err, '取消隐藏失败')
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -536,7 +561,7 @@ export const useHiddenStore = defineStore('hidden', () => {
       useToastStore().error(err, '删除失败')
       return false
     } finally {
-      if (token === epoch) busy.value = false
+      if (token === epoch) releaseBusy()
     }
   }
 
@@ -550,7 +575,7 @@ export const useHiddenStore = defineStore('hidden', () => {
     pendingHideBatch.value = []
     recoveryCode.value = ''
     recoverySaved.value = false
-    busy.value = false
+    releaseBusy()
     error.value = ''
     try {
       await getBackend().hiddenVaultLock()

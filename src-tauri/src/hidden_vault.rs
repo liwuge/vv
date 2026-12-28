@@ -204,6 +204,9 @@ impl HiddenVaultState {
     }
 
     pub fn unlock(&self, path: &Path, password: &str) -> Result<HiddenVaultView, String> {
+        // Hold the session lock across load/decrypt/save so a concurrent add or
+        // recover cannot be overwritten by this snapshot.
+        let mut guard = self.session_guard()?;
         let Some(record) = load_record(path)? else {
             return Err(NOT_CONFIGURED_ERROR.to_string());
         };
@@ -213,7 +216,6 @@ impl HiddenVaultState {
         };
         let items = decrypt_items(&dek, &decoded.payload)?;
 
-        let mut guard = self.session_guard()?;
         *guard = Some(HiddenSession {
             dek,
             items: items.clone(),
@@ -286,6 +288,9 @@ impl HiddenVaultState {
     ) -> Result<HiddenVaultView, String> {
         validate_new_password(new_password)?;
         validate_confirmation(new_password, confirmation)?;
+        // Serialize recovery with add/remove/unlock as well: the old snapshot
+        // must neither race a write nor replace a newer session afterwards.
+        let mut guard = self.session_guard()?;
         let Some(record) = load_record(path)? else {
             return Err(NOT_CONFIGURED_ERROR.to_string());
         };
@@ -302,7 +307,6 @@ impl HiddenVaultState {
         updated.password = wrap_key(new_password.as_bytes(), &dek, PASSWORD_AAD)?;
         db::save_app_state(path, db::STATE_HIDDEN_VAULT, &updated)?;
 
-        let mut guard = self.session_guard()?;
         *guard = Some(HiddenSession {
             dek,
             items: items.clone(),
