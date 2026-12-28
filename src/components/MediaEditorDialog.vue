@@ -44,6 +44,7 @@ const baselineJson = ref('')
 const tagInput = ref('')
 const tagError = ref('')
 const tagComposing = ref(false)
+let pointerStart: { x: number; y: number } | null = null
 
 const queueActive = computed(() => ui.editorQueue.length > 0)
 const queuePosition = computed(() => ui.editorQueueIndex + 1)
@@ -72,6 +73,7 @@ function snapshotForm(): string {
 const formDirty = computed(() => snapshotForm() !== baselineJson.value)
 
 function resetForm(item?: MediaItem): void {
+  pointerStart = null
   form.title = item?.title || ''
   form.source = item?.source || 'web'
   form.sourceUrl = item?.sourceUrl || ''
@@ -108,7 +110,7 @@ watch(
   },
 )
 
-const parsedPerformers = () => splitList(form.performersText)
+const parsedPerformers = computed(() => splitList(form.performersText))
 watch(tagInput, () => {
   if (tagError.value) tagError.value = ''
 })
@@ -233,7 +235,7 @@ async function persist(): Promise<boolean> {
       source: form.source,
       sourceUrl: rawSourceUrl,
       author: form.author.trim() || undefined,
-      performers: parsedPerformers(),
+      performers: parsedPerformers.value,
       tags: [...form.tags],
       durationSec,
       year,
@@ -284,7 +286,13 @@ async function save(): Promise<void> {
   ui.closeEditor()
 }
 
-let pointerStart: { x: number; y: number } | null = null
+/** Close only after confirming that unsaved edits can be discarded. */
+function requestCloseEditor(): void {
+  if (saving.value) return
+  if (formDirty.value && !window.confirm('有未保存的修改，确定放弃吗？')) return
+  pointerStart = null
+  ui.closeEditor()
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
@@ -307,6 +315,7 @@ async function navigate(delta: number): Promise<void> {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  pointerStart = null
   if (!queueActive.value || saving.value) return
   if (event.pointerType === 'mouse' && event.button !== 0) return
   if (isEditableTarget(event.target)) return
@@ -340,8 +349,16 @@ function onWindowKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onWindowKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerCancel)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerCancel)
+})
 </script>
 
 <template>
@@ -354,7 +371,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
     :body-class="queueActive ? 'lg:overflow-hidden' : ''"
     :content-class="queueActive ? 'h-[min(88vh,900px)] w-[90vw] max-w-none' : ''"
     :icon="ui.editorId ? Pencil : Plus"
-    @update:open="(value) => !value && ui.closeEditor()"
+    @update:open="(value) => !value && requestCloseEditor()"
   >
     <form
       id="vv-editor-form"
@@ -362,8 +379,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
       novalidate
       @submit.prevent="save"
       @pointerdown="onPointerDown"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerCancel"
     >
       <aside
         v-if="queueActive && queueItem"
@@ -466,8 +481,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
             <div class="sm:col-span-2">
               <label for="vv-edit-performers" class="mb-1 block text-[12px] font-medium text-foreground">出演</label>
               <UiInput id="vv-edit-performers" v-model="form.performersText" placeholder="多位出演用逗号分隔，例如 Mina Laurent, Elena Voss" />
-              <div v-if="parsedPerformers().length" class="mt-1.5 flex flex-wrap gap-1">
-                <span v-for="name in parsedPerformers()" :key="name" class="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-secondary-foreground">{{ name }}</span>
+              <div v-if="parsedPerformers.length" class="mt-1.5 flex flex-wrap gap-1">
+                <span v-for="name in parsedPerformers" :key="name" class="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-secondary-foreground">{{ name }}</span>
               </div>
             </div>
 
@@ -591,7 +606,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           </UiButton>
         </div>
         <div class="ml-auto flex items-center gap-2">
-          <UiButton variant="outline" :disabled="saving" @click="ui.closeEditor()">取消</UiButton>
+          <UiButton variant="outline" :disabled="saving" @click="requestCloseEditor()">取消</UiButton>
           <UiButton :disabled="saving" @click="save()">
             <LoaderCircle v-if="saving" class="size-3.5 animate-spin" />
             <Plus v-else-if="!ui.editorId" class="size-3.5" />
