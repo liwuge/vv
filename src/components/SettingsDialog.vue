@@ -142,6 +142,19 @@ const draft = reactive<SettingsDraft>({
   xYtdlpPath: DEFAULT_SETTINGS.xYtdlpPath,
   xFfmpegPath: DEFAULT_SETTINGS.xFfmpegPath,
 })
+let draftBaseline = ''
+let themeAtOpen: ThemeMode = theme.value
+
+function updateBaselinePath(field: 'xYtdlpPath' | 'xFfmpegPath', value: string): void {
+  if (!draftBaseline) return
+  const baseline = JSON.parse(draftBaseline) as SettingsDraft
+  baseline[field] = value
+  draftBaseline = JSON.stringify(baseline)
+}
+
+function draftIsDirty(): boolean {
+  return Boolean(draftBaseline) && JSON.stringify(draft) !== draftBaseline
+}
 
 const formError = ref('')
 const saving = ref(false)
@@ -196,7 +209,9 @@ const databaseError = ref('')
 const databaseNotice = ref('')
 const databaseConfirm = ref<DatabaseConfirm | null>(null)
 const databaseReloadPending = ref(false)
-const databaseLocked = computed(() => databaseBusy.value !== null || databaseReloadPending.value)
+const databaseLocked = computed(
+  () => databaseLoading.value || databaseBusy.value !== null || databaseReloadPending.value,
+)
 const databaseConfirmTitle = computed(() => {
   switch (databaseConfirm.value?.action) {
     case 'import':
@@ -253,6 +268,7 @@ const importingInstagramCookieBrowser = ref<BrowserCookieSource | null>(null)
 const instagramCookieNotice = ref('')
 let unsubscribeXToolProgress: (() => void) | null = null
 let xToolListenerDisposed = false
+let xStatusRequest = 0
 // 浏览器预览 / 在线示例没有 Tauri 后端，X Cookie 与 yt-dlp 状态不可用。
 const xSupported = computed(() => ui.backendKind === 'tauri' && !DEMO_MODE)
 // 本机已检测到的工具路径由应用自动写入设置；锁定输入框，避免误改成一个无效路径。
@@ -260,6 +276,14 @@ const xYtdlpPathLocked = computed(() => xStatus.value?.ytdlpAvailable === true)
 const xFfmpegPathLocked = computed(() => xStatus.value?.ffmpegAvailable === true)
 const browserCookieImportBusy = computed(
   () => importingXCookieBrowser.value !== null || importingInstagramCookieBrowser.value !== null,
+)
+const cookieBusy = computed(
+  () =>
+    browserCookieImportBusy.value ||
+    savingXCookies.value ||
+    clearingXCookies.value ||
+    savingInstagramCookies.value ||
+    clearingInstagramCookies.value,
 )
 
 const xToolStageLabel = computed(() => {
@@ -340,6 +364,8 @@ function fillDraft(): void {
   databaseError.value = ''
   databaseNotice.value = ''
   cacheClearStage.value = false
+  draftBaseline = JSON.stringify(draft)
+  themeAtOpen = theme.value
 }
 
 watch(
@@ -696,6 +722,8 @@ function close(): void {
   // BaseDialog still handles Escape/overlay clicks while a credential write
   // is in progress; keep the dialog mounted until that operation settles.
   if (saving.value || changingPassword.value || databaseLocked.value) return
+  if (draftIsDirty() && !window.confirm('有未保存的设置更改，确定放弃吗？')) return
+  setTheme(themeAtOpen)
   formError.value = ''
   securityError.value = ''
   ui.closeSettings()
@@ -711,32 +739,49 @@ function browserCookieSourceLabel(source: BrowserCookieSource): string {
 }
 
 async function refreshXStatus(): Promise<void> {
-  if (!xSupported.value || xStatusLoading.value) return
+  if (!xSupported.value) return
+  const requestId = ++xStatusRequest
   xStatusLoading.value = true
   xStatusError.value = ''
+  const previousSettings = {
+    ytdlp: settings.settings.xYtdlpPath,
+    ffmpeg: settings.settings.xFfmpegPath,
+  }
+  const previousDraft = {
+    ytdlp: draft.xYtdlpPath,
+    ffmpeg: draft.xFfmpegPath,
+  }
   try {
     const next = await backend.getXStatus()
+    if (requestId !== xStatusRequest) return
     xStatus.value = next
     // The backend persists auto-detected paths while producing the status.
     // Mirror them into the settings store so a later save does not wipe them
     // with this dialog's previously loaded (empty) draft.
     if (next.ytdlpAvailable && next.ytdlpPath) {
-      draft.xYtdlpPath = next.ytdlpPath
+      if (!previousDraft.ytdlp.trim() || previousDraft.ytdlp === previousSettings.ytdlp) {
+        draft.xYtdlpPath = next.ytdlpPath
+        updateBaselinePath('xYtdlpPath', next.ytdlpPath)
+      }
       settings.settings.xYtdlpPath = next.ytdlpPath
     }
     if (next.ffmpegAvailable && next.ffmpegPath) {
-      draft.xFfmpegPath = next.ffmpegPath
+      if (!previousDraft.ffmpeg.trim() || previousDraft.ffmpeg === previousSettings.ffmpeg) {
+        draft.xFfmpegPath = next.ffmpegPath
+        updateBaselinePath('xFfmpegPath', next.ffmpegPath)
+      }
       settings.settings.xFfmpegPath = next.ffmpegPath
     }
   } catch (cause) {
+    if (requestId !== xStatusRequest) return
     xStatusError.value = xFailureMessage(cause, '读取 X 状态失败')
   } finally {
-    xStatusLoading.value = false
+    if (requestId === xStatusRequest) xStatusLoading.value = false
   }
 }
 
 async function saveXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
+  if (cookieBusy.value) return
   const input = cookieDraft.value.trim()
   if (!input) {
     xStatusError.value = '请先粘贴 X 的 Cookie（Cookie 请求头或 Cookie-Editor 导出的 JSON）'
@@ -762,7 +807,7 @@ async function saveXCookies(): Promise<void> {
 }
 
 async function clearXCookies(): Promise<void> {
-  if (savingXCookies.value || clearingXCookies.value || browserCookieImportBusy.value) return
+  if (cookieBusy.value) return
   clearingXCookies.value = true
   xStatusError.value = ''
   xCookieNotice.value = ''
@@ -791,7 +836,7 @@ async function refreshInstagramStatus(): Promise<void> {
 }
 
 async function saveInstagramCookies(): Promise<void> {
-  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
+  if (cookieBusy.value) return
   const input = instagramCookieDraft.value.trim()
   if (!input) {
     instagramStatusError.value = '请先粘贴 Instagram 的 Cookie（Cookie-Editor JSON、Cookie 请求头或 Netscape 格式）'
@@ -819,7 +864,7 @@ async function saveInstagramCookies(): Promise<void> {
 }
 
 async function clearInstagramCookies(): Promise<void> {
-  if (savingInstagramCookies.value || clearingInstagramCookies.value || browserCookieImportBusy.value) return
+  if (cookieBusy.value) return
   clearingInstagramCookies.value = true
   instagramStatusError.value = ''
   instagramCookieNotice.value = ''
@@ -835,7 +880,7 @@ async function clearInstagramCookies(): Promise<void> {
 }
 
 async function importXCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
-  if (browserCookieImportBusy.value || savingXCookies.value || clearingXCookies.value) return
+  if (cookieBusy.value) return
   const browserName = browserCookieSourceLabel(source)
   importingXCookieBrowser.value = source
   xStatusError.value = ''
@@ -857,7 +902,7 @@ async function importXCookiesFromBrowser(source: BrowserCookieSource): Promise<v
 }
 
 async function importInstagramCookiesFromBrowser(source: BrowserCookieSource): Promise<void> {
-  if (browserCookieImportBusy.value || savingInstagramCookies.value || clearingInstagramCookies.value) return
+  if (cookieBusy.value) return
   const browserName = browserCookieSourceLabel(source)
   importingInstagramCookieBrowser.value = source
   instagramStatusError.value = ''
@@ -1259,7 +1304,7 @@ onBeforeUnmount(() => {
                   class="font-mono text-[12px]"
                   spellcheck="false"
                   placeholder="自动检测，或填写可执行文件路径"
-                  :disabled="xYtdlpPathLocked"
+                  :disabled="xYtdlpPathLocked || xStatusLoading"
                 />
               </div>
 
@@ -1278,7 +1323,7 @@ onBeforeUnmount(() => {
                   class="font-mono text-[12px]"
                   spellcheck="false"
                   placeholder="自动检测，或填写可执行文件路径"
-                  :disabled="xFfmpegPathLocked"
+                  :disabled="xFfmpegPathLocked || xStatusLoading"
                 />
               </div>
 
@@ -1302,7 +1347,7 @@ onBeforeUnmount(() => {
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    :disabled="cookieBusy"
                     data-vv-x-import-chrome
                     @click="importXCookiesFromBrowser('chrome')"
                   >
@@ -1312,7 +1357,7 @@ onBeforeUnmount(() => {
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="browserCookieImportBusy || savingXCookies || clearingXCookies"
+                    :disabled="cookieBusy"
                     data-vv-x-import-edge
                     @click="importXCookiesFromBrowser('edge')"
                   >
@@ -1328,14 +1373,14 @@ onBeforeUnmount(() => {
                   autocomplete="off"
                   placeholder="粘贴 Cookie 请求头（auth_token=…; ct0=…）或 Cookie-Editor 导出的 JSON"
                   title="支持 Cookie 请求头或 Cookie-Editor 导出的 JSON；访问受限内容至少需要 auth_token 与 ct0"
-                  :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy"
+                  :disabled="cookieBusy"
                 />
                 <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <UiButton class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
+                  <UiButton class="h-8" :disabled="cookieBusy || !cookieDraft.trim()" data-vv-x-save-cookies @click="saveXCookies()">
                     <LoaderCircle v-if="savingXCookies" class="size-3.5 animate-spin" />
                     {{ savingXCookies ? '正在保存…' : '保存 Cookie' }}
                   </UiButton>
-                  <UiButton variant="outline" class="h-8" :disabled="savingXCookies || clearingXCookies || browserCookieImportBusy || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
+                  <UiButton variant="outline" class="h-8" :disabled="cookieBusy || !xStatus?.cookieSaved" data-vv-x-clear-cookies @click="clearXCookies()">
                     <LoaderCircle v-if="clearingXCookies" class="size-3.5 animate-spin" />
                     清除 Cookie
                   </UiButton>
@@ -1372,7 +1417,7 @@ onBeforeUnmount(() => {
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    :disabled="cookieBusy"
                     data-vv-instagram-import-chrome
                     @click="importInstagramCookiesFromBrowser('chrome')"
                   >
@@ -1382,7 +1427,7 @@ onBeforeUnmount(() => {
                   <UiButton
                     variant="outline"
                     class="h-8"
-                    :disabled="browserCookieImportBusy || savingInstagramCookies || clearingInstagramCookies"
+                    :disabled="cookieBusy"
                     data-vv-instagram-import-edge
                     @click="importInstagramCookiesFromBrowser('edge')"
                   >
@@ -1398,14 +1443,14 @@ onBeforeUnmount(() => {
                   autocomplete="off"
                   placeholder="粘贴 Cookie-Editor 导出的 JSON、Cookie 请求头（sessionid=…; csrftoken=…）或 Netscape cookies.txt"
                   title="支持 Cookie-Editor JSON、Cookie 请求头或 Netscape cookies.txt；需要 sessionid，建议同时提供 csrftoken"
-                  :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy"
+                  :disabled="cookieBusy"
                 />
                 <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <UiButton class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramCookieDraft.trim()" data-vv-instagram-save-cookies @click="saveInstagramCookies()">
+                  <UiButton class="h-8" :disabled="cookieBusy || !instagramCookieDraft.trim()" data-vv-instagram-save-cookies @click="saveInstagramCookies()">
                     <LoaderCircle v-if="savingInstagramCookies" class="size-3.5 animate-spin" />
                     {{ savingInstagramCookies ? '正在保存…' : '保存 Cookie' }}
                   </UiButton>
-                  <UiButton variant="outline" class="h-8" :disabled="savingInstagramCookies || clearingInstagramCookies || browserCookieImportBusy || !instagramStatus?.cookieSaved" data-vv-instagram-clear-cookies @click="clearInstagramCookies()">
+                  <UiButton variant="outline" class="h-8" :disabled="cookieBusy || !instagramStatus?.cookieSaved" data-vv-instagram-clear-cookies @click="clearInstagramCookies()">
                     <LoaderCircle v-if="clearingInstagramCookies" class="size-3.5 animate-spin" />
                     清除 Cookie
                   </UiButton>
