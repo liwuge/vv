@@ -5379,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "vv"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "aes 0.8.4",
  "argon2",
