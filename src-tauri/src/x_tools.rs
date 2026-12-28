@@ -271,8 +271,6 @@ async fn fetch_release_assets(
         .text()
         .await
         .map_err(|error| format!("读取 {label} 发布信息失败：{error}"))?;
-    let assets = parse_release_assets(&text)
-        .map_err(|error| format!("解析 {label} 发布信息失败：{error}"))?;
     if !status.is_success() {
         let detail = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
@@ -285,6 +283,8 @@ async fn fetch_release_assets(
             .unwrap_or_else(|| format!("HTTP {status}"));
         return Err(format!("获取 {label} 发布信息失败：{detail}。"));
     }
+    let assets = parse_release_assets(&text)
+        .map_err(|error| format!("解析 {label} 发布信息失败：{error}"))?;
     Ok(assets)
 }
 
@@ -336,9 +336,10 @@ async fn resolve_download_spec(
             })?;
             if let Some(api_digest) = digest_hex(release_asset) {
                 if !api_digest.eq_ignore_ascii_case(&sha256) {
-                    return Err(format!(
+                    return Err(
                         "yt-dlp 的 GitHub API 校验值与 SHA2-256SUMS 不一致，已中止下载。请稍后重试。"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
             Ok(DownloadSpec {
@@ -350,9 +351,8 @@ async fn resolve_download_spec(
             let asset = ffmpeg_asset_for(std::env::consts::OS, std::env::consts::ARCH)
                 .ok_or_else(|| unsupported_platform(tool))?;
             let sha256 = ffmpeg_sha256_for(asset).ok_or_else(|| {
-                format!(
-                    "当前平台暂不支持一键下载 ffmpeg（缺少可验证的 SHA-256 校验值）。请手动安装 ffmpeg 并在上方填写路径。"
-                )
+                "当前平台暂不支持一键下载 ffmpeg（缺少可验证的 SHA-256 校验值）。请手动安装 ffmpeg 并在上方填写路径。"
+                    .to_string()
             })?;
             let assets =
                 fetch_release_assets(checksum_client, FFMPEG_RELEASE_API, "ffmpeg-static b6.1.1")
@@ -361,9 +361,10 @@ async fn resolve_download_spec(
                 .ok_or_else(|| format!("ffmpeg-static b6.1.1 中没有适用于当前系统的 {asset}。"))?;
             if let Some(api_digest) = digest_hex(release_asset) {
                 if !api_digest.eq_ignore_ascii_case(sha256) {
-                    return Err(format!(
+                    return Err(
                         "ffmpeg 的 GitHub API 校验值与内置校验值不一致，已中止下载。请稍后重试。"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
             Ok(DownloadSpec {
@@ -656,7 +657,7 @@ mod tests {
             let digest = ffmpeg_sha256_for(asset).expect("asset should have a digest");
             assert!(is_sha256_hex(digest), "{asset} has an invalid digest");
         }
-        assert_eq!(ffmpeg_sha256_for("ffmpeg-darwin-arm64").is_some(), true);
+        assert!(ffmpeg_sha256_for("ffmpeg-darwin-arm64").is_some());
         assert_eq!(ffmpeg_sha256_for("unknown-asset"), None);
     }
 
