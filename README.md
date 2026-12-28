@@ -8,6 +8,12 @@ VV 是一个桌面媒体资料库：把散落在 X、Instagram、YouTube / TikTo
 
 ![VV 资料库界面（浏览器预览）](docs/preview.png)
 
+## 总体架构
+
+![VV 总体架构图：Vue 工作台、双端适配层、Tauri IPC、Rust 原生后端与本机状态之间的调用和数据流](docs/architecture.svg)
+
+这张图概括了 VV 从 Vue 工作台、`src/lib/backend.ts` 双端适配层、Tauri IPC、Rust 原生后端到本机文件与服务的完整路径，以及本机数据的信任边界。实线表示调用或数据流，虚线表示事件或控制。
+
 ## 功能
 
 - **首次启动与访问保护**：第一次打开先设置访问密码（6–128 个字符，输入两次）；之后每次启动都需要解锁。默认连续 30 分钟无操作自动锁定，可在「设置 → 访问与安全」调整为 1–1440 分钟。右上角锁图标可随时手动锁定；也可在当前密码验证后修改密码。
@@ -386,6 +392,7 @@ vv/
 ├── .github/release-notes.md   # 发布说明（Release 工作流写入草稿）
 ├── .github/workflows/release.yml # 唯一发布工作流：准备 → 三平台构建 → 发布 → 部署下载页
 ├── docs/
+│   ├── architecture.svg      # 总体架构图（README）
 │   ├── preview.png
 │   └── release.md             # 发版、在线更新签名与故障排查指南
 ├── public/demo/               # 在线示例的封面 SVG 与短片（MP4 / HLS）

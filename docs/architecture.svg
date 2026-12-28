@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1100" viewBox="0 0 1280 1100" role="img" aria-labelledby="vv-arch-title vv-arch-desc">
+<title id="vv-arch-title">VV 总体架构图</title>
+<desc id="vv-arch-desc">VV 本地优先媒体资料库的总体架构：Vue 工作台在 Tauri WebView 中运行，通过 IPC 调用 Rust 原生后端；后端解析来源、管理下载与本地服务，并把资料库、设置、队列、缓存和文件保存在本机。</desc>
+<defs>
+    <style><![CDATA[
+      text { font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    ]]></style>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#186B59"/></marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8.5" markerHeight="8.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#AD681C"/></marker>
+  </defs>
+<rect x="0" y="0" width="1280" height="1100" rx="0" fill="#F3F0E5"/>
+<rect x="16" y="16" width="1248" height="1068" rx="1.5" fill="none" stroke="#B7B1A3" stroke-width="1.25"/>
+<rect x="40" y="39" width="10" height="10" rx="0" fill="#186B59"/>
+<text x="58" y="51" fill="#1F251F" font-size="12.3" font-weight="650" letter-spacing="2.1">PLATE 01 · VV SYSTEM ARCHITECTURE</text>
+<line x1="935" y1="45" x2="966" y2="45" stroke="#1F251F" stroke-width="1.5"/>
+<text x="974" y="51" fill="#5B635C" font-size="11.4">调用 / 数据流</text>
+<line x1="1057" y1="45" x2="1089" y2="45" stroke="#5B635C" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text x="1097" y="51" fill="#5B635C" font-size="11.4">事件 / 控制</text>
+<text x="40" y="118" fill="#1F251F" font-size="57" font-weight="900" letter-spacing="0.4">总体架构</text>
+<text x="275" y="114" fill="#5B635C" font-size="13.2" font-weight="600" letter-spacing="2.05">VV  /  LOCAL-FIRST MEDIA LIBRARY</text>
+<text x="40" y="149" fill="#5B635C" font-size="16.2" font-weight="500">把网页里的媒体入口收进本机：Vue 工作台通过 Tauri IPC 调用 Rust，解析、下载与本地存储各有边界。</text>
+<line x1="40" y1="163" x2="1240" y2="163" stroke="#1F251F" stroke-width="1.1"/>
+<rect x="40" y="176" width="270" height="518" rx="10" fill="#FCFBF4" stroke="#B7B2A5" stroke-width="1.2"/>
+<line x1="53" y1="176" x2="297" y2="176" stroke="#186B59" stroke-width="4"/>
+<text x="60" y="199" fill="#186B59" font-size="11.4" font-weight="700" letter-spacing="1.45">CLIENT · WEBVIEW</text>
+<text x="60" y="234" fill="#1F251F" font-size="30" font-weight="800">VV 工作台</text>
+<text x="60" y="255" fill="#5B635C" font-size="12.3" font-weight="500">Vue 3.5 · TypeScript 6 · Pinia</text>
+<line x1="60" y1="269" x2="290" y2="269" stroke="#C7C2B4" stroke-width="1"/>
+<text x="60" y="289" fill="#5B635C" font-size="10.5" font-weight="650" letter-spacing="1.05">界面 / INTERFACE</text>
+<text x="60" y="312" fill="#1F251F" font-size="16.2" font-weight="700">资料库工作台</text>
+<text x="60" y="334" fill="#5B635C" font-size="12.2">虚拟网格 · 搜索筛选 · 批量导入</text>
+<text x="60" y="354" fill="#5B635C" font-size="12.2">详情编辑 · 图片查看器 · 播放器</text>
+<line x1="60" y1="369" x2="290" y2="369" stroke="#C7C2B4" stroke-width="1"/>
+<text x="60" y="386" fill="#5B635C" font-size="10.5" font-weight="650" letter-spacing="1.05">状态 / PINIA STORES</text>
+<text x="60" y="408" fill="#4E5A53" font-size="11.5" font-weight="500" class="mono">library · downloads · settings</text>
+<text x="60" y="428" fill="#4E5A53" font-size="11.5" font-weight="500" class="mono">auth · hidden · viewer · cache</text>
+<text x="60" y="448" fill="#4E5A53" font-size="11.5" font-weight="500" class="mono">import · ui · updates · toast</text>
+<line x1="60" y1="463" x2="290" y2="463" stroke="#C7C2B4" stroke-width="1"/>
+<text x="60" y="481" fill="#5B635C" font-size="10.5" font-weight="650" letter-spacing="1.05">适配 / ADAPTER</text>
+<text x="60" y="500" fill="#1F251F" font-size="12.3" font-weight="600">lib/backend.ts   双端适配</text>
+<rect x="60" y="509" width="230" height="36" rx="6" fill="#E4EFE9" stroke="#A4C2B7" stroke-width="1"/>
+<text x="71" y="532" fill="#186B59" font-size="12.1" font-weight="650" class="mono">invoke() · events  →  Tauri</text>
+<rect x="60" y="553" width="230" height="36" rx="6" fill="#F7E8D2" stroke="#D4B184" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="71" y="576" fill="#AD681C" font-size="12.1" font-weight="650">localStorage  →  浏览器演示</text>
+<text x="60" y="612" fill="#5B635C" font-size="10.9">App.vue   认证门控 · 空闲锁定</text>
+<text x="60" y="633" fill="#5B635C" font-size="10.9">useTheme · toast   主题与提示</text>
+<line x1="60" y1="649" x2="290" y2="649" stroke="#C7C2B4" stroke-width="1"/>
+<text x="60" y="667" fill="#5B635C" font-size="10.5">浏览器演示：只写 localStorage · 不调用 Rust</text>
+<rect x="350" y="176" width="552" height="518" rx="10" fill="#FCFBF4" stroke="#B7B2A5" stroke-width="1.2"/>
+<line x1="363" y1="176" x2="889" y2="176" stroke="#242A24" stroke-width="4"/>
+<text x="370" y="199" fill="#1F251F" font-size="11.4" font-weight="700" letter-spacing="1.45">NATIVE CORE · TAURI 2</text>
+<text x="370" y="234" fill="#1F251F" font-size="30" font-weight="800">原生后端</text>
+<text x="370" y="255" fill="#5B635C" font-size="12.4">Rust 2021 · Tokio · Reqwest（rustls）</text>
+<rect x="766" y="183" width="120" height="29" rx="5" fill="#242A24"/>
+<text x="826" y="203" fill="#F7F5EB" font-size="11.9" font-weight="600" text-anchor="middle" class="mono">src-tauri/</text>
+<line x1="370" y1="269" x2="882" y2="269" stroke="#C7C2B4" stroke-width="1"/>
+<rect x="368" y="282" width="516" height="114" rx="7" fill="#E4EFE9" stroke="#A4C2B7" stroke-width="1.1"/>
+<rect x="368" y="294" width="3.5" height="89" rx="1.7" fill="#186B59"/>
+<text x="386" y="301" fill="#186B59" font-size="10.5" font-weight="700" letter-spacing="1.15">01 · RESOLVE / 解析与网络</text>
+<text x="867" y="301" fill="#186B59" font-size="10.4" font-weight="650" text-anchor="end" class="mono">resolve_url</text>
+<text x="386" y="325" fill="#1F251F" font-size="18.2" font-weight="700">链接解析与网络</text>
+<text x="386" y="348" fill="#243F36" font-size="12.2" font-weight="650" class="mono">resolver.rs · x.rs · missav.rs · telegram.rs</text>
+<text x="386" y="369" fill="#40584F" font-size="11.9">静态页 / JSON-LD · X &amp; Instagram · yt-dlp · HLS · MTProto</text>
+<text x="386" y="389" fill="#40584F" font-size="11.7">network.rs   全局 / 分来源代理规则 → reqwest / wreq</text>
+<rect x="368" y="407" width="516" height="124" rx="7" fill="#F7E8D2" stroke="#D4B184" stroke-width="1.1"/>
+<rect x="368" y="419" width="3.5" height="99" rx="1.7" fill="#AD681C"/>
+<text x="386" y="426" fill="#AD681C" font-size="10.5" font-weight="700" letter-spacing="1.15">02 · TASKS / 任务与本地服务</text>
+<text x="867" y="426" fill="#AD681C" font-size="10.4" font-weight="650" text-anchor="end" class="mono">download://update</text>
+<text x="386" y="449" fill="#1F251F" font-size="18.2" font-weight="700">队列、播放与本地服务</text>
+<text x="386" y="471" fill="#493520" font-size="12" font-weight="600">downloads.rs   队列状态机 → HTTP / yt-dlp / MTProto</text>
+<text x="386" y="492" fill="#493520" font-size="11.8">hls_proxy.rs  127.0.0.1 HLS 代理 · lan_server.rs  局域网只读</text>
+<text x="386" y="513" fill="#493520" font-size="11.8">media_cache.rs  图片缓存 · x_tools.rs  yt-dlp / ffmpeg 管理</text>
+<rect x="368" y="542" width="516" height="137" rx="7" fill="#EEEADF" stroke="#D3CDBF" stroke-width="1.1"/>
+<rect x="368" y="554" width="3.5" height="109" rx="1.7" fill="#242A24"/>
+<text x="386" y="561" fill="#5B635C" font-size="10.5" font-weight="700" letter-spacing="1.05">03 · LOCAL / 持久化、保护与系统</text>
+<text x="867" y="561" fill="#5B635C" font-size="10.4" font-weight="600" text-anchor="end" class="mono">app data · system</text>
+<text x="386" y="584" fill="#1F251F" font-size="18.2" font-weight="700">本地数据与保护</text>
+<text x="386" y="605" fill="#4B5049" font-size="11.5">db.rs   SQLite vv.db · 资料库 / 设置 / 下载队列 · 快照备份</text>
+<text x="386" y="626" fill="#4B5049" font-size="11.5">access.rs · hidden_vault.rs   访问锁 / 空闲锁 · 隐藏条目加密</text>
+<text x="386" y="647" fill="#4B5049" font-size="11.5">storage.rs · tray.rs · update.rs   应用数据 · 托盘常驻 · 签名更新</text>
+<rect x="942" y="176" width="298" height="518" rx="10" fill="#FCFBF4" stroke="#B7B2A5" stroke-width="1.2"/>
+<line x1="955" y1="176" x2="1227" y2="176" stroke="#AD681C" stroke-width="4"/>
+<text x="962" y="199" fill="#AD681C" font-size="11.4" font-weight="700" letter-spacing="1.45">UPSTREAM · SOURCES &amp; TOOLS</text>
+<text x="962" y="234" fill="#1F251F" font-size="28" font-weight="800">来源与工具</text>
+<text x="962" y="255" fill="#5B635C" font-size="12.4">媒体来源 · 本机依赖 · 更新</text>
+<line x1="962" y1="269" x2="1220" y2="269" stroke="#C7C2B4" stroke-width="1"/>
+<rect x="962" y="282" width="258" height="148" rx="7" fill="#F7E8D2" stroke="#D4B184" stroke-width="1.1"/>
+<text x="978" y="301" fill="#AD681C" font-size="10.4" font-weight="700" letter-spacing="1.05">01 · SOURCE LINKS / 链接来源</text>
+<rect x="979" y="317.5" width="4.5" height="4.5" rx="0.8" fill="#AD681C"/>
+<rect x="979" y="339.5" width="4.5" height="4.5" rx="0.8" fill="#AD681C"/>
+<rect x="979" y="361.5" width="4.5" height="4.5" rx="0.8" fill="#AD681C"/>
+<rect x="979" y="383.5" width="4.5" height="4.5" rx="0.8" fill="#AD681C"/>
+<text x="989" y="326" fill="#1F251F" font-size="13.8" font-weight="650">X · Instagram · Telegram</text>
+<text x="989" y="348" fill="#1F251F" font-size="13.8" font-weight="650">YouTube · TikTok · Bilibili</text>
+<text x="989" y="370" fill="#1F251F" font-size="13" font-weight="650">missav.ai · 网页 · 视频直链</text>
+<text x="989" y="392" fill="#5B4934" font-size="11.7" font-weight="500">磁力链接 → .magnet 指针文件</text>
+<text x="978" y="417" fill="#77644D" font-size="10.6">公开预览 · Cookie 会话 · 频道权限决定可读内容</text>
+<rect x="962" y="443" width="258" height="149" rx="7" fill="#F9F5EA" stroke="#CFC9BC" stroke-width="1.1"/>
+<text x="978" y="459" fill="#5B635C" font-size="10.4" font-weight="700" letter-spacing="1.05">02 · TOOLS / 本机工具与凭据</text>
+<rect x="979" y="474.5" width="4" height="4" rx="0.8" fill="#AD681C"/>
+<text x="989" y="482" fill="#1F251F" font-size="12.25" font-weight="650" class="mono">yt-dlp · ffmpeg</text>
+<text x="1217" y="482" fill="#5B635C" font-size="10.55" text-anchor="end">子进程解析 / 下载</text>
+<rect x="979" y="496.5" width="4" height="4" rx="0.8" fill="#AD681C"/>
+<text x="989" y="504" fill="#1F251F" font-size="12.25" font-weight="650">Chrome / Edge</text>
+<text x="1217" y="504" fill="#5B635C" font-size="10.55" text-anchor="end">X · Instagram Cookie</text>
+<rect x="979" y="518.5" width="4" height="4" rx="0.8" fill="#AD681C"/>
+<text x="989" y="526" fill="#1F251F" font-size="12.25" font-weight="650" class="mono">Telegram MTProto</text>
+<text x="1217" y="526" fill="#5B635C" font-size="10.55" text-anchor="end">受限频道 · 单条消息</text>
+<rect x="979" y="540.5" width="4" height="4" rx="0.8" fill="#AD681C"/>
+<text x="989" y="548" fill="#1F251F" font-size="12.25" font-weight="650" class="mono">GitHub Releases</text>
+<text x="1217" y="548" fill="#5B635C" font-size="10.55" text-anchor="end">更新清单 · 签名校验</text>
+<text x="978" y="571" fill="#6B7067" font-size="10.25">桌面端专属 · Cookie 需授权 · 仅更新已安装版</text>
+<rect x="962" y="604" width="258" height="82" rx="7" fill="#F5F2E9" stroke="#BFB9AA" stroke-width="1.05" stroke-dasharray="4 3"/>
+<text x="978" y="622" fill="#5B635C" font-size="10.2" font-weight="650" letter-spacing="1.05">DEMO LANE · BROWSER PREVIEW</text>
+<text x="978" y="641" fill="#434940" font-size="11.8" font-weight="600" class="mono">VITE_VV_DEMO=1 → localStorage</text>
+<text x="978" y="657" fill="#5B635C" font-size="10.7">虚构样例 · 模拟解析 / 下载 · 不调用 Rust</text>
+<text x="978" y="673" fill="#5B635C" font-size="10.7">不写磁盘；只用于查看界面与交互。</text>
+<text x="330" y="503" fill="#186B59" font-size="10.3" font-weight="600" text-anchor="middle" class="mono">invoke()</text>
+<line x1="314" y1="511" x2="344" y2="511" stroke="#186B59" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+<line x1="345" y1="553" x2="315" y2="553" stroke="#186B59" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
+<text x="330" y="568" fill="#186B59" font-size="10.2" font-weight="600" text-anchor="middle">事件</text>
+<text x="922" y="315" fill="#AD681C" font-size="10.1" text-anchor="middle">请求</text>
+<line x1="906" y1="322" x2="937" y2="322" stroke="#AD681C" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+<line x1="938" y1="365" x2="907" y2="365" stroke="#AD681C" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+<text x="922" y="381" fill="#AD681C" font-size="10.1" text-anchor="middle">媒体</text>
+<text x="922" y="453" fill="#AD681C" font-size="10.1" text-anchor="middle">调用</text>
+<line x1="906" y1="460" x2="937" y2="460" stroke="#AD681C" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+<line x1="938" y1="505" x2="907" y2="505" stroke="#AD681C" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+<text x="922" y="521" fill="#AD681C" font-size="10.1" text-anchor="middle">结果</text>
+<rect x="40" y="712" width="1200" height="212" rx="10" fill="#FCFBF4" stroke="#B7B2A5" stroke-width="1.2"/>
+<text x="58" y="735" fill="#5B635C" font-size="10.9" font-weight="700" letter-spacing="1.55">STATE · LOCAL PERSISTENCE &amp; RUNTIME</text>
+<text x="58" y="766" fill="#1F251F" font-size="24" font-weight="800">本机状态与运行面</text>
+<text x="1222" y="766" fill="#5B635C" font-size="12.6" text-anchor="end">资料、设置、队列与缓存都落在本机。</text>
+<rect x="58" y="780" width="224" height="116" rx="7" fill="#FDFCF8" stroke="#D1CCBF" stroke-width="1.05"/>
+<text x="72" y="799" fill="#7D837B" font-size="9.8" font-weight="650" letter-spacing="0.65">STATE · SQLITE</text>
+<text x="72" y="826" fill="#1F251F" font-size="22" font-weight="750" class="mono">vv.db</text>
+<text x="72" y="850" fill="#5B635C" font-size="11.8">资料库 · 设置 · 下载队列</text>
+<text x="72" y="870" fill="#7D837B" font-size="11.1">事务读写 · 快照备份 · SQL 导出</text>
+<rect x="293" y="780" width="224" height="116" rx="7" fill="#FDFCF8" stroke="#D1CCBF" stroke-width="1.05"/>
+<text x="307" y="799" fill="#7D837B" font-size="9.8" font-weight="650" letter-spacing="0.65">STATE · APPLICATION DATA</text>
+<text x="307" y="826" fill="#1F251F" font-size="19" font-weight="750">应用数据目录</text>
+<text x="307" y="850" fill="#5B635C" font-size="11.8">访问锁状态 · 隐藏密钥与条目</text>
+<text x="307" y="870" fill="#7D837B" font-size="11.1">Telegram 会话与 API 凭据仅本机</text>
+<rect x="528" y="780" width="224" height="116" rx="7" fill="#FDFCF8" stroke="#D1CCBF" stroke-width="1.05"/>
+<text x="542" y="799" fill="#7D837B" font-size="9.8" font-weight="650" letter-spacing="0.65">FILES · DOWNLOAD ROOT</text>
+<text x="542" y="826" fill="#1F251F" font-size="19" font-weight="750">下载目录</text>
+<text x="542" y="850" fill="#5B635C" font-size="11.8">图集按项目建子目录 · 写 .magnet</text>
+<text x="542" y="870" fill="#7D837B" font-size="11.1">已下载文件不在隐藏锁加密范围</text>
+<rect x="763" y="780" width="224" height="116" rx="7" fill="#FDFCF8" stroke="#D1CCBF" stroke-width="1.05"/>
+<text x="777" y="799" fill="#7D837B" font-size="9.8" font-weight="650" letter-spacing="0.65">CACHE · DISPOSABLE</text>
+<text x="777" y="826" fill="#1F251F" font-size="19" font-weight="750">图片缓存</text>
+<text x="777" y="850" fill="#5B635C" font-size="11.8">封面 / 图集 · URL 哈希命名</text>
+<text x="777" y="870" fill="#7D837B" font-size="11.1">明文、可清空，不改原条目</text>
+<rect x="998" y="780" width="224" height="116" rx="7" fill="#FDFCF8" stroke="#D1CCBF" stroke-width="1.05"/>
+<text x="1012" y="799" fill="#7D837B" font-size="9.8" font-weight="650" letter-spacing="0.65">RUNTIME · LOOPBACK / LAN</text>
+<text x="1012" y="826" fill="#1F251F" font-size="19" font-weight="750">本机服务</text>
+<text x="1012" y="850" fill="#5B635C" font-size="11.8">HLS 代理 · 局域网只读 :17890</text>
+<text x="1012" y="870" fill="#7D837B" font-size="11.1">托盘常驻 · 关窗不结束下载</text>
+<line x1="40" y1="943" x2="1240" y2="943" stroke="#BDB8A9" stroke-width="1"/>
+<text x="40" y="966" fill="#5B635C" font-size="10.4" font-weight="650" letter-spacing="1.45">REQUEST LIFECYCLE</text>
+<text x="208" y="968" fill="#1F251F" font-size="12.9" font-weight="500">① 粘贴链接  →  ② 识别来源  →  ③ resolve_url 解析  →  ④ 校验 / 入库  →  ⑤ 播放 / 下载 / 缓存  →  ⑥ SQLite / 本机文件</text>
+<line x1="40" y1="987" x2="1240" y2="987" stroke="#D2CDC0" stroke-width="1"/>
+<text x="40" y="1010" fill="#5B635C" font-size="10.4" font-weight="650" letter-spacing="1.45">TRUST BOUNDARY</text>
+<text x="208" y="1011" fill="#5B635C" font-size="12.6" font-weight="500">无云同步、无账号系统（Telegram 可选）；只访问你给出的来源链接；磁力只写 .magnet 指针。</text>
+<text x="208" y="1036" fill="#5B635C" font-size="12.6" font-weight="500">隐藏锁加密资料库条目和地址，不加密已下载文件；浏览器预览走 localStorage，模拟解析与下载。</text>
+<text x="40" y="1062" fill="#7D837B" font-size="9.7" font-weight="600" letter-spacing="1.35">VV / LOCAL-FIRST MEDIA LIBRARY</text>
+<text x="1240" y="1062" fill="#7D837B" font-size="9.7" font-weight="600" letter-spacing="1.35" text-anchor="end">ARCHITECTURE · 01</text>
+</svg>
