@@ -164,7 +164,7 @@ async fn fetch_missav_page(client: &wreq::Client, url: &Url) -> Result<MissavPag
 fn default_title(url: &Url) -> String {
     let slug = url
         .path_segments()
-        .and_then(|segments| segments.filter(|part| !part.is_empty()).last())
+        .and_then(|mut segments| segments.rfind(|part| !part.is_empty()))
         .unwrap_or("");
     if slug.is_empty() {
         "MissAV 视频".to_string()
