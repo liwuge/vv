@@ -754,8 +754,8 @@ export const useUiStore = defineStore('ui', () => {
     const item = getCatalogItem(id)
     if (!item) return
     const next = !item.favorite
-    if (isHiddenItem(id)) await updateCatalogItem(id, { favorite: next || undefined })
-    else library.updateItem(id, { favorite: next || undefined })
+    const updated = await updateCatalogItem(id, { favorite: next || undefined })
+    if (!updated) return
     toast.success(next ? '已加入收藏' : '已取消收藏')
   }
 
@@ -958,12 +958,13 @@ export const useUiStore = defineStore('ui', () => {
         durationSec: result.durationSec ?? current.durationSec,
         year: result.year ?? current.year,
       })
+      if (!updated) return current
       if (result.warnings?.length) {
         toast.info(result.warnings[0])
       } else {
         toast.success('来源信息已刷新')
       }
-      return updated ?? current
+      return updated
     } catch (error) {
       toast.error(error, '来源解析失败，原有信息未改动')
       return item
