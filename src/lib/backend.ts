@@ -475,7 +475,16 @@ function createWebBackend(): VvBackend {
       // The preview can be cancelled or removed while it is still queued.
       // Never let the delayed start overwrite that terminal decision.
       const current = jobs.get(job.id)
-      if (!current || current.status !== 'queued') return current ?? job
+      if (!current) {
+        return {
+          ...job,
+          status: 'cancelled',
+          error: '下载任务已被移除',
+          speedBps: 0,
+          updatedAt: new Date().toISOString(),
+        }
+      }
+      if (current.status !== 'queued') return current
 
       if (request.kind === 'magnet') {
         finishMagnet(current)

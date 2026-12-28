@@ -78,6 +78,25 @@ describe('browser preview download simulation', () => {
     await backend.removeDownload(started.id, false)
     unsubscribe()
   })
+
+  it('returns a cancelled snapshot when the queued preview job is removed during startup', async () => {
+    vi.useFakeTimers()
+    const backend = getBackend()
+    const updates: DownloadJob[] = []
+    const unsubscribe = await backend.subscribeDownloads((job) => updates.push(job))
+
+    const pending = backend.startDownload({ ...request, itemId: 'item-removed' })
+    expect(updates).toHaveLength(1)
+    await backend.removeDownload(updates[0].id, false)
+    await vi.advanceTimersByTimeAsync(180)
+    const result = await pending
+    expect(result).toMatchObject({ status: 'cancelled', error: '下载任务已被移除', speedBps: 0 })
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(updates).toHaveLength(1)
+    expect(await backend.listDownloads()).not.toContainEqual(expect.objectContaining({ id: result.id }))
+    unsubscribe()
+  })
 })
 
 describe('browser preview HLS proxy', () => {

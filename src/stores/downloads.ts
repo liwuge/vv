@@ -93,6 +93,13 @@ export const useDownloadsStore = defineStore('downloads', () => {
       }
     } else {
       jobs.value.unshift({ ...job })
+      if (job.status === 'completed' && job.itemId) {
+        markItemDownloaded(job.itemId, job.destPath, job.suggestedName)
+        toast.success(`下载完成：${job.suggestedName}`)
+      }
+      if (job.status === 'failed') {
+        toast.error(job.error || `下载失败：${job.suggestedName}`)
+      }
     }
   }
 
@@ -114,6 +121,23 @@ export const useDownloadsStore = defineStore('downloads', () => {
         buffering = true
         const existing = await backend.listDownloads()
         jobs.value = existing.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        // Restore local paths already recorded before this session. Only the
+        // newest completion per item may claim it, and snapshot loading stays
+        // silent so restarting does not replay old toast notifications.
+        const latestCompleted = new Map<string, DownloadJob>()
+        for (const job of existing) {
+          if (job.status !== 'completed' || !job.itemId) continue
+          const previous = latestCompleted.get(job.itemId)
+          if (!previous || job.updatedAt > previous.updatedAt) latestCompleted.set(job.itemId, job)
+        }
+        for (const job of latestCompleted.values()) {
+          const hiddenTarget = hidden.items.find((item) => item.id === job.itemId)
+          const hasPath = hiddenTarget ? Boolean(hiddenTarget.localPath) : Boolean(library.getItem(job.itemId!)?.localPath)
+          // Never replace a newer path already recorded on the item with an
+          // older snapshot entry; startup recovery only fills a missing path.
+          if (hasPath) continue
+          markItemDownloaded(job.itemId!, job.destPath, job.suggestedName)
+        }
         buffering = false
         for (const job of buffered) upsert(job)
         loaded.value = true

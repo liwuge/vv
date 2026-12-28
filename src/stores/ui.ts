@@ -1090,11 +1090,14 @@ export const useUiStore = defineStore('ui', () => {
         source: item.source,
         kind: request.kind,
       })
-      if (started.status !== 'queued' && started.status !== 'downloading') {
+      if (started.status === 'failed' || started.status === 'cancelled') {
         const message = started.error?.trim() || (started.status === 'cancelled' ? '下载已取消' : '下载未能开始')
         toast.error(message, '无法开始下载')
         return { ok: false, jobId: started.id, error: message }
       }
+      // A very fast download can complete before its initial snapshot arrives;
+      // the queue already records that completion, so just report success.
+      if (started.status === 'completed') return { ok: true, jobId: started.id }
       if (request.kind === 'magnet') {
         toast.success('磁力任务已开始保存')
       } else if (request.kind === 'telegram') {
