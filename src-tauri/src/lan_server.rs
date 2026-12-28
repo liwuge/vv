@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,37 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MIN_PORT: u16 = 1024;
+const MAX_LOGIN_FAILURES: u32 = 5;
+const LOGIN_ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
+const LOGIN_BLOCK_BASE: Duration = Duration::from_secs(30);
+const LOGIN_BLOCK_MAX: Duration = Duration::from_secs(5 * 60);
+const MAX_TRACKED_LOGIN_CLIENTS: usize = 1024;
+
+#[derive(Clone, Copy, Default)]
+struct LoginAttempt {
+    failures: u32,
+    last_failure: Option<Instant>,
+}
+
+impl LoginAttempt {
+    fn blocked_for(&self, now: Instant) -> Option<Duration> {
+        if self.failures < MAX_LOGIN_FAILURES {
+            return None;
+        }
+        let last_failure = self.last_failure?;
+        if now.saturating_duration_since(last_failure) > LOGIN_ATTEMPT_WINDOW {
+            return None;
+        }
+        let exponent = (self.failures - MAX_LOGIN_FAILURES).min(4);
+        let wait = LOGIN_BLOCK_BASE
+            .saturating_mul(1u32 << exponent)
+            .min(LOGIN_BLOCK_MAX);
+        let blocked_until = last_failure + wait;
+        blocked_until
+            .checked_duration_since(now)
+            .filter(|remaining| !remaining.is_zero())
+    }
+}
 
 struct RunningServer {
     port: u16,
@@ -34,6 +65,8 @@ pub struct LanServerState {
     runtime: Mutex<Option<RunningServer>>,
     sessions: Mutex<HashMap<String, Instant>>,
     last_error: Mutex<Option<String>>,
+    login_gate: Mutex<()>,
+    login_failures: Mutex<HashMap<IpAddr, LoginAttempt>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +144,45 @@ impl LanServerState {
 
     async fn remove_session(&self, token: &str) {
         self.sessions.lock().await.remove(token);
+    }
+
+    async fn login_block_remaining(&self, client: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
+        let mut attempts = self.login_failures.lock().await;
+        attempts.retain(|_, attempt| {
+            attempt
+                .last_failure
+                .is_some_and(|last| now.saturating_duration_since(last) <= LOGIN_ATTEMPT_WINDOW)
+        });
+        attempts
+            .get(&client)
+            .and_then(|attempt| attempt.blocked_for(now))
+    }
+
+    async fn record_login_failure(&self, client: IpAddr) {
+        let now = Instant::now();
+        let mut attempts = self.login_failures.lock().await;
+        attempts.retain(|_, attempt| {
+            attempt
+                .last_failure
+                .is_some_and(|last| now.saturating_duration_since(last) <= LOGIN_ATTEMPT_WINDOW)
+        });
+        if attempts.len() >= MAX_TRACKED_LOGIN_CLIENTS && !attempts.contains_key(&client) {
+            if let Some(oldest) = attempts
+                .iter()
+                .min_by_key(|(_, attempt)| attempt.last_failure)
+                .map(|(ip, _)| *ip)
+            {
+                attempts.remove(&oldest);
+            }
+        }
+        let attempt = attempts.entry(client).or_default();
+        attempt.failures = attempt.failures.saturating_add(1).min(32);
+        attempt.last_failure = Some(now);
+    }
+
+    async fn clear_login_failures(&self, client: IpAddr) {
+        self.login_failures.lock().await.remove(&client);
     }
 }
 
@@ -364,10 +436,7 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
 }
 
 fn split_target(target: &str) -> (&str, &str) {
-    target
-        .split_once('?')
-        .map(|(path, query)| (path, query))
-        .unwrap_or((target, ""))
+    target.split_once('?').unwrap_or((target, ""))
 }
 
 fn cookie_token(request: &HttpRequest) -> Option<String> {
@@ -390,6 +459,10 @@ fn valid_id_segment(value: &str) -> bool {
 }
 
 async fn handle_connection(mut stream: TcpStream, app: AppHandle) -> Result<(), String> {
+    let client_ip = stream
+        .peer_addr()
+        .map(|address| address.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let request = match timeout(REQUEST_TIMEOUT, read_request(&mut stream)).await {
         Ok(Ok(request)) => request,
         Ok(Err(error)) => {
@@ -433,7 +506,7 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle) -> Result<(), 
         .await;
     }
     if path == "/api/login" && method == "POST" {
-        return handle_login(&mut stream, &request, &app).await;
+        return handle_login(&mut stream, &request, &app, client_ip).await;
     }
 
     let is_api = path.starts_with("/api/");
@@ -523,6 +596,7 @@ async fn handle_login(
     stream: &mut TcpStream,
     request: &HttpRequest,
     app: &AppHandle,
+    client_ip: IpAddr,
 ) -> Result<(), String> {
     #[derive(Deserialize)]
     struct LoginBody {
@@ -541,16 +615,40 @@ async fn handle_login(
     if !configured {
         return send_json_error(stream, 503, "主机尚未设置访问密码，无法通过局域网访问").await;
     }
+    let state = app.state::<LanServerState>();
+    // Only one password verification may occupy the CPU at a time. Requests
+    // queued behind it re-check the block state before spending Argon2 work.
+    let login_guard = state.login_gate.lock().await;
+    if let Some(remaining) = state.login_block_remaining(client_ip).await {
+        let retry_after = remaining.as_secs().max(1);
+        drop(login_guard);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "error": format!("访问密码尝试次数过多，请在 {retry_after} 秒后重试")
+        }))
+        .map_err(|error| error.to_string())?;
+        return send_body(
+            stream,
+            429,
+            "application/json; charset=utf-8",
+            &body,
+            &[("Retry-After", retry_after.to_string())],
+        )
+        .await;
+    }
     let path = crate::access_path(app)?;
     let password = body.password;
     let verified = tokio::task::spawn_blocking(move || crate::access::unlock(&path, &password))
         .await
         .map_err(|error| format!("验证访问密码时任务异常：{error}"))?;
-    if let Err(_) = verified {
+    if verified.is_err() {
+        state.record_login_failure(client_ip).await;
+        drop(login_guard);
         tokio::time::sleep(Duration::from_millis(450)).await;
         return send_json_error(stream, 401, "访问密码不正确，请重试").await;
     }
-    let Some(token) = app.state::<LanServerState>().new_session().await else {
+    state.clear_login_failures(client_ip).await;
+    drop(login_guard);
+    let Some(token) = state.new_session().await else {
         return send_json_error(stream, 500, "无法创建局域网会话").await;
     };
     let body = serde_json::to_vec(&serde_json::json!({ "authenticated": true }))
@@ -581,7 +679,7 @@ fn is_video_path(path: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         extension.as_str(),
-        "mp4" | "m4v" | "mov" | "webm" | "ogv" | "mkv" | "avi"
+        "mp4" | "m4v" | "mov" | "webm" | "ogv" | "mkv" | "avi" | "mp3" | "m4a" | "flac" | "wav"
     )
 }
 
@@ -675,9 +773,10 @@ async fn handle_local_media(
         return Ok(());
     }
     let range_header = request.header("range");
-    let parsed = match parse_range(range_header, total) {
-        Some(range) => range,
-        None => {
+    let (start, end, partial) = match parse_range(range_header, total) {
+        ByteRange::Partial(start, end) => (start, end, true),
+        ByteRange::Full => (0, total - 1, false),
+        ByteRange::Unsatisfiable => {
             write_response_head(
                 stream,
                 416,
@@ -690,7 +789,6 @@ async fn handle_local_media(
             return Ok(());
         }
     };
-    let (start, end, partial) = parsed;
     let length = end.saturating_sub(start) + 1;
     let content_type = content_type_for_path(&path);
     let extra = vec![
@@ -725,39 +823,61 @@ async fn handle_local_media(
     Ok(())
 }
 
-/// Returns None when a Range header is syntactically invalid or unsatisfiable.
-fn parse_range(header: Option<&str>, total: u64) -> Option<(u64, u64, bool)> {
+#[derive(Debug, PartialEq)]
+enum ByteRange {
+    Full,
+    Partial(u64, u64),
+    Unsatisfiable,
+}
+
+/// Invalid or multi-part Range values are ignored (RFC 9110), while a valid
+/// single range outside the resource is reported as unsatisfiable.
+fn parse_range(header: Option<&str>, total: u64) -> ByteRange {
     let Some(raw) = header else {
-        return Some((0, total - 1, false));
+        return ByteRange::Full;
     };
-    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
-        return None;
-    };
-    if spec.contains(',') {
-        return None;
+    let trimmed = raw.trim();
+    if !trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bytes="))
+    {
+        return ByteRange::Full;
     }
-    let (start_text, end_text) = spec.split_once('-')?;
+    let spec = &trimmed[6..];
+    if spec.contains(',') {
+        return ByteRange::Full;
+    }
+    let Some((start_text, end_text)) = spec.split_once('-') else {
+        return ByteRange::Full;
+    };
     if start_text.is_empty() {
-        let suffix = end_text.parse::<u64>().ok()?;
+        let Ok(suffix) = end_text.parse::<u64>() else {
+            return ByteRange::Full;
+        };
         if suffix == 0 {
-            return None;
+            return ByteRange::Unsatisfiable;
         }
         let start = total.saturating_sub(suffix);
-        return Some((start, total - 1, true));
+        return ByteRange::Partial(start, total - 1);
     }
-    let start = start_text.parse::<u64>().ok()?;
+    let Ok(start) = start_text.parse::<u64>() else {
+        return ByteRange::Full;
+    };
     if start >= total {
-        return None;
+        return ByteRange::Unsatisfiable;
     }
     let end = if end_text.is_empty() {
         total - 1
     } else {
-        end_text.parse::<u64>().ok()?.min(total - 1)
+        let Ok(end) = end_text.parse::<u64>() else {
+            return ByteRange::Full;
+        };
+        end.min(total - 1)
     };
     if end < start {
-        return None;
+        return ByteRange::Full;
     }
-    Some((start, end, true))
+    ByteRange::Partial(start, end)
 }
 
 async fn handle_hls_register(
@@ -981,6 +1101,7 @@ fn status_reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -1050,14 +1171,31 @@ mod tests {
 
     #[test]
     fn parses_media_ranges_and_rejects_out_of_bounds() {
-        assert_eq!(parse_range(None, 100), Some((0, 99, false)));
-        assert_eq!(parse_range(Some("bytes=0-9"), 100), Some((0, 9, true)));
-        assert_eq!(parse_range(Some("bytes=90-"), 100), Some((90, 99, true)));
-        assert_eq!(parse_range(Some("bytes=-10"), 100), Some((90, 99, true)));
-        assert_eq!(parse_range(Some("bytes=200-"), 100), None);
-        assert_eq!(parse_range(Some("bytes=20-10"), 100), None);
-        assert_eq!(parse_range(Some("bytes=0-1,3-4"), 100), None);
-        assert_eq!(parse_range(Some("nonsense"), 100), None);
+        assert_eq!(parse_range(None, 100), ByteRange::Full);
+        assert_eq!(
+            parse_range(Some("bytes=0-9"), 100),
+            ByteRange::Partial(0, 9)
+        );
+        assert_eq!(
+            parse_range(Some("BYTES=90-"), 100),
+            ByteRange::Partial(90, 99)
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-10"), 100),
+            ByteRange::Partial(90, 99)
+        );
+        assert_eq!(
+            parse_range(Some("bytes=0-999"), 100),
+            ByteRange::Partial(0, 99)
+        );
+        assert_eq!(
+            parse_range(Some("bytes=200-"), 100),
+            ByteRange::Unsatisfiable
+        );
+        assert_eq!(parse_range(Some("bytes=-0"), 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=20-10"), 100), ByteRange::Full);
+        assert_eq!(parse_range(Some("bytes=0-1,3-4"), 100), ByteRange::Full);
+        assert_eq!(parse_range(Some("nonsense"), 100), ByteRange::Full);
     }
 
     #[test]
@@ -1067,5 +1205,48 @@ mod tests {
         let marker = injected.find("__VV_LAN_CLIENT__").unwrap();
         assert!(marker < injected.find("</head>").unwrap());
         assert!(injected.ends_with("</html>"));
+    }
+
+    #[tokio::test]
+    async fn login_failures_back_off_and_success_clears_the_client_record() {
+        let state = LanServerState::default();
+        let client = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+        let other = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 21));
+
+        for _ in 0..MAX_LOGIN_FAILURES - 1 {
+            state.record_login_failure(client).await;
+        }
+        assert!(state.login_block_remaining(client).await.is_none());
+        state.record_login_failure(client).await;
+        let wait = state.login_block_remaining(client).await.unwrap();
+        assert!(
+            wait <= LOGIN_BLOCK_BASE && wait > Duration::from_secs(LOGIN_BLOCK_BASE.as_secs() - 1)
+        );
+        assert!(state.login_block_remaining(other).await.is_none());
+
+        state.record_login_failure(client).await;
+        let longer = state.login_block_remaining(client).await.unwrap();
+        assert!(longer > LOGIN_BLOCK_BASE);
+        state.clear_login_failures(client).await;
+        assert!(state.login_block_remaining(client).await.is_none());
+    }
+
+    #[test]
+    fn login_backoff_is_capped_and_expires_after_the_failure_window() {
+        let start = Instant::now();
+        let attempt = LoginAttempt {
+            failures: 20,
+            last_failure: Some(start),
+        };
+        assert_eq!(attempt.blocked_for(start), Some(LOGIN_BLOCK_MAX));
+        assert_eq!(
+            attempt.blocked_for(start + LOGIN_BLOCK_MAX - Duration::from_secs(1)),
+            Some(Duration::from_secs(1))
+        );
+        assert!(attempt.blocked_for(start + LOGIN_BLOCK_MAX).is_none());
+        assert!(attempt
+            .blocked_for(start + LOGIN_BLOCK_MAX + LOGIN_ATTEMPT_WINDOW)
+            .is_none());
+        assert!(LoginAttempt::default().blocked_for(start).is_none());
     }
 }
