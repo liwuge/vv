@@ -589,15 +589,16 @@ function newIdSafe(): string {
 const REMOTE_READ_ONLY = '局域网浏览器仅可查看和播放，请回到运行 VV 的电脑上修改'
 
 async function remoteJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
   let response: Response
   try {
     response = await fetch(path, {
       ...init,
       credentials: 'same-origin',
-      headers: {
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...init.headers,
-      },
+      headers,
     })
   } catch {
     throw new Error('无法连接到运行 VV 的电脑，请确认电脑端仍开启局域网访问')
