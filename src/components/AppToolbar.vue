@@ -52,6 +52,7 @@ function lockWorkspace(): void {
 
 function onGlobalKeydown(event: KeyboardEvent) {
   if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.defaultPrevented || event.isComposing) return
   const target = event.target as HTMLElement | null
   if (
     target &&
@@ -60,6 +61,11 @@ function onGlobalKeydown(event: KeyboardEvent) {
       target.tagName === 'SELECT' ||
       target.isContentEditable)
   ) {
+    return
+  }
+  if (target?.closest('[role="dialog"], [aria-modal="true"]')) return
+  const active = document.activeElement
+  if (active instanceof Element && active.closest('[role="dialog"], [aria-modal="true"]')) {
     return
   }
   event.preventDefault()

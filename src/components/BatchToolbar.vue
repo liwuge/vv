@@ -4,7 +4,7 @@ import { CheckCheck, Eye, EyeOff, Heart, HeartOff, ImageDown, LoaderCircle, Tag,
 import { useUiStore } from '@/stores/ui'
 import { useToastStore } from '@/stores/toast'
 import { useMediaCacheStore } from '@/stores/mediaCache'
-import { collectTagNames } from '@/lib/tags'
+import { collectTagNames, MAX_TAG_LENGTH } from '@/lib/tags'
 import { errorMessage } from '@/lib/utils'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -363,7 +363,7 @@ async function confirmDelete(): Promise<void> {
           id="vv-batch-tag-input"
           ref="tagInput"
           v-model="tagValue"
-          maxlength="64"
+          :maxlength="MAX_TAG_LENGTH"
           placeholder="例如：ins"
           :invalid="Boolean(tagError)"
           :disabled="tagBusy"
