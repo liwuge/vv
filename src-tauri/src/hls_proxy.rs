@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use regex::Regex;
@@ -8,11 +8,15 @@ use tauri::AppHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, OnceCell};
+use url::Host;
 use url::Url;
 
 const HLS_CLIENT_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REQUEST_HEAD_BYTES: usize = 64 * 1024;
+const SESSION_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_SESSIONS: usize = 512;
+const MAX_UPSTREAM_REDIRECTS: usize = 10;
 
 #[derive(Debug, Clone)]
 struct HlsSession {
@@ -21,6 +25,7 @@ struct HlsSession {
     referer: Option<String>,
     origin: Option<String>,
     remote: bool,
+    created_at: Instant,
 }
 
 static PORT: OnceCell<u16> = OnceCell::const_new();
@@ -72,6 +77,9 @@ async fn register_session(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("仅支持 http(s) 的 HLS 地址".into());
     }
+    if remote {
+        ensure_public_remote_url(&parsed).await?;
+    }
     let port = *PORT
         .get_or_try_init(|| async { start_server(app.clone()).await })
         .await?;
@@ -83,23 +91,26 @@ async fn register_session(
     let origin = referer
         .as_deref()
         .and_then(|value| Url::parse(value).ok())
-        .map(|parsed| {
-            format!(
-                "{}://{}",
-                parsed.scheme(),
-                parsed.host_str().unwrap_or_default()
-            )
-        });
-    sessions().lock().await.insert(
-        sid.clone(),
-        HlsSession {
-            url: url.to_string(),
-            source: source.to_string(),
-            referer,
-            origin,
-            remote,
-        },
-    );
+        .map(|parsed| parsed.origin().ascii_serialization());
+    let session = HlsSession {
+        url: url.to_string(),
+        source: source.to_string(),
+        referer,
+        origin,
+        remote,
+        created_at: Instant::now(),
+    };
+    let mut registry = sessions().lock().await;
+    registry.retain(|_, existing| existing.created_at.elapsed() < SESSION_TTL);
+    registry.insert(sid.clone(), session);
+    while registry.len() > MAX_SESSIONS {
+        let oldest = registry
+            .iter()
+            .min_by_key(|(_, existing)| existing.created_at)
+            .map(|(id, _)| id.clone());
+        let Some(oldest) = oldest else { break };
+        registry.remove(&oldest);
+    }
     Ok((sid, port))
 }
 
@@ -227,6 +238,17 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
         .await;
         return Ok(());
     };
+    if session.created_at.elapsed() >= SESSION_TTL {
+        write_http_response(
+            &mut stream,
+            404,
+            "text/plain; charset=utf-8",
+            None,
+            b"session expired",
+        )
+        .await;
+        return Ok(());
+    }
     let requested = request_url
         .query_pairs()
         .find(|(key, _)| key == "u")
@@ -243,7 +265,9 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
         .await;
         return Ok(());
     };
-    if !same_host(&session.url, upstream.as_str()) {
+    if !matches!(upstream.scheme(), "http" | "https")
+        || !same_origin(&session.url, upstream.as_str())
+    {
         write_http_response(
             &mut stream,
             403,
@@ -253,6 +277,19 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
         )
         .await;
         return Ok(());
+    }
+    if session.remote {
+        if let Err(error) = ensure_public_remote_url(&upstream).await {
+            write_http_response(
+                &mut stream,
+                403,
+                "text/plain; charset=utf-8",
+                None,
+                error.as_bytes(),
+            )
+            .await;
+            return Ok(());
+        }
     }
     let settings = match crate::read_settings(&app).await {
         Ok(settings) => settings,
@@ -282,7 +319,24 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
             return Ok(());
         }
     };
-    let mut request = client.get(upstream.as_str());
+    let allowed_origin = upstream.origin().ascii_serialization();
+    let redirect_policy = wreq::redirect::Policy::custom(move |attempt| {
+        if attempt.previous.len() > MAX_UPSTREAM_REDIRECTS {
+            attempt.error("too many upstream redirects")
+        } else {
+            let Ok(next) = Url::parse(&attempt.uri.to_string()) else {
+                return attempt.stop();
+            };
+            if matches!(next.scheme(), "http" | "https")
+                && next.origin().ascii_serialization() == allowed_origin
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }
+    });
+    let mut request = client.get(upstream.as_str()).redirect(redirect_policy);
     if let Some(referer) = &session.referer {
         request = request.header("Referer", referer.as_str());
     }
@@ -307,17 +361,6 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
         }
     };
     let status = response.status();
-    if !status.is_success() {
-        write_http_response(
-            &mut stream,
-            502,
-            "text/plain; charset=utf-8",
-            None,
-            format!("upstream returned HTTP {}", status.as_u16()).as_bytes(),
-        )
-        .await;
-        return Ok(());
-    }
     let final_url = response.uri().to_string();
     let upstream_headers = response.headers().clone();
     let content_type = upstream_headers
@@ -329,6 +372,57 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
         .get("content-range")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    if status.is_redirection() {
+        write_http_response(
+            &mut stream,
+            502,
+            "text/plain; charset=utf-8",
+            None,
+            format!(
+                "upstream redirected out of allowed origin: HTTP {}",
+                status.as_u16()
+            )
+            .as_bytes(),
+        )
+        .await;
+        return Ok(());
+    }
+    if !status.is_success() && status.as_u16() != 304 {
+        let body = match response.bytes().await {
+            Ok(body) => body,
+            Err(error) => {
+                write_http_response(
+                    &mut stream,
+                    502,
+                    "text/plain; charset=utf-8",
+                    None,
+                    format!("reading upstream error response failed: {error}").as_bytes(),
+                )
+                .await;
+                return Ok(());
+            }
+        };
+        write_http_response(
+            &mut stream,
+            status.as_u16(),
+            &content_type,
+            content_range.as_deref(),
+            &body,
+        )
+        .await;
+        return Ok(());
+    }
+    if status.as_u16() == 304 {
+        write_http_response(
+            &mut stream,
+            304,
+            &content_type,
+            content_range.as_deref(),
+            b"",
+        )
+        .await;
+        return Ok(());
+    }
     let is_playlist = upstream.path().to_ascii_lowercase().ends_with(".m3u8")
         || content_type.to_ascii_lowercase().contains("mpegurl");
     if is_playlist {
@@ -382,16 +476,95 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle, port: u16) -> 
     Ok(())
 }
 
-fn same_host(session_url: &str, candidate: &str) -> bool {
+fn same_origin(session_url: &str, candidate: &str) -> bool {
     let base = Url::parse(session_url).ok();
     let candidate = Url::parse(candidate).ok();
     match (
-        base.and_then(|url| url.host_str().map(str::to_ascii_lowercase)),
-        candidate.and_then(|url| url.host_str().map(str::to_ascii_lowercase)),
+        base.filter(|url| matches!(url.scheme(), "http" | "https")),
+        candidate.filter(|url| matches!(url.scheme(), "http" | "https")),
     ) {
-        (Some(left), Some(right)) => left == right,
+        (Some(left), Some(right)) => {
+            left.origin().ascii_serialization() == right.origin().ascii_serialization()
+        }
         _ => false,
     }
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            let blocked = octets[0] == 0
+                || octets[0] == 10
+                || octets[0] == 127
+                || octets[0] >= 224
+                || (octets[0] == 100 && (64..128).contains(&octets[1]))
+                || (octets[0] == 169 && octets[1] == 254)
+                || (octets[0] == 172 && (16..32).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19));
+            !blocked
+        }
+        std::net::IpAddr::V6(ip) => {
+            if let Some(ipv4) = ip.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(ipv4));
+            }
+            let segments = ip.segments();
+            let blocked = segments[0] == 0
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xff00) == 0xff00;
+            !blocked
+        }
+    }
+}
+
+fn ensure_public_literal(url: &Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 http(s) 的 HLS 地址".into());
+    }
+    match url.host() {
+        Some(Host::Ipv4(ip)) if !is_public_ip(std::net::IpAddr::V4(ip)) => {
+            Err("HLS 代理不允许访问回环或内网地址".into())
+        }
+        Some(Host::Ipv6(ip)) if !is_public_ip(std::net::IpAddr::V6(ip)) => {
+            Err("HLS 代理不允许访问回环或内网地址".into())
+        }
+        Some(Host::Domain(name)) => {
+            let lower = name.trim_end_matches('.').to_ascii_lowercase();
+            if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
+                Err("HLS 代理不允许访问本机或局域网主机名".into())
+            } else {
+                Ok(())
+            }
+        }
+        Some(_) => Ok(()),
+        None => Err("HLS 地址缺少主机名".into()),
+    }
+}
+
+async fn ensure_public_remote_url(url: &Url) -> Result<(), String> {
+    ensure_public_literal(url)?;
+    let Some(Host::Domain(domain)) = url.host() else {
+        return Ok(());
+    };
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "HLS 地址缺少端口".to_string())?;
+    let addresses = tokio::net::lookup_host((domain, port))
+        .await
+        .map_err(|_| "无法解析 HLS 上游主机".to_string())?;
+    let mut resolved = false;
+    for address in addresses {
+        resolved = true;
+        if !is_public_ip(address.ip()) {
+            return Err("HLS 代理不允许访问解析到回环或内网的地址".into());
+        }
+    }
+    if !resolved {
+        return Err("HLS 上游主机没有可用地址".into());
+    }
+    Ok(())
 }
 
 async fn read_request_head(stream: &mut TcpStream) -> Result<String, String> {
@@ -482,10 +655,12 @@ async fn write_http_response(
         200 => "OK",
         204 => "No Content",
         206 => "Partial Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        416 => "Range Not Satisfiable",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         _ => "OK",
@@ -554,16 +729,61 @@ mod tests {
     }
 
     #[test]
-    fn only_same_upstream_host_is_allowed() {
-        assert!(same_host(
+    fn only_same_upstream_origin_is_allowed() {
+        assert!(same_origin(
             "https://c.surrit.com/uuid/playlist.m3u8",
             "https://c.surrit.com/uuid/720p/video.m3u8"
         ));
-        assert!(!same_host(
+        assert!(same_origin(
+            "https://c.surrit.com:443/playlist.m3u8",
+            "https://c.surrit.com/segment.ts"
+        ));
+        assert!(!same_origin(
             "https://c.surrit.com/uuid/playlist.m3u8",
             "https://evil.example/leak"
         ));
-        assert!(!same_host("not a url", "https://c.surrit.com/x"));
+        assert!(!same_origin(
+            "https://c.surrit.com/playlist.m3u8",
+            "http://c.surrit.com/segment.ts"
+        ));
+        assert!(!same_origin(
+            "https://c.surrit.com/playlist.m3u8",
+            "https://c.surrit.com:8443/segment.ts"
+        ));
+        assert!(!same_origin("not a url", "https://c.surrit.com/x"));
+        assert!(!same_origin(
+            "https://c.surrit.com/playlist.m3u8",
+            "file:///etc/passwd"
+        ));
+    }
+
+    #[test]
+    fn remote_proxy_rejects_loopback_private_and_local_hosts() {
+        for raw in [
+            "http://127.0.0.1/playlist.m3u8",
+            "http://127.1/playlist.m3u8",
+            "http://[::1]/playlist.m3u8",
+            "http://10.0.0.2/playlist.m3u8",
+            "http://172.16.0.1/playlist.m3u8",
+            "http://192.168.1.1/playlist.m3u8",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]/playlist.m3u8",
+            "http://[fd00::1]/playlist.m3u8",
+            "http://[::ffff:127.0.0.1]/playlist.m3u8",
+            "http://localhost/playlist.m3u8",
+            "http://printer.local/playlist.m3u8",
+        ] {
+            let url = Url::parse(raw).expect("valid URL fixture");
+            assert!(ensure_public_literal(&url).is_err(), "must reject {raw}");
+        }
+        for raw in [
+            "https://cdn.example/playlist.m3u8",
+            "https://8.8.8.8/playlist.m3u8",
+            "https://[2001:4860:4860::8888]/playlist.m3u8",
+        ] {
+            let url = Url::parse(raw).expect("valid URL fixture");
+            assert!(ensure_public_literal(&url).is_ok(), "must accept {raw}");
+        }
     }
 
     #[test]
