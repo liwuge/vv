@@ -238,13 +238,15 @@ function openViewerImage(index: number): void {
   viewer.openImages(current, viewerIndex)
 }
 
-const galleryDownloadingIndex = ref<number | null>(null)
+const galleryDownloading = ref<Map<number, symbol>>(new Map())
 const galleryDownloadingAll = ref(false)
 
 async function downloadGalleryImage(imageUrl: string, index: number): Promise<void> {
   const current = item.value
   if (!current || galleryDownloadingAll.value) return
-  galleryDownloadingIndex.value = index
+  if (galleryDownloading.value.has(index)) return
+  const token = Symbol()
+  galleryDownloading.value = new Map(galleryDownloading.value).set(index, token)
   try {
     // 不带 itemId：下载单张原图不能把图片地址写进条目的 localPath。
     await downloads.start({
@@ -257,7 +259,11 @@ async function downloadGalleryImage(imageUrl: string, index: number): Promise<vo
   } catch (error) {
     toast.error(errorMessage(error))
   } finally {
-    if (galleryDownloadingIndex.value === index) galleryDownloadingIndex.value = null
+    if (galleryDownloading.value.get(index) === token) {
+      const next = new Map(galleryDownloading.value)
+      next.delete(index)
+      galleryDownloading.value = next
+    }
   }
 }
 
@@ -850,10 +856,10 @@ onBeforeUnmount(() => {
                 size="sm"
                 class="w-full"
                 data-vv-gallery-download
-                :disabled="galleryDownloadingAll || galleryDownloadingIndex === index"
+                :disabled="galleryDownloadingAll || galleryDownloading.has(index)"
                 @click="downloadGalleryImage(imageUrl, index)"
               >
-                <LoaderCircle v-if="galleryDownloadingIndex === index" class="size-3 animate-spin" />
+                <LoaderCircle v-if="galleryDownloading.has(index)" class="size-3 animate-spin" />
                 <Download v-else class="size-3" />
                 下载第 {{ index + 1 }} 张原图
               </UiButton>
