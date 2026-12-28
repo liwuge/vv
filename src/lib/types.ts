@@ -233,6 +233,8 @@ export interface DownloadRequest {
   suggestedName: string
   source: SourceId
   kind: DownloadKind
+  /** 可选：把文件保存到下载目录内以该项目名称命名的子文件夹。 */
+  folderName?: string
 }
 
 export interface DownloadJob {

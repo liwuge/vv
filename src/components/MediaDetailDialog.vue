@@ -21,7 +21,7 @@ import {
   Users,
 } from '@lucide/vue'
 import Hls from 'hls.js'
-import type { DownloadJob, MediaItem, VideoLoadMode } from '@/lib/types'
+import type { DownloadJob, DownloadRequest, MediaItem, VideoLoadMode } from '@/lib/types'
 import {
   SOURCE_META,
   canDownloadMediaItem,
@@ -226,6 +226,23 @@ function galleryDownloadName(target: MediaItem, url: string, index: number): str
   return `${galleryStem(target)}-${number}.${extension}`
 }
 
+/** 多个原图属于同一个项目时，统一保存到以项目名称命名的文件夹中。 */
+function galleryDownloadFolder(target: MediaItem): string | undefined {
+  if (galleryImages.value.length <= 1) return undefined
+  return target.title.trim() || undefined
+}
+
+function galleryDownloadRequest(target: MediaItem, url: string, index: number): DownloadRequest {
+  const folderName = galleryDownloadFolder(target)
+  return {
+    url,
+    suggestedName: galleryDownloadName(target, url, index),
+    source: target.source,
+    kind: 'http',
+    ...(folderName ? { folderName } : {}),
+  }
+}
+
 function openViewerImage(index: number): void {
   const current = item.value
   if (!current) return
@@ -249,12 +266,7 @@ async function downloadGalleryImage(imageUrl: string, index: number): Promise<vo
   galleryDownloading.value = new Map(galleryDownloading.value).set(index, token)
   try {
     // 不带 itemId：下载单张原图不能把图片地址写进条目的 localPath。
-    await downloads.start({
-      url: imageUrl,
-      suggestedName: galleryDownloadName(current, imageUrl, index),
-      source: current.source,
-      kind: 'http',
-    })
+    await downloads.start(galleryDownloadRequest(current, imageUrl, index))
     toast.success(`已开始下载第 ${index + 1} 张原图，可在下载队列查看进度`)
   } catch (error) {
     toast.error(errorMessage(error))
@@ -277,12 +289,7 @@ async function downloadAllGalleryImages(): Promise<void> {
   let firstError = ''
   for (let index = 0; index < images.length; index += 1) {
     try {
-      await downloads.start({
-        url: images[index],
-        suggestedName: galleryDownloadName(current, images[index], index),
-        source: current.source,
-        kind: 'http',
-      })
+      await downloads.start(galleryDownloadRequest(current, images[index], index))
       started += 1
     } catch (error) {
       if (!firstError) firstError = errorMessage(error)

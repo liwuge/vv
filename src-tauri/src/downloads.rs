@@ -162,7 +162,9 @@ impl DownloadState {
             request.source.trim().to_string()
         };
         let task_source = source.clone();
-        let download_dir = resolve_download_dir(&app, &settings).await?;
+        let download_root = resolve_download_dir(&app, &settings).await?;
+        let download_dir =
+            resolve_download_folder(&download_root, request.folder_name.as_deref()).await?;
         let base_name = sanitize_file_name(&request.suggested_name, &kind, &url);
         let destination = reserve_destination(&download_dir, &base_name).await?;
         let suggested_name = destination
@@ -1235,6 +1237,41 @@ async fn resolve_download_dir(app: &AppHandle, settings: &AppSettings) -> Result
     Ok(dir)
 }
 
+/// Resolve the optional per-project folder beneath the download root. The
+/// folder name is always a single sanitized path segment, never an arbitrary
+/// user-supplied path. Reuse an existing folder so sequential gallery
+/// downloads of the same item are grouped together.
+async fn resolve_download_folder(
+    download_root: &Path,
+    folder_name: Option<&str>,
+) -> Result<PathBuf, String> {
+    let Some(raw_name) = folder_name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Ok(download_root.to_path_buf());
+    };
+    let folder = download_root.join(sanitize_folder_name(raw_name));
+    if let Ok(metadata) = fs::symlink_metadata(&folder).await {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(format!(
+                "项目下载文件夹 {} 已存在，但不是可写入的普通文件夹。",
+                folder.display()
+            ));
+        }
+    }
+    fs::create_dir_all(&folder)
+        .await
+        .map_err(|error| format!("无法创建项目下载文件夹 {}：{error}", folder.display()))?;
+    let metadata = fs::symlink_metadata(&folder)
+        .await
+        .map_err(|error| format!("无法访问项目下载文件夹 {}：{error}", folder.display()))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(format!(
+            "项目下载文件夹 {} 已存在，但不是可写入的普通文件夹。",
+            folder.display()
+        ));
+    }
+    Ok(folder)
+}
+
 fn allowed_media_extension(extension: &str) -> bool {
     matches!(
         extension.to_ascii_lowercase().as_str(),
@@ -1363,6 +1400,41 @@ pub(crate) fn sanitize_file_name(input: &str, kind: &str, url: &str) -> String {
     format!("{stem}{extension_suffix}")
 }
 
+const MAX_FOLDER_NAME_BYTES: usize = 180;
+
+/// Keep a project title usable as one directory name on macOS, Linux and
+/// Windows. Path separators, control characters and other filesystem-reserved
+/// characters become underscores; a blank or dot-only title gets a fallback.
+pub(crate) fn sanitize_folder_name(input: &str) -> String {
+    let cleaned: String = input
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c == ' ' || c == '.' || c.is_whitespace());
+    let mut end = 0usize;
+    for (index, character) in trimmed.char_indices() {
+        let next = index + character.len_utf8();
+        if next > MAX_FOLDER_NAME_BYTES {
+            break;
+        }
+        end = next;
+    }
+    let shortened =
+        trimmed[..end].trim_end_matches(|c: char| c == ' ' || c == '.' || c.is_whitespace());
+    if shortened.is_empty() {
+        "vv-download".into()
+    } else {
+        shortened.to_string()
+    }
+}
+
 async fn reserve_destination(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let (stem, extension) = split_valid_extension(name);
     for index in 1..=9999u32 {
@@ -1410,6 +1482,116 @@ mod tests {
         assert!(!name.contains('/'));
         assert!(!name.contains('\\'));
         assert!(name.ends_with(".mp4"));
+    }
+
+    #[test]
+    fn sanitizes_project_folder_names_to_one_safe_segment() {
+        assert_eq!(
+            sanitize_folder_name("  My: Trip / Day?  "),
+            "My_ Trip _ Day_"
+        );
+        assert_eq!(sanitize_folder_name("..."), "vv-download");
+        assert_eq!(sanitize_folder_name("   "), "vv-download");
+        let traversal = sanitize_folder_name("../../escape/..");
+        assert!(!traversal.contains('/'));
+        assert!(!traversal.contains('\\'));
+        assert_eq!(Path::new(&traversal).components().count(), 1);
+        let long = sanitize_folder_name(&"夜".repeat(100));
+        assert_eq!(long.len(), 180);
+        assert_eq!(long.chars().count(), 60);
+    }
+
+    #[test]
+    fn download_request_folder_name_is_optional_and_camel_cased() {
+        let legacy: DownloadRequest = serde_json::from_value(serde_json::json!({
+            "url": "https://cdn.example/one.jpg",
+            "source": "x",
+            "kind": "http",
+            "suggestedName": "one.jpg"
+        }))
+        .unwrap();
+        assert!(legacy.folder_name.is_none());
+        let grouped: DownloadRequest = serde_json::from_value(serde_json::json!({
+            "url": "https://cdn.example/one.jpg",
+            "source": "x",
+            "kind": "http",
+            "suggestedName": "one.jpg",
+            "folderName": "Post title"
+        }))
+        .unwrap();
+        assert_eq!(grouped.folder_name.as_deref(), Some("Post title"));
+    }
+
+    #[tokio::test]
+    async fn project_folder_is_created_safely_and_reused_for_gallery_files() {
+        let root = std::env::temp_dir().join(format!("vv-folder-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        let folder = resolve_download_folder(&root, Some("My: Trip / Day?"))
+            .await
+            .unwrap();
+        assert_eq!(folder, root.join("My_ Trip _ Day_"));
+        assert!(folder.is_dir());
+        assert_eq!(
+            resolve_download_folder(&root, Some("My: Trip / Day?"))
+                .await
+                .unwrap(),
+            folder
+        );
+        let first = reserve_destination(&folder, "photo-01.jpg").await.unwrap();
+        let second = reserve_destination(&folder, "photo-01.jpg").await.unwrap();
+        assert_eq!(first.parent(), Some(folder.as_path()));
+        assert_eq!(second.file_name().unwrap(), "photo-01 (2).jpg");
+        assert_eq!(resolve_download_folder(&root, None).await.unwrap(), root);
+        assert_eq!(
+            resolve_download_folder(&root, Some("   ")).await.unwrap(),
+            root
+        );
+        assert_eq!(
+            resolve_download_folder(&root, Some("...")).await.unwrap(),
+            root.join("vv-download")
+        );
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn existing_file_blocks_a_project_folder_with_a_clear_error() {
+        let root = std::env::temp_dir().join(format!("vv-folder-file-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        fs::write(root.join("Project"), b"not a directory")
+            .await
+            .unwrap();
+        let error = resolve_download_folder(&root, Some("Project"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("普通文件夹"));
+        assert!(root.join("Project").is_file());
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_folder_rejects_symlinks_instead_of_following_them() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("vv-folder-link-{}", uuid::Uuid::new_v4()));
+        let target =
+            std::env::temp_dir().join(format!("vv-folder-target-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        fs::create_dir_all(&target).await.unwrap();
+        symlink(&target, root.join("Linked Project")).unwrap();
+        let error = resolve_download_folder(&root, Some("Linked Project"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("普通文件夹"));
+        assert!(!first_file_in(&target));
+        fs::remove_dir_all(&root).await.unwrap();
+        fs::remove_dir_all(&target).await.unwrap();
+    }
+
+    fn first_file_in(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.flatten().next().is_some())
+            .unwrap_or(false)
     }
 
     #[test]

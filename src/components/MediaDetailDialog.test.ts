@@ -176,6 +176,7 @@ describe('MediaDetailDialog gallery', () => {
       suggestedName: 'gallery-demo-01.jpg',
       source: 'instagram',
       kind: 'http',
+      folderName: 'Post by yasal_170',
     })
     expect(request.itemId).toBeUndefined()
     expect(useToastStore().messages.at(-1)?.message).toBe(
@@ -220,10 +221,43 @@ describe('MediaDetailDialog gallery', () => {
       'gallery-demo-02.jpg',
       'gallery-demo-03.jpg',
     ])
-    expect(requests.every((request) => request.itemId === undefined && request.kind === 'http')).toBe(true)
+    expect(
+      requests.every(
+        (request) =>
+          request.itemId === undefined &&
+          request.kind === 'http' &&
+          request.folderName === 'Post by yasal_170',
+      ),
+    ).toBe(true)
     expect(useToastStore().messages.at(-1)?.message).toBe(
       '已开始下载全部 3 张原图，可在下载队列查看进度',
     )
+  })
+
+  it('does not create a project folder for a single-image gallery download', async () => {
+    const single = makeItem({
+      id: 'single-gallery',
+      title: 'Only one image',
+      source: 'web',
+      sourceUrl: 'https://example.com/gallery/single',
+      tags: ['图片'],
+      images: ['https://cdn.example/gallery/only.jpg'],
+    })
+    await mountDialog([single])
+    useUiStore().openDetail(single.id)
+    await settle()
+
+    click(document.querySelector('[data-vv-gallery-download]')!)
+    await settle()
+
+    const request = backend.startDownload.mock.calls[0]?.[0] as DownloadRequest
+    expect(request).toEqual({
+      url: 'https://cdn.example/gallery/only.jpg',
+      suggestedName: 'single-01.jpg',
+      source: 'web',
+      kind: 'http',
+    })
+    expect('folderName' in request).toBe(false)
   })
 
   it('shows the download error when a gallery image cannot be queued', async () => {

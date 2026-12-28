@@ -120,6 +120,9 @@ pub struct DownloadRequest {
     pub suggested_name: String,
     pub source: String,
     pub kind: String,
+    /// 可选：保存到下载目录内以该项目名称命名的单个子文件夹。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
