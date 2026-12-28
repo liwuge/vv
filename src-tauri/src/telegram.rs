@@ -120,7 +120,7 @@ pub struct TelegramPasswordInput {
 pub(crate) enum TelegramLookup {
     NotConfigured,
     NotAuthorized,
-    Resolved(ResolveResult),
+    Resolved(Box<ResolveResult>),
     Failed(String),
 }
 
@@ -314,9 +314,7 @@ fn redact_userinfo(text: &str) -> String {
     while let Some(index) = rest.find("://") {
         output.push_str(&rest[..index + 3]);
         let after = &rest[index + 3..];
-        let authority_end = after
-            .find(|c: char| c == '/' || c == ' ' || c == ')' || c == ',')
-            .unwrap_or(after.len());
+        let authority_end = after.find(['/', ' ', ')', ',']).unwrap_or(after.len());
         let authority = &after[..authority_end];
         if let Some(at) = authority.rfind('@') {
             output.push_str("***@");
@@ -596,6 +594,13 @@ pub async fn telegram_submit_code(
         .await?
         .ok_or_else(|| "请先填写 API 凭据并发送验证码。".to_string())?;
     let mut inner = state.inner.lock().await;
+    // Resolve the runtime before consuming the pending token: a proxy or
+    // SQLite failure must not force the user to restart the login flow.
+    let client = inner
+        .runtime_for(app, settings, account.api_id)
+        .await?
+        .client
+        .clone();
     let (token, phone) = match inner.pending.take() {
         Some(PendingLogin::Code { token, phone }) => (token, phone),
         Some(pending @ PendingLogin::Password { .. }) => {
@@ -604,11 +609,6 @@ pub async fn telegram_submit_code(
         }
         None => return Err("请先发送验证码。".into()),
     };
-    let client = inner
-        .runtime_for(app, settings, account.api_id)
-        .await?
-        .client
-        .clone();
     match client.sign_in(&token, &code).await {
         Ok(user) => {
             let username = user.username().map(str::to_string);
@@ -662,6 +662,12 @@ pub async fn telegram_submit_password(
         .await?
         .ok_or_else(|| "请先发送验证码。".to_string())?;
     let mut inner = state.inner.lock().await;
+    // Keep the pending password token when runtime setup fails.
+    let client = inner
+        .runtime_for(app, settings, account.api_id)
+        .await?
+        .client
+        .clone();
     let token = match inner.pending.take() {
         Some(PendingLogin::Password { token }) => token,
         Some(pending @ PendingLogin::Code { .. }) => {
@@ -670,11 +676,6 @@ pub async fn telegram_submit_password(
         }
         None => return Err("请先发送验证码并输入收到的验证码。".into()),
     };
-    let client = inner
-        .runtime_for(app, settings, account.api_id)
-        .await?
-        .client
-        .clone();
     match client
         .check_password(token, input.password.as_bytes())
         .await
@@ -756,7 +757,6 @@ pub async fn telegram_logout(
         runtime.stop().await;
     }
     inner.pending = None;
-    drop(inner);
     let mut remove_error: Option<String> = None;
     for name in [
         ACCOUNT_FILE,
@@ -775,8 +775,16 @@ pub async fn telegram_logout(
             }
         }
     }
+    // Keep the lock until the old session files are removed: a concurrent
+    // login must not create files that this logout then deletes.
+    drop(inner);
     let mut result = current_status(app, state, settings).await?;
-    result.error = remove_error.or(warning);
+    result.error = match (remove_error, warning) {
+        (Some(remove), Some(remote)) => Some(format!("{remove}；{remote}")),
+        (Some(remove), None) => Some(remove),
+        (None, Some(remote)) => Some(remote),
+        (None, None) => None,
+    };
     Ok(result)
 }
 
@@ -847,7 +855,7 @@ pub(crate) async fn lookup_message(
         Err(ClientAccessError::Failed(error)) => return TelegramLookup::Failed(error),
     };
     match fetch_message_result(&client, input).await {
-        Ok(result) => TelegramLookup::Resolved(result),
+        Ok(result) => TelegramLookup::Resolved(Box::new(result)),
         Err(error) => TelegramLookup::Failed(error),
     }
 }
@@ -998,7 +1006,7 @@ async fn cover_data_url(client: &Client, media: &Media) -> Option<String> {
                 && !matches!(thumb, PhotoSize::Empty(_) | PhotoSize::Path(_))
         })
         .collect();
-    candidates.sort_by(|a, b| b.size().cmp(&a.size()));
+    candidates.sort_by_key(|thumb| std::cmp::Reverse(thumb.size()));
     for thumb in candidates.into_iter().take(5) {
         let Some(bytes) = small_thumb_bytes(client, &thumb).await else {
             continue;
@@ -1199,8 +1207,10 @@ mod tests {
         );
         assert!(normalize_proxy_url("http://127.0.0.1:7890").is_err());
         assert!(normalize_proxy_url("socks5://127.0.0.1").is_err());
-        let mut settings = AppSettings::default();
-        settings.proxy_mode = "off".into();
+        let mut settings = AppSettings {
+            proxy_mode: "off".into(),
+            ..Default::default()
+        };
         assert_eq!(telegram_proxy(&settings).unwrap().0, None);
         settings
             .proxy_rules

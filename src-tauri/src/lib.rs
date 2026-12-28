@@ -429,7 +429,7 @@ async fn resolve_url(
     let cookie_jars = x::cookie_jars(&app);
     if telegram::parse_message_link(&input).is_some() {
         match telegram::lookup_message(&app, &state, &settings, &input).await {
-            telegram::TelegramLookup::Resolved(result) => return Ok(result),
+            telegram::TelegramLookup::Resolved(result) => return Ok(*result),
             telegram::TelegramLookup::NotConfigured => {}
             telegram::TelegramLookup::NotAuthorized => {
                 let mut result = resolver::resolve(&input, &settings, &cookie_jars).await?;
