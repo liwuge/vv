@@ -57,6 +57,8 @@ export function matchesQuick(item: MediaItem, quick: QuickView, downloadingIds: 
       return downloadingIds.has(item.id)
     case 'untagged':
       return item.tags.length === 0
+    case 'hidden':
+      return Boolean(item.hidden)
     case 'all':
     default:
       return true
@@ -149,7 +151,7 @@ export function computeQuickCounts(
   filters: LibraryFilters,
   downloadingIds: ReadonlySet<string>,
 ): Record<QuickView, number> {
-  const quickViews: QuickView[] = ['all', 'recent', 'favorites', 'playable', 'local', 'downloading', 'untagged']
+  const quickViews: QuickView[] = ['all', 'recent', 'favorites', 'playable', 'local', 'downloading', 'untagged', 'hidden']
   const counts: Record<QuickView, number> = {
     all: 0,
     recent: 0,
@@ -158,6 +160,7 @@ export function computeQuickCounts(
     local: 0,
     downloading: 0,
     untagged: 0,
+    hidden: 0,
   }
   for (const item of items) {
     if (!matchesBase(item, filters, downloadingIds, null, false)) continue
@@ -223,6 +226,7 @@ export const QUICK_META: Record<QuickView, { label: string; emptyTitle: string; 
   local: { label: '本地已下载', emptyTitle: '还没有本地文件', emptyHint: '在任意项目上点击下载，完成后即可离线播放。' },
   downloading: { label: '下载中', emptyTitle: '当前没有下载任务', emptyHint: '打开下载队列可查看最近任务，回到资料库可继续添加。' },
   untagged: { label: '未加标签', emptyTitle: '所有项目都已有标签', emptyHint: '继续整理，或切换其他视图浏览资料库。' },
+  hidden: { label: '已隐藏', emptyTitle: '还没有隐藏项目', emptyHint: '解锁隐藏锁后，在卡片或详情页点击“隐藏”即可把项目收进这里。' },
 }
 
 export const SORT_OPTIONS: { label: string; value: SortKey }[] = [

@@ -2,7 +2,7 @@ export const SOURCE_IDS = ['x', 'instagram', 'ytdlp', 'telegram', 'missav', 'mag
 
 export type SourceId = (typeof SOURCE_IDS)[number]
 
-export type QuickView = 'all' | 'recent' | 'favorites' | 'playable' | 'local' | 'downloading' | 'untagged'
+export type QuickView = 'all' | 'recent' | 'favorites' | 'playable' | 'local' | 'downloading' | 'untagged' | 'hidden'
 
 export type SortKey = 'recent' | 'viewed' | 'title' | 'year' | 'duration'
 export type SortDirection = 'asc' | 'desc'

@@ -348,6 +348,24 @@ describe('hidden items as a property of the unified catalog', () => {
     expect(ui.filters.quick).toBe('all')
   })
 
+  it('offers the hidden quick filter after unlocking and clears its result when locked again', async () => {
+    const hidden = useHiddenStore()
+    const ui = useUiStore()
+    mockBackend.hiddenVaultLock.mockResolvedValue(lockedStatus)
+    hidden.unlocked = true
+    hidden.items = [hiddenItem]
+    ui.setQuick('hidden')
+    expect(ui.filters.quick).toBe('hidden')
+    expect(ui.filteredItems.map((item) => item.id)).toEqual(['item-hidden'])
+    expect(ui.quickCounts.hidden).toBe(1)
+    expect(ui.anyFilter).toBe(true)
+
+    await hidden.lockNow()
+    expect(ui.filters.quick).toBe('hidden')
+    expect(ui.filteredItems).toEqual([])
+    expect(ui.quickCounts.hidden).toBe(0)
+  })
+
   it('removes hidden items from the same catalog when the hidden lock is engaged', async () => {
     const hidden = useHiddenStore()
     const ui = useUiStore()

@@ -30,6 +30,7 @@ import {
 import { formatBytes, formatDuration, formatDurationInput, parseDurationInput, splitList, truncate } from '@/lib/utils'
 import { isLegacyDemoItem } from '@/lib/legacySamples'
 import type { ItemDraft } from '@/lib/sources'
+import type { MediaItem } from '@/lib/types'
 
 const HASH = '0123456789abcdef0123456789abcdef01234567'
 const MAGNET = `magnet:?xt=urn:btih:${HASH}&dn=${encodeURIComponent('海边的风 1080p')}&tr=${encodeURIComponent('udp://tracker.example:80/announce')}`
@@ -428,6 +429,16 @@ describe('library filtering, sorting and counts', () => {
     const filters = { ...createDefaultFilters(), quick: 'downloading' as const }
     expect(filterItems(items, filters, new Set(['local-1']))).toHaveLength(1)
     expect(filterItems(items, filters, new Set())).toHaveLength(0)
+  })
+
+  it('filters hidden items into the hidden view and counts that view independently', () => {
+    const hiddenItem: MediaItem = { ...items[0]!, id: 'hidden-1', hidden: true }
+    const all = [...items, hiddenItem]
+    const filters = { ...createDefaultFilters(), quick: 'hidden' as const }
+    expect(hasAnyFilter(filters)).toBe(true)
+    expect(filterItems(all, filters, new Set()).map((entry) => entry.id)).toEqual(['hidden-1'])
+    expect(computeQuickCounts(all, createDefaultFilters(), new Set())).toMatchObject({ all: 4, hidden: 1 })
+    expect(computeQuickCounts(all, filters, new Set())).toMatchObject({ hidden: 1 })
   })
 
   it('treats a direct video URL as playable without mistaking a magnet task for a stream', () => {

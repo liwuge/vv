@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import {
   CircleAlert,
   Clapperboard,
+  EyeOff,
   SearchX,
 } from '@lucide/vue'
 import { useUiStore } from '@/stores/ui'
@@ -47,6 +48,7 @@ const toast = useToastStore()
 const hidden = useHiddenStore()
 const viewer = useViewerStore()
 const readonly = computed(() => ui.backendKind === 'remote')
+const hiddenFilterLocked = computed(() => ui.filters.quick === 'hidden' && !hidden.unlocked)
 
 const skeletonCards = Array.from({ length: 8 }, (_, index) => index)
 const activityEvents = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart', 'focusin'] as const
@@ -56,6 +58,15 @@ let workspaceStarted = false
 
 function openImportFromEmpty(): void {
   ui.openImport('')
+}
+
+function handleFilteredEmptyAction(): void {
+  if (hiddenFilterLocked.value) {
+    void hidden.open()
+    return
+  }
+  if (ui.anyFilter) ui.clearAllFilters()
+  else openImportFromEmpty()
 }
 
 async function startWorkspace(): Promise<void> {
@@ -207,7 +218,7 @@ onBeforeUnmount(() => {
 
             <!-- Truly empty library: guide toward the primary action. -->
             <EmptyState
-              v-else-if="ui.catalogItems.length === 0"
+              v-else-if="ui.catalogItems.length === 0 && !hiddenFilterLocked"
               :icon="Clapperboard"
               title="资料库还是空的"
               :action-label="readonly ? '' : '导入第一个链接'"
@@ -218,10 +229,10 @@ onBeforeUnmount(() => {
             <!-- Non-empty library but no matching records. -->
             <EmptyState
               v-else-if="ui.filteredItems.length === 0"
-              :icon="SearchX"
-              title="没有符合条件的项目"
-              :action-label="ui.anyFilter ? '清除全部筛选' : readonly ? '' : '导入链接'"
-              @action="ui.anyFilter ? ui.clearAllFilters() : openImportFromEmpty()"
+              :icon="hiddenFilterLocked ? EyeOff : SearchX"
+              :title="hiddenFilterLocked ? '隐藏项目已锁定' : '没有符合条件的项目'"
+              :action-label="hiddenFilterLocked ? '解锁隐藏项目' : ui.anyFilter ? '清除全部筛选' : readonly ? '' : '导入链接'"
+              @action="handleFilteredEmptyAction"
             >
             </EmptyState>
 

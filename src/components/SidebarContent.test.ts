@@ -17,6 +17,7 @@ const backend = vi.hoisted(() => ({
   removeDownload: vi.fn(),
   subscribeDownloads: vi.fn(),
   deleteLocalFile: vi.fn(),
+  hiddenVaultStatus: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
@@ -26,6 +27,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
+import { useHiddenStore } from '@/stores/hidden'
 
 function makeItem(id: string, tags: string[]): MediaItem {
   return createMediaItem({
@@ -76,6 +78,7 @@ beforeEach(async () => {
   ])
   backend.saveLibrary.mockResolvedValue(undefined)
   backend.loadSettings.mockResolvedValue(null)
+  backend.hiddenVaultStatus.mockResolvedValue({ configured: true, unlocked: false })
   await useLibraryStore().init()
   await useSettingsStore().init()
   useToastStore()
@@ -130,7 +133,23 @@ describe('sidebar tag management entry points', () => {
 
     expect(document.querySelector('[data-vv-add-tag]')).toBeNull()
     expect(document.querySelectorAll('[data-vv-edit-tag]')).toHaveLength(0)
+    expect(document.querySelector('[data-vv-quick="hidden"]')).toBeNull()
     expect(document.body.textContent).toContain('ins')
     expect(document.body.textContent).toContain('日常')
+  })
+
+  it('selects the hidden quick filter and asks for the hidden password while it is locked', async () => {
+    await mountSidebar()
+    const ui = useUiStore()
+    const hidden = useHiddenStore()
+    const filterButton = document.querySelector<HTMLButtonElement>('[data-vv-quick="hidden"]')
+    expect(filterButton).not.toBeNull()
+    expect(filterButton?.textContent).toContain('已隐藏')
+
+    click(filterButton)
+    await settle()
+    expect(ui.filters.quick).toBe('hidden')
+    expect(hidden.dialog).toBe('unlock')
+    expect(backend.hiddenVaultStatus).toHaveBeenCalledTimes(1)
   })
 })

@@ -51,9 +51,13 @@ const quickEntries: QuickEntry[] = [
   { id: 'local', label: '本地已下载', icon: HardDrive },
   { id: 'downloading', label: '下载中', icon: ArrowDownToLine },
   { id: 'untagged', label: '未加标签', icon: Tag },
+  { id: 'hidden', label: '已隐藏', icon: EyeOff },
 ]
 const visibleQuickEntries = computed(() =>
-  readonly ? quickEntries.filter((entry) => entry.id !== 'local' && entry.id !== 'downloading') : quickEntries,
+  quickEntries.filter((entry) => {
+    if (entry.id === 'hidden' && (DEMO_MODE || readonly)) return false
+    return !(readonly && (entry.id === 'local' || entry.id === 'downloading'))
+  }),
 )
 
 function quickCount(id: QuickView): number {
@@ -63,6 +67,11 @@ function quickCount(id: QuickView): number {
 
 function isQuickActive(id: QuickView): boolean {
   return ui.filters.quick === id
+}
+
+function selectQuick(id: QuickView): void {
+  ui.setQuick(id)
+  if (id === 'hidden' && !hidden.unlocked) void hidden.open()
 }
 
 /** Unlock the hidden property, or lock it again to remove hidden items from the catalog. */
@@ -161,7 +170,8 @@ function toggleFold(key: FoldKey): void {
                 : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/55 hover:text-sidebar-accent-foreground'
             "
             :aria-current="isQuickActive(entry.id) ? 'page' : undefined"
-            @click="ui.setQuick(entry.id)"
+            :data-vv-quick="entry.id"
+            @click="selectQuick(entry.id)"
           >
             <component
               :is="entry.icon"
