@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,9 +8,15 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 const CACHE_DIR_NAME: &str = "vv-media-cache";
-const MAX_MEDIA_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MEDIA_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MEDIA_CACHE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_MEDIA_CACHE_ENTRIES: usize = 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const EXTENSIONS: [&str; 7] = ["jpg", "png", "webp", "gif", "avif", "bmp", "svg"];
+
+// Serialize publishing and clearing so one operation cannot delete a file
+// that another operation has just chosen as its final cache entry.
+static CACHE_MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +233,7 @@ async fn directory_stats(dir: &Path) -> Result<MediaCacheStats, String> {
 }
 
 async fn clear_directory(dir: &Path) -> Result<MediaCacheStats, String> {
+    let _mutation = CACHE_MUTATION.lock().await;
     match tokio::fs::read_dir(dir).await {
         Ok(mut entries) => loop {
             let entry = entries
@@ -235,6 +242,12 @@ async fn clear_directory(dir: &Path) -> Result<MediaCacheStats, String> {
                 .map_err(|error| format!("无法读取媒体缓存目录：{error}"))?;
             let Some(entry) = entry else { break };
             let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Leave hidden/in-progress temporary files to their owners. A
+            // completed download will publish and be quota-checked afterwards.
+            if name.starts_with('.') || name.ends_with(".part") {
+                continue;
+            }
             let metadata = match tokio::fs::symlink_metadata(&path).await {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -261,6 +274,67 @@ async fn clear_directory(dir: &Path) -> Result<MediaCacheStats, String> {
         Err(error) => return Err(format!("无法读取媒体缓存目录：{error}")),
     }
     directory_stats(dir).await
+}
+
+/// Evict the oldest regular cache files until both cache quotas are satisfied.
+/// Hidden and `.part` files never count as entries and are never removed here.
+async fn prune_directory(
+    dir: &Path,
+    max_bytes: u64,
+    max_entries: usize,
+    protect: Option<&Path>,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法读取媒体缓存目录：{error}")),
+    };
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("无法读取媒体缓存目录：{error}"))?
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.ends_with(".part") {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("无法读取媒体缓存：{error}")),
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        files.push((modified, path, metadata.len()));
+    }
+
+    let mut total_bytes: u64 = files.iter().map(|(_, _, bytes)| *bytes).sum();
+    let mut total_entries = files.len();
+    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    for (_, path, bytes) in files {
+        if total_bytes <= max_bytes && total_entries <= max_entries {
+            break;
+        }
+        if protect.is_some_and(|protected| protected == path) {
+            continue;
+        }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {
+                total_bytes = total_bytes.saturating_sub(bytes);
+                total_entries = total_entries.saturating_sub(1);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                total_bytes = total_bytes.saturating_sub(bytes);
+                total_entries = total_entries.saturating_sub(1);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -324,7 +398,7 @@ pub async fn media_cache_fetch(
     }
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_MEDIA_CACHE_BYTES)
+        .is_some_and(|length| length > MAX_MEDIA_ENTRY_BYTES)
     {
         return Err("无法下载封面：图片文件过大（超过 64 MiB 限制）。".into());
     }
@@ -348,6 +422,20 @@ pub async fn media_cache_fetch(
         return Err(format!("无法下载封面：{error}"));
     }
     let final_path = dir.join(format!("{hash}.{extension}"));
+    let _mutation = CACHE_MUTATION.lock().await;
+    // Another fetch for the same URL may have published while this response
+    // was downloading. Reuse its entry and discard our temporary copy.
+    match find_cached(&dir, normalized).await {
+        Ok(Some(existing)) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Ok(existing);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(format!("无法下载封面：{error}"));
+        }
+    }
     if let Err(error) = tokio::fs::rename(&temp_path, &final_path).await {
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err(format!("无法下载封面：保存缓存文件失败：{error}"));
@@ -355,6 +443,15 @@ pub async fn media_cache_fetch(
     let metadata = tokio::fs::metadata(&final_path)
         .await
         .map_err(|error| format!("无法下载封面：无法读取缓存文件：{error}"))?;
+    // The requested cover itself is always kept. Older files are best-effort
+    // evicted; a cleanup failure must not turn a successful download into an error.
+    let _ = prune_directory(
+        &dir,
+        MAX_MEDIA_CACHE_TOTAL_BYTES,
+        MAX_MEDIA_CACHE_ENTRIES,
+        Some(&final_path),
+    )
+    .await;
     Ok(MediaCacheEntry {
         url: normalized.to_string(),
         path: final_path.to_string_lossy().into_owned(),
@@ -377,7 +474,7 @@ async fn download_body(mut response: reqwest::Response, temp_path: &Path) -> Res
             continue;
         }
         let next = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-        if next > MAX_MEDIA_CACHE_BYTES {
+        if next > MAX_MEDIA_ENTRY_BYTES {
             return Err("图片文件过大（超过 64 MiB 限制）。".into());
         }
         file.write_all(&chunk)
@@ -537,5 +634,48 @@ mod tests {
         tokio::fs::remove_dir_all(&dir).await.unwrap();
         let missing = directory_stats(&dir).await.unwrap();
         assert_eq!((missing.count, missing.bytes), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn cache_pruning_evicts_oldest_files_and_keeps_the_new_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "vv-media-cache-prune-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let old = dir.join("old.jpg");
+        let current = dir.join("current.jpg");
+        let temp = dir.join("pending.jpg.part");
+        let hidden = dir.join(".keep");
+        tokio::fs::write(&old, vec![1u8; 10]).await.unwrap();
+        tokio::fs::write(&current, vec![2u8; 10]).await.unwrap();
+        tokio::fs::write(&temp, vec![3u8; 10]).await.unwrap();
+        tokio::fs::write(&hidden, vec![4u8; 10]).await.unwrap();
+        let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(epoch)
+            .unwrap();
+        std::fs::File::open(&current)
+            .unwrap()
+            .set_modified(epoch + Duration::from_secs(10))
+            .unwrap();
+
+        prune_directory(&dir, 10, 1, Some(&current)).await.unwrap();
+        assert!(!old.exists());
+        assert!(current.exists());
+        assert!(temp.exists());
+        assert!(hidden.exists());
+
+        // Even when the protected entry alone exceeds the budget it survives.
+        prune_directory(&dir, 5, 0, Some(&current)).await.unwrap();
+        assert!(current.exists());
+
+        // Without a protected entry the quota removes the remaining regular file.
+        prune_directory(&dir, 5, 0, None).await.unwrap();
+        assert!(!current.exists());
+        assert!(temp.exists());
+        assert!(hidden.exists());
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 }

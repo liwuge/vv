@@ -1,7 +1,7 @@
 import type { MediaItem, SourceId } from '@/lib/types'
 
 /** 仅 http(s) 图片可以写入本地媒体缓存。 */
-export function isCacheableMediaUrl(url: string | null | undefined): boolean {
+export function isCacheableMediaUrl(url: string | null | undefined): url is string {
   return Boolean(url && /^https?:\/\//i.test(url.trim()))
 }
 
@@ -13,7 +13,7 @@ export function collectMediaCacheUrls(
   const candidates = [item.coverUrl, ...(item.images ?? [])]
   for (const raw of candidates) {
     if (!isCacheableMediaUrl(raw)) continue
-    const url = raw!.trim()
+    const url = raw.trim()
     if (!result.includes(url)) result.push(url)
   }
   return result
