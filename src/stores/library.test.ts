@@ -114,6 +114,13 @@ describe('library store persistence', () => {
     expect(library.loaded).toBe(true)
     expect(library.storageError).toContain('有效的 JSON')
     expect(mockBackend.saveLibrary).not.toHaveBeenCalled()
+
+    // Editing in-memory state after a failed read must not overwrite the
+    // unreadable file with an empty/partial snapshot.
+    library.updateItem('item-a', { favorite: true })
+    library.markViewed('item-a')
+    await library.flush()
+    expect(mockBackend.saveLibrary).not.toHaveBeenCalled()
   })
 
   it('serializes writes so an older snapshot cannot finish after a newer one', async () => {

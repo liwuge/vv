@@ -961,14 +961,39 @@ fn replace_database_from_file(db_path: &Path, source: &Path) -> Result<(), Strin
     Ok(())
 }
 
+fn replace_and_validate_database(
+    db_path: &Path,
+    source: &Path,
+    safety_backup_name: &str,
+) -> Result<(i64, i64), String> {
+    let attempt = (|| -> Result<(i64, i64), String> {
+        replace_database_from_file(db_path, source)?;
+        let conn = connect(db_path)?;
+        validate_database_conn(&conn)?;
+        count_rows(&conn)
+    })();
+    match attempt {
+        Ok(counts) => Ok(counts),
+        Err(error) => {
+            let safety_path = backup_directory(db_path)?.join(safety_backup_name);
+            match replace_database_from_file(db_path, &safety_path) {
+                Ok(()) => Err(format!(
+                    "{error}；已自动回滚到操作前的数据（安全备份：{safety_backup_name}）"
+                )),
+                Err(rollback_error) => Err(format!(
+                    "{error}；自动回滚失败：{rollback_error}（安全备份：{safety_backup_name}）"
+                )),
+            }
+        }
+    }
+}
+
 pub fn restore_backup(db_path: &Path, backup_name: &str) -> Result<RestoreResult, String> {
     let backup_path = validate_backup_name(db_path, backup_name)?;
     validate_database_file(&backup_path).map_err(|error| format!("无法恢复备份：{error}"))?;
     let safety = create_backup_with_label(db_path, "before-restore")?;
-    replace_database_from_file(db_path, &backup_path)?;
-    let conn = connect(db_path)?;
-    validate_database_conn(&conn)?;
-    let (library_count, download_count) = count_rows(&conn)?;
+    let (library_count, download_count) =
+        replace_and_validate_database(db_path, &backup_path, &safety.name)?;
     Ok(RestoreResult {
         backup_name: backup_name.to_string(),
         safety_backup_name: Some(safety.name),
@@ -1160,10 +1185,8 @@ pub fn import_sql(db_path: &Path, sql_path: &Path) -> Result<SqlImportResult, St
             .map_err(|error| format!("SQL 文件不是有效的 VV 备份：{error}"))?;
         drop(conn);
         let safety = create_backup_with_label(db_path, "before-import")?;
-        replace_database_from_file(db_path, &temp)?;
-        let conn = connect(db_path)?;
-        validate_database_conn(&conn)?;
-        let (library_count, download_count) = count_rows(&conn)?;
+        let (library_count, download_count) =
+            replace_and_validate_database(db_path, &temp, &safety.name)?;
         Ok(SqlImportResult {
             safety_backup_name: Some(safety.name),
             library_count,

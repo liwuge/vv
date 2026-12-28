@@ -30,6 +30,11 @@ use tauri_plugin_dialog::DialogExt;
 pub use network::NetworkInfo;
 pub use x::InstagramCookieStatus;
 
+// Library and settings writes send whole in-memory snapshots. Serialize them
+// with backup restore/import so a snapshot captured before the replacement
+// cannot silently overwrite the newly restored database afterwards.
+static DATABASE_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) fn database_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(data_dir(app)?.join(db::DB_FILE))
 }
@@ -42,6 +47,7 @@ pub(crate) async fn read_settings(app: &AppHandle) -> Result<AppSettings, String
 }
 
 pub(crate) async fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let mut settings = settings.clone();
     settings.auto_lock_minutes = access::normalize_auto_lock_minutes(settings.auto_lock_minutes);
     let path = database_path(app)?;
@@ -60,6 +66,7 @@ async fn load_library(app: AppHandle) -> Result<Option<Vec<MediaItem>>, String> 
 
 #[tauri::command]
 async fn save_library(app: AppHandle, items: Vec<MediaItem>) -> Result<(), String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let path = database_path(&app)?;
     tokio::task::spawn_blocking(move || db::save_library(&path, &items))
         .await
@@ -109,6 +116,7 @@ async fn database_list_backups(app: AppHandle) -> Result<Vec<db::BackupInfo>, St
 
 #[tauri::command]
 async fn database_create_backup(app: AppHandle) -> Result<db::BackupInfo, String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let path = database_path(&app)?;
     tokio::task::spawn_blocking(move || db::create_backup(&path))
         .await
@@ -117,6 +125,7 @@ async fn database_create_backup(app: AppHandle) -> Result<db::BackupInfo, String
 
 #[tauri::command]
 async fn database_delete_backup(app: AppHandle, name: String) -> Result<(), String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let path = database_path(&app)?;
     tokio::task::spawn_blocking(move || db::delete_backup(&path, &name))
         .await
@@ -128,6 +137,7 @@ async fn database_restore_backup(
     app: AppHandle,
     name: String,
 ) -> Result<db::RestoreResult, String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     if app.state::<DownloadState>().has_running_downloads().await {
         return Err("当前有下载任务正在进行，请等待完成或取消后再恢复备份。".into());
     }
@@ -168,6 +178,7 @@ async fn export_sql_file(app: AppHandle) -> Result<Option<db::SqlExportResult>, 
         target.set_extension("sql");
     }
     let path = database_path(&app)?;
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let exported = tokio::task::spawn_blocking(move || db::export_sql(&path, &target))
         .await
         .map_err(|error| format!("导出 SQL 数据时任务异常：{error}"))??;
@@ -190,6 +201,7 @@ async fn import_sql_file(app: AppHandle) -> Result<Option<db::SqlImportResult>, 
     let sql_path = selected
         .into_path()
         .map_err(|error| format!("无法使用所选 SQL 文件：{error}"))?;
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     if app.state::<DownloadState>().has_running_downloads().await {
         return Err("当前有下载任务正在进行，请等待完成或取消后再导入数据。".into());
     }
@@ -212,6 +224,7 @@ fn access_has_password(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 async fn access_setup(app: AppHandle, password: String) -> Result<(), String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let path = access_path(&app)?;
     tokio::task::spawn_blocking(move || access::setup(&path, &password))
         .await
@@ -233,14 +246,15 @@ async fn access_change_password(
     current_password: String,
     new_password: String,
 ) -> Result<(), String> {
+    let _guard = DATABASE_WRITE_LOCK.lock().await;
     let path = access_path(&app)?;
-    let changed = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         access::change_password(&path, &current_password, &new_password)
     })
     .await
     .map_err(|error| format!("修改访问密码时任务异常：{error}"))??;
     lan_state.clear_sessions().await;
-    Ok(changed)
+    Ok(())
 }
 
 #[tauri::command]
@@ -867,5 +881,5 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building vv")
-        .run(|app_handle, event| tray::handle_run_event(app_handle, event));
+        .run(tray::handle_run_event);
 }

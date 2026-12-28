@@ -752,7 +752,7 @@ fn invalid_or_unsafe_sql_is_rejected_without_replacing_current_data() {
     assert!(error.contains("版本不受支持（3）"));
     assert_current("version");
 
-    let missing_fields = format!("PRAGMA user_version = 1;\nCREATE TABLE library (id TEXT);\n");
+    let missing_fields = "PRAGMA user_version = 1;\nCREATE TABLE library (id TEXT);\n";
     fs::write(&sql_path, missing_fields).unwrap();
     let error = import_sql(&db, &sql_path).unwrap_err();
     assert!(error.contains("缺少数据表") || error.contains("缺少字段"));
@@ -789,5 +789,26 @@ fn invalid_or_unsafe_sql_is_rejected_without_replacing_current_data() {
     assert!(
         leftovers.is_empty(),
         "temporary import files left behind: {leftovers:?}"
+    );
+}
+
+#[test]
+fn failed_live_database_replacement_restores_the_safety_backup() {
+    let tmp = TempDir::new("restore-rollback");
+    let db = tmp.database();
+    let items = vec![sample_item("before")];
+    save_library(&db, &items).unwrap();
+    let safety = create_backup_with_label(&db, "before-restore").unwrap();
+    // Make a second change after the safety snapshot so the rollback is
+    // observable, then attempt a replacement from a corrupt source file.
+    save_library(&db, &[sample_item("after-safety")]).unwrap();
+    let corrupt = tmp.0.join("corrupt.sqlite3");
+    fs::write(&corrupt, b"not a sqlite database").unwrap();
+    let error = replace_and_validate_database(&db, &corrupt, &safety.name).unwrap_err();
+    assert!(error.contains("已自动回滚到操作前的数据"), "{error}");
+    assert!(error.contains(&safety.name), "{error}");
+    assert_eq!(
+        json_value(&load_library(&db).unwrap().unwrap()),
+        json_value(&items)
     );
 }

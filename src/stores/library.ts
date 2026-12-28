@@ -13,6 +13,7 @@ export const useLibraryStore = defineStore('library', () => {
   const items = ref<MediaItem[]>([])
   const loaded = ref(false)
   const loading = ref(false)
+  const loadFailed = ref(false)
   const storageError = ref('')
   const backend = getBackend()
 
@@ -20,7 +21,9 @@ export const useLibraryStore = defineStore('library', () => {
   let pendingPersist: Promise<void> = Promise.resolve()
 
   function persist(): Promise<void> {
-    if (backend.kind === 'remote') return pendingPersist
+    // A failed read leaves storage untouched: writing a partial or empty
+    // snapshot here would permanently overwrite the user's recoverable data.
+    if (backend.kind === 'remote' || loadFailed.value) return pendingPersist
     const snapshot = JSON.parse(JSON.stringify(items.value)) as MediaItem[]
     // Serialize writes: a slower earlier IPC call must never finish after a
     // newer one and replace the latest library on disk.
@@ -69,6 +72,7 @@ export const useLibraryStore = defineStore('library', () => {
           }
         }
       } catch (error) {
+        loadFailed.value = true
         storageError.value = error instanceof Error ? error.message : '读取资料库失败'
         items.value = []
       } finally {
@@ -185,7 +189,7 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function markViewed(id: string): void {
-    if (backend.kind === 'remote') return
+    if (backend.kind === 'remote' || loadFailed.value) return
     const target = getItem(id)
     if (!target) return
     target.lastViewedAt = new Date().toISOString()
