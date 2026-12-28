@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::Datelike;
@@ -65,6 +66,12 @@ fn host_matches(host: &str, base: &str) -> bool {
     host == base || host.ends_with(&format!(".{base}"))
 }
 const X_METADATA_USER_AGENT: &str = concat!("vv/", env!("CARGO_PKG_VERSION"));
+
+static META_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid"));
+static MEDIA_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<(?:video|source)\b[^>]*>").expect("media tag regex is valid")
+});
 
 #[derive(Debug, Clone)]
 pub struct MagnetInfo {
@@ -576,6 +583,22 @@ fn push_unique_tag(tags: &mut Vec<String>, tag: &str) {
 }
 
 fn x_status_id(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let allowed_host = [
+        "x.com",
+        "twitter.com",
+        "fxtwitter.com",
+        "vxtwitter.com",
+        "fixupx.com",
+    ]
+    .iter()
+    .any(|base| host == *base || host.ends_with(&format!(".{base}")));
+    if !allowed_host {
+        return None;
+    }
     let segments: Vec<&str> = url
         .path_segments()?
         .filter(|segment| !segment.is_empty())
@@ -630,29 +653,36 @@ fn telegram_message_target(url: &Url) -> Option<(String, String)> {
 }
 
 fn telegram_preview_error(html: &str) -> Option<String> {
-    let regex = Regex::new(
-        r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_error\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
-    )
-    .expect("Telegram preview error regex is valid");
-    regex
+    static PREVIEW_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_error\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
+        )
+        .expect("Telegram preview error regex is valid")
+    });
+    PREVIEW_ERROR_RE
         .captures(html)
         .map(|captures| telegram_html_text(&captures[1]))
         .filter(|message| !message.is_empty())
 }
 
 fn telegram_html_text(fragment: &str) -> String {
-    let breaks = Regex::new(r"(?is)<br\b[^>]*>|</?(?:p|div|blockquote)\b[^>]*>")
-        .expect("Telegram line break regex is valid");
-    let spaced = breaks.replace_all(fragment, " ");
-    let tags = Regex::new(r"(?is)<[^>]+>").expect("Telegram tag regex is valid");
-    let stripped = tags.replace_all(&spaced, "");
+    static LINE_BREAK_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<br\b[^>]*>|</?(?:p|div|blockquote)\b[^>]*>")
+            .expect("Telegram line break regex is valid")
+    });
+    static TAG_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("Telegram tag regex is valid"));
+    let spaced = LINE_BREAK_RE.replace_all(fragment, " ");
+    let stripped = TAG_RE.replace_all(&spaced, "");
     clean_text(&stripped)
 }
 
 fn telegram_style_url(style: &str) -> Option<String> {
-    let regex = Regex::new(r#"(?is)background-image\s*:\s*url\(\s*['"]?([^'")]+?)['"]?\s*\)"#)
-        .expect("Telegram background URL regex is valid");
-    regex
+    static BACKGROUND_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)background-image\s*:\s*url\(\s*['"]?([^'")]+?)['"]?\s*\)"#)
+            .expect("Telegram background URL regex is valid")
+    });
+    BACKGROUND_URL_RE
         .captures(style)
         .and_then(|captures| captures.get(1))
         .map(|value| clean_text(value.as_str()))
@@ -660,10 +690,11 @@ fn telegram_style_url(style: &str) -> Option<String> {
 }
 
 fn telegram_message_block<'a>(html: &'a str, target: &str) -> Option<&'a str> {
-    let tag_re = Regex::new(r"(?is)<div\b[^>]*>").expect("Telegram div regex is valid");
+    static DIV_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<div\b[^>]*>").expect("Telegram div regex is valid"));
     let mut starts: Vec<usize> = Vec::new();
     let mut matched: Option<usize> = None;
-    for found in tag_re.find_iter(html) {
+    for found in DIV_RE.find_iter(html) {
         let tag = found.as_str();
         if !tag.contains("tgme_widget_message") {
             continue;
@@ -695,30 +726,35 @@ fn telegram_message_block<'a>(html: &'a str, target: &str) -> Option<&'a str> {
 }
 
 fn telegram_message_text(block: &str) -> Option<String> {
-    let regex = Regex::new(
-        r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_text\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
-    )
-    .expect("Telegram text regex is valid");
-    regex
+    static MESSAGE_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_text\b[^"']*["'][^>]*>(.*?)</div\s*>"#,
+        )
+        .expect("Telegram text regex is valid")
+    });
+    MESSAGE_TEXT_RE
         .captures(block)
         .map(|captures| telegram_html_text(&captures[1]))
         .filter(|text| !text.is_empty())
 }
 
 fn telegram_owner_name(block: &str) -> Option<String> {
-    let regex = Regex::new(
-        r#"(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_owner_name\b[^"']*["'][^>]*>(.*?)</a\s*>"#,
-    )
-    .expect("Telegram owner regex is valid");
-    regex
+    static OWNER_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_owner_name\b[^"']*["'][^>]*>(.*?)</a\s*>"#,
+        )
+        .expect("Telegram owner regex is valid")
+    });
+    OWNER_NAME_RE
         .captures(block)
         .map(|captures| telegram_html_text(&captures[1]))
         .filter(|name| !name.is_empty())
 }
 
 fn telegram_message_datetime(block: &str) -> Option<String> {
-    let tag_re = Regex::new(r"(?is)<time\b[^>]*>").expect("Telegram time regex is valid");
-    for tag in tag_re.find_iter(block) {
+    static TIME_TAG_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<time\b[^>]*>").expect("Telegram time regex is valid"));
+    for tag in TIME_TAG_RE.find_iter(block) {
         let attrs = parse_attributes(tag.as_str());
         if let Some(value) = attrs.get("datetime") {
             let value = clean_text(value);
@@ -749,11 +785,13 @@ fn telegram_duration_seconds(raw: &str) -> Option<f64> {
 }
 
 fn telegram_video_duration(block: &str) -> Option<f64> {
-    let regex = Regex::new(
-        r#"(?is)<time\b[^>]*\bclass\s*=\s*["'][^"']*\bmessage_video_duration\b[^"']*["'][^>]*>(.*?)</time\s*>"#,
-    )
-    .expect("Telegram video duration regex is valid");
-    regex
+    static VIDEO_DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<time\b[^>]*\bclass\s*=\s*["'][^"']*\bmessage_video_duration\b[^"']*["'][^>]*>(.*?)</time\s*>"#,
+        )
+        .expect("Telegram video duration regex is valid")
+    });
+    VIDEO_DURATION_RE
         .captures(block)
         .map(|captures| telegram_html_text(&captures[1]))
         .and_then(|duration| telegram_duration_seconds(&duration))
@@ -761,10 +799,8 @@ fn telegram_video_duration(block: &str) -> Option<f64> {
 }
 
 fn telegram_video_url(block: &str, base: &Url) -> Option<String> {
-    let tag_re =
-        Regex::new(r"(?is)<(?:video|source)\b[^>]*>").expect("Telegram video tag regex is valid");
     let mut fallback = None;
-    for tag in tag_re.find_iter(block) {
+    for tag in MEDIA_TAG_RE.find_iter(block) {
         let attrs = parse_attributes(tag.as_str());
         for key in ["src", "data-src"] {
             let Some(raw) = attrs.get(key) else {
@@ -783,11 +819,13 @@ fn telegram_video_url(block: &str, base: &Url) -> Option<String> {
 }
 
 fn telegram_video_thumbnail(block: &str, base: &Url) -> Option<String> {
-    let regex = Regex::new(
-        r#"(?is)<i\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_video_thumb\b[^"']*["'][^>]*>"#,
-    )
-    .expect("Telegram video thumb regex is valid");
-    let tag = regex.find(block)?.as_str();
+    static VIDEO_THUMB_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<i\b[^>]*\bclass\s*=\s*["'][^"']*\btgme_widget_message_video_thumb\b[^"']*["'][^>]*>"#,
+        )
+        .expect("Telegram video thumb regex is valid")
+    });
+    let tag = VIDEO_THUMB_RE.find(block)?.as_str();
     let attrs = parse_attributes(tag);
     let raw = attrs
         .get("style")
@@ -796,9 +834,10 @@ fn telegram_video_thumbnail(block: &str, base: &Url) -> Option<String> {
 }
 
 fn telegram_photo_urls(block: &str, base: &Url) -> Vec<String> {
-    let tag_re = Regex::new(r"(?is)<a\b[^>]*>").expect("Telegram anchor regex is valid");
+    static ANCHOR_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<a\b[^>]*>").expect("Telegram anchor regex is valid"));
     let mut images: Vec<String> = Vec::new();
-    for tag in tag_re.find_iter(block) {
+    for tag in ANCHOR_RE.find_iter(block) {
         if !tag.as_str().contains("tgme_widget_message_photo_wrap") {
             continue;
         }
@@ -950,10 +989,10 @@ async fn fetch_json_limited(client: &Client, endpoint: &str) -> Result<serde_jso
             return Err("响应内容超过大小限制".into());
         }
         let take = chunk.len().min(remaining);
-        body.extend_from_slice(&chunk[..take]);
-        if chunk.len() > remaining || body.len() >= MAX_JSON_BYTES {
+        if chunk.len() > remaining {
             return Err("响应内容超过大小限制".into());
         }
+        body.extend_from_slice(&chunk[..take]);
     }
     serde_json::from_slice(&body).map_err(|error| format!("返回内容不是有效 JSON：{error}"))
 }
@@ -1096,10 +1135,10 @@ async fn fetch_instagram_media(
             return Err("响应内容超过大小限制".into());
         }
         let take = chunk.len().min(remaining);
-        body.extend_from_slice(&chunk[..take]);
-        if chunk.len() > remaining || body.len() >= MAX_INSTAGRAM_JSON_BYTES {
+        if chunk.len() > remaining {
             return Err("响应内容超过大小限制".into());
         }
+        body.extend_from_slice(&chunk[..take]);
     }
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| {
         "Instagram 媒体接口返回的内容不是有效 JSON（可能需要登录或验证）".to_string()
@@ -1314,20 +1353,96 @@ pub(crate) fn x_title(text: &str, fallback: &str) -> String {
 }
 
 pub(crate) fn extract_hashtags(text: &str) -> Vec<String> {
-    let regex = Regex::new(r"[#＃]([\p{L}\p{N}_]+)").expect("hashtag regex is valid");
+    static HASHTAG_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[#＃]([\p{L}\p{N}_]+)").expect("hashtag regex is valid"));
     dedupe_tags(
-        regex
+        HASHTAG_RE
             .captures_iter(text)
             .filter_map(|captures| captures.get(1).map(|capture| capture.as_str().to_string())),
     )
 }
 
 fn year_from_date(raw: Option<&str>) -> Option<i64> {
+    static YEAR_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(19|20)\d{2}\b").expect("year regex is valid"));
     let value = raw?;
-    let regex = Regex::new(r"\b(19|20)\d{2}\b").ok()?;
-    regex
+    YEAR_RE
         .find(value)
         .and_then(|found| found.as_str().parse::<i64>().ok())
+}
+
+/// Collect every photo URL from a fxtwitter media object, preserving the
+/// gallery order and dropping blank or repeated entries. This mirrors
+/// x-download's `_fxtwitter_extract`: its gallery is the full `media.photos`
+/// list, with the first photo also used as the thumbnail.
+fn fx_photo_urls(media: Option<&serde_json::Value>) -> Vec<String> {
+    let mut images = Vec::new();
+    let Some(photos) = media
+        .and_then(|media| media.get("photos"))
+        .and_then(|photos| photos.as_array())
+    else {
+        return images;
+    };
+    for photo in photos {
+        if let Some(url) = photo.get("url").and_then(|value| value.as_str()) {
+            push_unique_photo_url(&mut images, url);
+        }
+    }
+    images
+}
+
+fn push_unique_photo_url(images: &mut Vec<String>, raw: &str) {
+    let url = raw.trim();
+    if !url.is_empty() && !images.iter().any(|existing| existing == url) {
+        images.push(url.to_string());
+    }
+}
+
+fn x_post_author(author: Option<&serde_json::Value>) -> Option<String> {
+    author
+        .and_then(|author| {
+            author
+                .get("name")
+                .and_then(|value| value.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| author.get("screen_name").and_then(|value| value.as_str()))
+        })
+        .map(clean_text)
+        .filter(|name| !name.is_empty())
+}
+
+fn x_post_description(text: &str) -> Option<String> {
+    let cleaned = clean_text(text);
+    (!cleaned.is_empty()).then(|| truncate_chars(&cleaned, 2000))
+}
+
+fn fx_cover_url(images: &[String], videos: Option<&Vec<serde_json::Value>>) -> Option<String> {
+    images.first().cloned().or_else(|| {
+        videos
+            .and_then(|videos| videos.first())
+            .and_then(|video| video.get("thumbnail_url"))
+            .and_then(|value| value.as_str())
+            .filter(|url| !url.trim().is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// Fill the fields shared by every X parser and apply video URLs if present.
+fn finish_x_result(
+    mut result: ResolveResult,
+    video_url: Option<&str>,
+    duration: Option<f64>,
+) -> ResolveResult {
+    if result.description.as_deref() == Some(result.title.as_str()) {
+        result.description = None;
+    }
+    if let Some(video_url) = video_url {
+        set_media_urls(&mut result, video_url);
+    }
+    if result.duration_sec.is_none() && duration.is_some_and(|value| value > 0.0) {
+        result.duration_sec = duration;
+    }
+    result
 }
 
 fn parse_fx_tweet(
@@ -1349,102 +1464,65 @@ fn parse_fx_tweet(
         .get("text")
         .and_then(|value| value.as_str())
         .unwrap_or_default();
-    let author = tweet
-        .get("author")
-        .and_then(|author| {
-            author
-                .get("name")
-                .and_then(|value| value.as_str())
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| author.get("screen_name").and_then(|value| value.as_str()))
-        })
-        .map(clean_text)
-        .filter(|name| !name.is_empty());
+    let author = x_post_author(tweet.get("author"));
     let media = tweet.get("media");
-    let photo_items = media
-        .and_then(|media| media.get("photos"))
-        .and_then(|photos| photos.as_array());
-    let video_items = media
+    let images = fx_photo_urls(media);
+    let videos = media
         .and_then(|media| media.get("videos"))
         .and_then(|videos| videos.as_array());
-    let cover = media
-        .and_then(|media| media.get("photos"))
-        .and_then(|photos| photos.as_array())
-        .and_then(|photos| photos.first())
-        .and_then(|photo| photo.get("url"))
-        .and_then(|value| value.as_str())
-        .or_else(|| {
-            media
-                .and_then(|media| media.get("videos"))
-                .and_then(|videos| videos.as_array())
-                .and_then(|videos| videos.first())
-                .and_then(|video| video.get("thumbnail_url"))
+    let cover_url = fx_cover_url(&images, videos);
+    let video = videos.and_then(|videos| {
+        videos.iter().find_map(|video| {
+            video
+                .get("url")
                 .and_then(|value| value.as_str())
-        });
-    let video = media
-        .and_then(|media| media.get("videos"))
-        .and_then(|videos| videos.as_array())
-        .and_then(|videos| {
-            videos.iter().find_map(|video| {
-                video
-                    .get("url")
-                    .and_then(|value| value.as_str())
-                    .or_else(|| {
-                        video
-                            .get("variants")
-                            .and_then(|variants| variants.as_array())
-                            .and_then(|variants| {
-                                variants
-                                    .iter()
-                                    .filter_map(|variant| {
-                                        variant.get("url").and_then(|value| value.as_str())
-                                    })
-                                    .find(|url| is_media_url(url))
-                            })
-                    })
-            })
-        });
-    let duration = media
-        .and_then(|media| media.get("videos"))
-        .and_then(|videos| videos.as_array())
+                .or_else(|| {
+                    video
+                        .get("variants")
+                        .and_then(|variants| variants.as_array())
+                        .and_then(|variants| {
+                            variants
+                                .iter()
+                                .filter_map(|variant| {
+                                    variant.get("url").and_then(|value| value.as_str())
+                                })
+                                .find(|url| is_media_url(url))
+                        })
+                })
+        })
+    });
+    let duration = videos
         .and_then(|videos| videos.first())
         .and_then(|video| video.get("duration"))
         .and_then(|value| value.as_f64());
     let mut tags = extract_hashtags(text);
-    if photo_items.is_some_and(|photos| !photos.is_empty()) {
+    if !images.is_empty() {
         push_unique_tag(&mut tags, "图片");
     }
-    if video_items.is_some_and(|videos| !videos.is_empty()) {
+    if videos.is_some_and(|videos| !videos.is_empty()) {
         push_unique_tag(&mut tags, "视频");
     }
-    let mut result = ResolveResult {
+    let result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
         title: x_title(text, fallback_title),
         author,
-        description: (!clean_text(text).is_empty())
-            .then(|| truncate_chars(&clean_text(text), 2000)),
-        cover_url: cover.map(str::to_string),
+        description: x_post_description(text),
+        cover_url,
+        images,
         tags,
         year: year_from_date(tweet.get("created_at").and_then(|value| value.as_str())),
         ..Default::default()
     };
-    if result.description.as_deref() == Some(result.title.as_str()) {
-        result.description = None;
-    }
-    if let Some(video) = video {
-        set_media_urls(&mut result, video);
-    }
-    if result.duration_sec.is_none() && duration.is_some_and(|value| value > 0.0) {
-        result.duration_sec = duration;
-    }
-    Ok(result)
+    Ok(finish_x_result(result, video, duration))
 }
 
 /// Height encoded in a video URL such as .../vid/avc1/1920x1080/abc.mp4.
 fn fx_url_height(url: &str) -> u64 {
-    let regex = Regex::new(r"/(\d{2,5})x(\d{2,5})(?:/|$)").expect("dimension regex is valid");
-    regex
+    static DIMENSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"/(\d{2,5})x(\d{2,5})(?:/|$)").expect("dimension regex is valid")
+    });
+    DIMENSION_RE
         .captures(url)
         .and_then(|captures| captures.get(2))
         .and_then(|height| height.as_str().parse::<u64>().ok())
@@ -1471,34 +1549,13 @@ fn parse_fx_status(
         .get("text")
         .and_then(|value| value.as_str())
         .unwrap_or_default();
-    let author = status
-        .get("author")
-        .and_then(|author| {
-            author
-                .get("name")
-                .and_then(|value| value.as_str())
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| author.get("screen_name").and_then(|value| value.as_str()))
-        })
-        .map(clean_text)
-        .filter(|name| !name.is_empty());
+    let author = x_post_author(status.get("author"));
     let media = status.get("media");
-    let photos = media
-        .and_then(|media| media.get("photos"))
-        .and_then(|photos| photos.as_array());
+    let images = fx_photo_urls(media);
     let videos = media
         .and_then(|media| media.get("videos"))
         .and_then(|videos| videos.as_array());
-    let cover = photos
-        .and_then(|photos| photos.first())
-        .and_then(|photo| photo.get("url"))
-        .and_then(|value| value.as_str())
-        .or_else(|| {
-            videos
-                .and_then(|videos| videos.first())
-                .and_then(|video| video.get("thumbnail_url"))
-                .and_then(|value| value.as_str())
-        });
+    let cover_url = fx_cover_url(&images, videos);
 
     // Pick the best non-HLS mp4 across the video formats. The v2 payload often
     // omits height on individual formats, so fall back to the dimensions in the
@@ -1560,40 +1617,31 @@ fn parse_fx_status(
             }
         }
     }
-    let video_url = best.map(|(_, _, url)| url).or_else(|| hls_fallback);
+    let video_url = best.map(|(_, _, url)| url).or(hls_fallback);
     let duration = videos
         .and_then(|videos| videos.first())
         .and_then(|video| video.get("duration"))
         .and_then(|value| value.as_f64());
     let mut tags = extract_hashtags(text);
-    if photos.is_some_and(|photos| !photos.is_empty()) {
+    if !images.is_empty() {
         push_unique_tag(&mut tags, "图片");
     }
     if videos.is_some_and(|videos| !videos.is_empty()) {
         push_unique_tag(&mut tags, "视频");
     }
-    let mut result = ResolveResult {
+    let result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
         title: x_title(text, fallback_title),
         author,
-        description: (!clean_text(text).is_empty())
-            .then(|| truncate_chars(&clean_text(text), 2000)),
-        cover_url: cover.map(str::to_string),
+        description: x_post_description(text),
+        cover_url,
+        images,
         tags,
         year: year_from_date(status.get("created_at").and_then(|value| value.as_str())),
         ..Default::default()
     };
-    if result.description.as_deref() == Some(result.title.as_str()) {
-        result.description = None;
-    }
-    if let Some(video) = video_url {
-        set_media_urls(&mut result, &video);
-    }
-    if result.duration_sec.is_none() && duration.is_some_and(|value| value > 0.0) {
-        result.duration_sec = duration;
-    }
-    Ok(result)
+    Ok(finish_x_result(result, video_url.as_deref(), duration))
 }
 
 fn parse_vx_tweet(
@@ -1601,36 +1649,48 @@ fn parse_vx_tweet(
     input: &str,
     fallback_title: &str,
 ) -> Result<ResolveResult, String> {
-    let text = value
+    let tweet = value
+        .get("tweet")
+        .filter(|tweet| tweet.is_object())
+        .unwrap_or(value);
+    let text = tweet
         .get("text")
         .and_then(|value| value.as_str())
-        .or_else(|| {
-            value
-                .get("tweet")
-                .and_then(|tweet| tweet.get("text"))
-                .and_then(|value| value.as_str())
-        })
         .ok_or_else(|| {
             value
                 .get("error")
                 .and_then(|error| error.as_str())
+                .or_else(|| tweet.get("error").and_then(|error| error.as_str()))
                 .unwrap_or("响应缺少帖子字段")
                 .to_string()
         })?;
-    let author = value
+    let author = tweet
         .get("user_name")
         .and_then(|value| value.as_str())
         .filter(|name| !name.trim().is_empty())
         .or_else(|| {
-            value
+            tweet
                 .get("user_screen_name")
                 .and_then(|value| value.as_str())
         })
         .map(|name| clean_text(name.trim_start_matches('@')))
         .filter(|name| !name.is_empty());
-    let media = value
+    let media = tweet
         .get("media_extended")
         .and_then(|value| value.as_array());
+    let images = media
+        .map(|entries| {
+            let mut images = Vec::new();
+            for entry in entries {
+                if entry.get("type").and_then(|value| value.as_str()) == Some("image") {
+                    if let Some(url) = entry.get("url").and_then(|value| value.as_str()) {
+                        push_unique_photo_url(&mut images, url);
+                    }
+                }
+            }
+            images
+        })
+        .unwrap_or_default();
     let cover = media
         .and_then(|media| {
             media.iter().find_map(|entry| {
@@ -1648,7 +1708,11 @@ fn parse_vx_tweet(
                 }
             })
         })
-        .or_else(|| value.get("thumbnail_url").and_then(|value| value.as_str()));
+        .or_else(|| tweet.get("thumbnail_url").and_then(|value| value.as_str()));
+    let cover_url = images
+        .first()
+        .cloned()
+        .or_else(|| cover.map(str::to_string));
     let video = media.and_then(|media| {
         media.iter().find_map(|entry| {
             let kind = entry
@@ -1706,31 +1770,24 @@ fn parse_vx_tweet(
             push_unique_tag(&mut tags, "GIF");
         }
     }
-    let mut result = ResolveResult {
+    let result = ResolveResult {
         source: "x".into(),
         source_url: input.to_string(),
         title: x_title(text, fallback_title),
         author,
-        description: (!clean_text(text).is_empty())
-            .then(|| truncate_chars(&clean_text(text), 2000)),
-        cover_url: cover.map(str::to_string),
-        duration_sec,
+        description: x_post_description(text),
+        cover_url,
+        images,
         tags,
         year: year_from_date(
-            value
+            tweet
                 .get("date")
                 .and_then(|value| value.as_str())
-                .or_else(|| value.get("created_at").and_then(|value| value.as_str())),
+                .or_else(|| tweet.get("created_at").and_then(|value| value.as_str())),
         ),
         ..Default::default()
     };
-    if result.description.as_deref() == Some(result.title.as_str()) {
-        result.description = None;
-    }
-    if let Some(video) = video {
-        set_media_urls(&mut result, video);
-    }
-    Ok(result)
+    Ok(finish_x_result(result, video, duration_sec))
 }
 
 async fn fetch_x_public(
@@ -1820,6 +1877,8 @@ fn apply_external_defaults(
 ) {
     if !KNOWN_SOURCES.contains(&result.source.trim()) {
         result.source = detected_source.to_string();
+    } else {
+        result.source = result.source.trim().to_string();
     }
     result.source_url = input.to_string();
     if result.title.trim().is_empty() {
@@ -1853,6 +1912,15 @@ fn apply_external_defaults(
         .download_url
         .take()
         .and_then(|raw| absolute_http_url(url, &raw));
+    let mut images = Vec::new();
+    for raw in std::mem::take(&mut result.images) {
+        if let Some(image) = absolute_http_url(url, &raw) {
+            if !images.contains(&image) {
+                images.push(image);
+            }
+        }
+    }
+    result.images = images;
 }
 
 async fn fetch_html(client: &Client, input: &str) -> Result<String, String> {
@@ -1969,12 +2037,14 @@ fn absolute_http_url(base: &Url, raw: &str) -> Option<String> {
 }
 
 fn parse_attributes(tag: &str) -> HashMap<String, String> {
-    let re = Regex::new(
-        r##"(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"##,
-    )
-    .expect("attribute regex is valid");
+    static ATTRIBUTE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r##"(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"##,
+        )
+        .expect("attribute regex is valid")
+    });
     let mut attrs = HashMap::new();
-    for captures in re.captures_iter(tag) {
+    for captures in ATTRIBUTE_RE.captures_iter(tag) {
         let key = captures[1].to_ascii_lowercase();
         let value = captures
             .get(2)
@@ -1988,9 +2058,8 @@ fn parse_attributes(tag: &str) -> HashMap<String, String> {
 }
 
 pub(crate) fn extract_meta(html: &str) -> HashMap<String, String> {
-    let re = Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid");
     let mut meta = HashMap::new();
-    for tag in re.find_iter(html) {
+    for tag in META_TAG_RE.find_iter(html) {
         let attrs = parse_attributes(tag.as_str());
         let Some(key) = attrs
             .get("property")
@@ -2015,10 +2084,9 @@ pub(crate) fn extract_meta(html: &str) -> HashMap<String, String> {
 /// keeps only the first occurrence; that is fine for singleton Open Graph
 /// fields but loses repeated MissAV `og:video:tag` entries.
 pub(crate) fn extract_meta_values(html: &str, key: &str) -> Vec<String> {
-    let re = Regex::new(r"(?is)<meta\b[^>]*>").expect("meta regex is valid");
     let target = key.trim().to_ascii_lowercase();
     let mut values = Vec::new();
-    for tag in re.find_iter(html) {
+    for tag in META_TAG_RE.find_iter(html) {
         let attrs = parse_attributes(tag.as_str());
         let Some(name) = attrs
             .get("property")
@@ -2054,8 +2122,11 @@ fn extract_title_from_html(html: &str, meta: &HashMap<String, String>) -> Option
             return Some(cleaned);
         }
     }
-    let re = Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("title regex is valid");
-    re.captures(html)
+    static TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("title regex is valid")
+    });
+    TITLE_RE
+        .captures(html)
         .and_then(|captures| captures.get(1))
         .map(|group| clean_page_title(group.as_str()))
         .filter(|title| !title.is_empty())
@@ -2065,8 +2136,7 @@ fn extract_video_candidates(html: &str, base: &Url) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     let unescaped = html.replace("\\/", "/");
 
-    let tag_re = Regex::new(r"(?is)<(?:video|source)\b[^>]*>").expect("video tag regex is valid");
-    for tag in tag_re.find_iter(&unescaped) {
+    for tag in MEDIA_TAG_RE.find_iter(&unescaped) {
         let attrs = parse_attributes(tag.as_str());
         for key in ["src", "data-src"] {
             if let Some(raw) = attrs.get(key) {
@@ -2079,11 +2149,13 @@ fn extract_video_candidates(html: &str, base: &Url) -> Vec<String> {
         }
     }
 
-    let inline_re = Regex::new(
-        r#"(?i)(?:https?:)?//[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mov|m4v|ogv|mkv)(?:\?[^\s"'<>\\]*)?"#,
-    )
-    .expect("inline media regex is valid");
-    for found in inline_re.find_iter(&unescaped) {
+    static INLINE_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)(?:https?:)?//[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mov|m4v|ogv|mkv)(?:\?[^\s"'<>\\]*)?"#,
+        )
+        .expect("inline media regex is valid")
+    });
+    for found in INLINE_MEDIA_RE.find_iter(&unescaped) {
         let mut raw = found
             .as_str()
             .trim_end_matches([')', ';', ',', '}', ']'])
@@ -2151,12 +2223,14 @@ fn collect_json_ld_nodes(
 }
 
 fn extract_json_ld_nodes(html: &str) -> Vec<serde_json::Value> {
-    let script_re = Regex::new(
-        r#"(?is)<script\b[^>]*\btype\s*=\s*["']application/ld\+json(?:\s*;[^"']*)?["'][^>]*>(.*?)</script\s*>"#,
-    )
-    .expect("json-ld script regex is valid");
+    static JSON_LD_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<script\b[^>]*\btype\s*=\s*["']application/ld\+json(?:\s*;[^"']*)?["'][^>]*>(.*?)</script\s*>"#,
+        )
+        .expect("json-ld script regex is valid")
+    });
     let mut nodes = Vec::new();
-    for captures in script_re.captures_iter(html).take(16) {
+    for captures in JSON_LD_RE.captures_iter(html).take(16) {
         let Some(payload) = captures.get(1) else {
             continue;
         };
@@ -2255,9 +2329,11 @@ fn rich_result_priority(node: &serde_json::Value) -> Option<u8> {
 }
 
 fn parse_iso_duration(value: &str) -> Option<f64> {
-    let regex =
-        Regex::new(r"(?i)^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$").ok()?;
-    let captures = regex.captures(value.trim())?;
+    static ISO_DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
+            .expect("ISO duration regex is valid")
+    });
+    let captures = ISO_DURATION_RE.captures(value.trim())?;
     let days = captures
         .get(1)
         .and_then(|value| value.as_str().parse::<f64>().ok())
@@ -2855,6 +2931,37 @@ mod tests {
     }
 
     #[test]
+    fn external_defaults_normalize_and_dedupe_gallery_images() {
+        let base = Url::parse("https://x.com/artist/status/43").unwrap();
+        let mut external = ResolveResult {
+            source: " x ".into(),
+            title: "Post".into(),
+            cover_url: Some(" /cover.jpg ".into()),
+            images: vec![
+                "/gallery/a.jpg".into(),
+                " https://x.com/gallery/a.jpg ".into(),
+                "".into(),
+                "javascript:alert(1)".into(),
+                "https://cdn.example/b.jpg".into(),
+            ],
+            ..Default::default()
+        };
+        apply_external_defaults(&mut external, &base, base.as_str(), "web", "fallback");
+        assert_eq!(external.source, "x");
+        assert_eq!(
+            external.cover_url.as_deref(),
+            Some("https://x.com/cover.jpg")
+        );
+        assert_eq!(
+            external.images,
+            vec![
+                "https://x.com/gallery/a.jpg".to_string(),
+                "https://cdn.example/b.jpg".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn x_status_id_handles_share_links_and_rejects_non_posts() {
         let share = Url::parse("https://x.com/artist/status/2113250266124317015?s=20").unwrap();
         assert_eq!(x_status_id(&share).as_deref(), Some("2113250266124317015"));
@@ -2864,6 +2971,10 @@ mod tests {
         assert!(x_status_id(&profile).is_none());
         let fake = Url::parse("https://x.com/artist/status/not-a-number").unwrap();
         assert!(x_status_id(&fake).is_none());
+        let foreign = Url::parse("https://evil.example/artist/status/123456789").unwrap();
+        assert!(x_status_id(&foreign).is_none());
+        let ftp = Url::parse("ftp://x.com/artist/status/123456789").unwrap();
+        assert!(x_status_id(&ftp).is_none());
     }
 
     #[test]
@@ -2875,7 +2986,10 @@ mod tests {
                 "created_at": "Tue Dec 16 12:00:00 +0000 2025",
                 "author": { "name": "Aria Vale", "screen_name": "aria" },
                 "media": {
-                    "photos": [{ "url": "https://pbs.twimg.com/media/cover.jpg" }],
+                    "photos": [
+                        { "url": "https://pbs.twimg.com/media/cover.jpg" },
+                        { "url": "https://pbs.twimg.com/media/second.jpg" }
+                    ],
                     "videos": [{
                         "url": "https://video.twimg.com/ext_tw_video/clip.mp4",
                         "thumbnail_url": "https://pbs.twimg.com/ext_tw_video/thumb.jpg",
@@ -2893,6 +3007,13 @@ mod tests {
         assert_eq!(
             result.cover_url.as_deref(),
             Some("https://pbs.twimg.com/media/cover.jpg")
+        );
+        assert_eq!(
+            result.images,
+            vec![
+                "https://pbs.twimg.com/media/cover.jpg".to_string(),
+                "https://pbs.twimg.com/media/second.jpg".to_string()
+            ]
         );
         assert_eq!(
             result.playback_url.as_deref(),
@@ -2950,6 +3071,43 @@ mod tests {
         assert_eq!(result.duration_sec, Some(71.716));
         assert_eq!(result.year, Some(2025));
         assert_eq!(result.tags, vec!["海边日落", "图片", "视频"]);
+    }
+
+    #[test]
+    fn fx_status_v2_collects_full_photo_gallery_in_order() {
+        let payload = serde_json::json!({
+            "status": {
+                "text": "Portrait set #摄影",
+                "author": { "screen_name": "aria" },
+                "media": {
+                    "photos": [
+                        { "url": "https://pbs.twimg.com/media/one.jpg?name=orig" },
+                        { "url": "https://pbs.twimg.com/media/two.jpg?name=orig" },
+                        { "url": "https://pbs.twimg.com/media/three.jpg?name=orig" },
+                        { "url": "https://pbs.twimg.com/media/two.jpg?name=orig" },
+                        { "url": "  " },
+                        { "width": 1152, "height": 2048 }
+                    ]
+                }
+            }
+        });
+        let input = "https://x.com/aria/status/2135764627099439165?s=20";
+        let result = parse_fx_status(&payload, input, "X 帖子 #2135764627099439165").unwrap();
+        assert_eq!(
+            result.images,
+            vec![
+                "https://pbs.twimg.com/media/one.jpg?name=orig".to_string(),
+                "https://pbs.twimg.com/media/two.jpg?name=orig".to_string(),
+                "https://pbs.twimg.com/media/three.jpg?name=orig".to_string()
+            ]
+        );
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/one.jpg?name=orig")
+        );
+        assert_eq!(result.playback_url, None);
+        assert_eq!(result.download_url, None);
+        assert_eq!(result.tags, vec!["摄影", "图片"]);
     }
 
     #[test]
@@ -3049,6 +3207,60 @@ mod tests {
         assert!(result.tags.iter().any(|tag| tag == "GIF"));
         assert!(result.tags.iter().any(|tag| tag == "图片"));
         assert_eq!(result.tags.iter().filter(|tag| *tag == "GIF").count(), 1);
+        assert_eq!(result.images, vec!["https://pbs.twimg.com/media/a.jpg"]);
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/a.jpg")
+        );
+    }
+
+    #[test]
+    fn vx_tweet_collects_all_image_media_for_gallery() {
+        let payload = serde_json::json!({
+            "text": "Gallery",
+            "media_extended": [
+                { "type": "image", "url": "https://pbs.twimg.com/media/a.jpg" },
+                { "type": "video", "url": "https://video.twimg.com/v/clip.mp4", "thumbnail_url": "https://pbs.twimg.com/media/thumb.jpg" },
+                { "type": "image", "url": "https://pbs.twimg.com/media/b.jpg" },
+                { "type": "image", "url": "https://pbs.twimg.com/media/a.jpg" }
+            ]
+        });
+        let result = parse_vx_tweet(&payload, "https://x.com/a/status/2", "X 帖子").unwrap();
+        assert_eq!(
+            result.images,
+            vec![
+                "https://pbs.twimg.com/media/a.jpg".to_string(),
+                "https://pbs.twimg.com/media/b.jpg".to_string()
+            ]
+        );
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/media/a.jpg")
+        );
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://video.twimg.com/v/clip.mp4")
+        );
+    }
+
+    #[test]
+    fn vx_wrapped_tweet_reads_all_metadata_from_wrapper() {
+        let payload = serde_json::json!({
+            "tweet": {
+                "text": "Wrapped #clip",
+                "created_at": "Wed Jan 10 08:00:00 +0000 2024",
+                "user_name": "@wrapped",
+                "thumbnail_url": "https://pbs.twimg.com/vx/wrap.jpg"
+            }
+        });
+        let result = parse_vx_tweet(&payload, "https://x.com/wrapped/status/9", "X 帖子").unwrap();
+        assert_eq!(result.title, "Wrapped #clip");
+        assert_eq!(result.author.as_deref(), Some("wrapped"));
+        assert_eq!(
+            result.cover_url.as_deref(),
+            Some("https://pbs.twimg.com/vx/wrap.jpg")
+        );
+        assert_eq!(result.year, Some(2024));
     }
 
     #[test]
