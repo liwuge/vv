@@ -37,10 +37,11 @@ pub enum ProxyChoice {
     Explicit(String),
 }
 
-/// Per-source rules win over the global mode. A blank rule follows the global
-/// mode. "custom" uses the configured proxy URL; "off" is direct; "system"
-/// (and unknown legacy values) sends a normal request without inspecting or
-/// overriding the operating system's proxy configuration.
+/// A non-blank per-source rule is always an explicit proxy URL and wins over
+/// the global mode; a blank rule follows the global mode. "custom" uses the
+/// configured proxy URL; "off" is direct; "system" (and unknown legacy values)
+/// sends a normal request without inspecting or overriding the operating
+/// system's proxy configuration.
 pub fn effective_proxy(settings: &AppSettings, source: &str) -> Result<ProxyChoice, String> {
     if let Some(rule) = settings
         .proxy_rules
