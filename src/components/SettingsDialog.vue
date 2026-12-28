@@ -105,7 +105,7 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun; swatch:
 ]
 
 const proxyModes: { value: ProxyMode; label: string; title: string }[] = [
-  { value: 'system', label: '跟随系统', title: '使用操作系统当前的网络代理设置' },
+  { value: 'system', label: '跟随系统', title: '按普通网络请求发送；不读取或覆盖系统代理设置，VPN 由系统接管' },
   { value: 'custom', label: '自定义代理', title: '为下载与外部解析请求设置全局代理' },
   { value: 'off', label: '不使用代理', title: '全局直连，分来源规则仍可单独指定代理' },
 ]
@@ -1473,7 +1473,7 @@ onBeforeUnmount(() => {
                     v-model="draft.proxyRules[id]"
                     class="h-8 font-mono text-[11px]"
                     spellcheck="false"
-                    :placeholder="draft.proxyMode === 'custom' ? '留空则用全局代理' : '留空则直连/跟随全局'"
+                    :placeholder="draft.proxyMode === 'custom' ? '留空则用全局代理' : '留空则跟随全局模式'"
                     :aria-label="`${SOURCE_META[id].label} 的代理地址`"
                   />
                 </div>

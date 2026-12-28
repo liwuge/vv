@@ -1,6 +1,4 @@
-use std::collections::HashMap;
 use std::net::IpAddr;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
@@ -31,16 +29,18 @@ const IP_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyChoice {
-    /// Let reqwest read the usual HTTP(S)_PROXY environment variables.
+    /// Send an ordinary request without overriding any proxy configuration.
     Default,
-    /// Explicitly bypass all proxies (off mode or detected direct system).
+    /// Explicitly bypass all proxies (off mode or a direct request).
     Direct,
     /// Connect through this proxy URL.
     Explicit(String),
 }
 
 /// Per-source rules win over the global mode. A blank rule follows the global
-/// mode; "off" means direct and never falls back to an environment proxy.
+/// mode. "custom" uses the configured proxy URL; "off" is direct; "system"
+/// (and unknown legacy values) sends a normal request without inspecting or
+/// overriding the operating system's proxy configuration.
 pub fn effective_proxy(settings: &AppSettings, source: &str) -> Result<ProxyChoice, String> {
     if let Some(rule) = settings
         .proxy_rules
@@ -61,12 +61,10 @@ pub fn effective_proxy(settings: &AppSettings, source: &str) -> Result<ProxyChoi
             }
         }
         "off" => Ok(ProxyChoice::Direct),
-        // "system" and unknown legacy values: discover the OS proxy where
-        // supported, otherwise let reqwest use environment proxy variables.
-        _ => match detect_system_proxy() {
-            Some(url) => Ok(ProxyChoice::Explicit(url)),
-            None => Ok(ProxyChoice::Default),
-        },
+        // "system" and unknown legacy values: do not read or override the OS
+        // proxy configuration. A VPN/TUN still routes the normal request at
+        // the operating-system network layer.
+        _ => Ok(ProxyChoice::Default),
     }
 }
 
@@ -285,95 +283,30 @@ fn find_region(text: &str) -> Option<String> {
     None
 }
 
-fn detect_system_proxy() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let output = Command::new("/usr/sbin/scutil")
-            .arg("--proxy")
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        parse_scutil_proxy(&text)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
-}
-
-/// Parse the stable `scutil --proxy` key/value listing emitted on macOS.
-fn parse_scutil_proxy(text: &str) -> Option<String> {
-    let mut values: HashMap<&str, &str> = HashMap::new();
-    for line in text.lines() {
-        if let Some((key, value)) = line.split_once(':') {
-            values.insert(key.trim(), value.trim());
-        }
-    }
-    let enabled = |key: &str| values.get(key).copied() == Some("1");
-    let endpoint = |host_key: &str, port_key: &str| -> Option<String> {
-        let host = values.get(host_key).copied()?;
-        let port = values.get(port_key).copied()?;
-        if host.is_empty() || port.is_empty() {
-            return None;
-        }
-        let host = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host.to_string()
-        };
-        Some(format!("{host}:{port}"))
-    };
-
-    if enabled("SOCKSEnable") {
-        if let Some(endpoint) = endpoint("SOCKSProxy", "SOCKSPort") {
-            return Some(format!("socks5h://{endpoint}"));
-        }
-    }
-    // HTTPSEnable means HTTPS traffic is proxied; the configured proxy server
-    // itself is still usually a plain HTTP CONNECT endpoint.
-    if enabled("HTTPSEnable") {
-        if let Some(endpoint) = endpoint("HTTPSProxy", "HTTPSPort") {
-            return Some(format!("http://{endpoint}"));
-        }
-    }
-    if enabled("HTTPEnable") {
-        if let Some(endpoint) = endpoint("HTTPProxy", "HTTPPort") {
-            return Some(format!("http://{endpoint}"));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn scutil_prefers_socks_then_https_then_http() {
-        let text = "\nHTTPEnable : 1\nHTTPPort : 8080\nHTTPProxy : 127.0.0.1\nHTTPSEnable : 1\nHTTPSPort : 7890\nHTTPSProxy : 127.0.0.1\nSOCKSEnable : 1\nSOCKSPort : 1080\nSOCKSProxy : 127.0.0.1\n";
+    fn system_mode_is_a_plain_request_unless_the_source_has_a_rule() {
+        let mut settings = AppSettings {
+            proxy_mode: "system".into(),
+            ..Default::default()
+        };
         assert_eq!(
-            parse_scutil_proxy(text).as_deref(),
-            Some("socks5h://127.0.0.1:1080")
+            effective_proxy(&settings, "x").unwrap(),
+            ProxyChoice::Default
         );
-    }
-
-    #[test]
-    fn scutil_https_endpoint_is_http_proxy_url() {
-        let text = "HTTPSEnable : 1\nHTTPSPort : 7890\nHTTPSProxy : 10.0.0.2\n";
+        settings
+            .proxy_rules
+            .insert("instagram".into(), "http://127.0.0.1:7897".into());
         assert_eq!(
-            parse_scutil_proxy(text).as_deref(),
-            Some("http://10.0.0.2:7890")
+            effective_proxy(&settings, "instagram").unwrap(),
+            ProxyChoice::Explicit("http://127.0.0.1:7897".into())
         );
-    }
-
-    #[test]
-    fn scutil_returns_none_when_disabled() {
         assert_eq!(
-            parse_scutil_proxy("HTTPEnable : 0\nHTTPSEnable : 0\n"),
-            None
+            effective_proxy(&settings, "x").unwrap(),
+            ProxyChoice::Default
         );
     }
 

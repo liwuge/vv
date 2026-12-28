@@ -116,7 +116,7 @@ const proxyLabel = computed(() => {
   const mode = settings.settings.proxyMode
   if (mode === 'off') return '直连'
   if (mode === 'custom') return '自定义代理'
-  return '系统代理'
+  return '跟随系统'
 })
 
 type FoldKey = 'sources' | 'authors' | 'performers' | 'tags'
