@@ -398,18 +398,34 @@ fn write_cookie_jar(jar: &Path, content: &str, site: &CookieSite) -> Result<(), 
                 .map_err(|error| format!("无法创建 {} Cookie 目录：{error}", site.display_name))?;
         }
     }
-    std::fs::write(jar, content)
-        .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(jar) {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(0o600);
-            let _ = std::fs::set_permissions(jar, permissions);
+    let temporary = jar.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))?;
+        file.write_all(content.as_bytes())
+            .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))?;
+        file.sync_all()
+            .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))?;
+        #[cfg(windows)]
+        if jar.exists() {
+            let _ = std::fs::remove_file(jar);
+        }
+        std::fs::rename(&temporary, jar)
+            .map_err(|error| format!("无法保存 {} Cookie：{error}", site.display_name))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    Ok(())
+    result
 }
 
 fn save_cookies_for_site(jar: &Path, input: &str, site: &CookieSite) -> Result<usize, String> {
@@ -743,24 +759,15 @@ fn status_id_from_url(url: &url::Url) -> Option<String> {
 
 pub fn canonical_x_status_url(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw.trim()).ok()?;
-    let id = status_id_from_url(&url)?;
+    let id = x_status_id_from_url(&url)?;
     Some(format!("https://x.com/i/status/{id}"))
 }
 
-/// Whether a link names an individual X/Twitter post. Only links that carry a
-/// usable status id qualify, so a bare profile URL is not accepted.
-#[allow(dead_code)]
-pub fn is_x_status_url(raw: &str) -> bool {
-    let Ok(url) = url::Url::parse(raw.trim()) else {
-        return false;
-    };
+fn x_status_id_from_url(url: &url::Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
-        return false;
+        return None;
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     let allowed_host = [
         "x.com",
         "twitter.com",
@@ -770,7 +777,17 @@ pub fn is_x_status_url(raw: &str) -> bool {
     ]
     .iter()
     .any(|base| host == *base || host.ends_with(&format!(".{base}")));
-    allowed_host && status_id_from_url(&url).is_some()
+    allowed_host.then(|| status_id_from_url(url)).flatten()
+}
+
+/// Whether a link names an individual X/Twitter post. Only links that carry a
+/// usable status id qualify, so a bare profile URL is not accepted.
+#[cfg(test)]
+pub fn is_x_status_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    x_status_id_from_url(&url).is_some()
 }
 
 fn append_proxy_args(command: &mut Command, settings: &AppSettings, source: &str) {
