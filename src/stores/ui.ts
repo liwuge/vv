@@ -1043,11 +1043,14 @@ export const useUiStore = defineStore('ui', () => {
   function getDownloadRequest(item: MediaItem): { url: string; kind: DownloadKind; suggestedName: string } {
     const magnet = parseMagnet(item.sourceUrl) || (item.downloadUrl ? parseMagnet(item.downloadUrl) : null)
     if (magnet) {
-      const base = magnet.displayName || item.fileName?.replace(/\.magnet$/i, '') || item.title
+      const base = (magnet.displayName || item.fileName || item.title)
+        .replace(/\.magnet$/i, '')
+        .trim() || 'video'
+      const hasMediaExtension = /\.(?:mp4|webm|mov|m4v|mkv|ogv|ts)$/i.test(base)
       return {
         url: magnet.uri,
         kind: 'magnet',
-        suggestedName: `${base}.magnet`,
+        suggestedName: hasMediaExtension ? base : `${base}.mp4`,
       }
     }
     if (item.telegramMedia) {
@@ -1121,7 +1124,7 @@ export const useUiStore = defineStore('ui', () => {
       // the queue already records that completion, so just report success.
       if (started.status === 'completed') return { ok: true, jobId: started.id }
       if (request.kind === 'magnet') {
-        toast.success('磁力任务已开始保存')
+        toast.success('已开始通过 BitTorrent 下载，可在下载队列查看进度')
       } else if (request.kind === 'telegram') {
         toast.success('已开始通过 Telegram 下载，可在下载队列查看进度')
       } else if (request.kind === 'ytdlp') {

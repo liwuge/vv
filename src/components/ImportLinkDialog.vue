@@ -265,7 +265,7 @@ function onLinkKeydown(event: KeyboardEvent): void {
               <span v-if="preview.durationSec">{{ formatDuration(preview.durationSec) }}</span>
               <span v-if="preview.playbackUrl" class="text-emerald-700 dark:text-emerald-400">含播放地址</span>
               <span v-if="preview.downloadUrl" class="text-sky-700 dark:text-sky-400">含下载地址</span>
-              <span v-if="!preview.playbackUrl && !preview.downloadUrl && preview.source === 'magnet'" class="text-violet-600 dark:text-violet-400">磁力任务</span>
+        <span v-if="!preview.playbackUrl && !preview.downloadUrl && preview.source === 'magnet'" class="text-violet-600 dark:text-violet-400">BitTorrent 下载</span>
             </div>
             <p v-if="preview.performers?.length || preview.tags?.length" class="mt-1.5 truncate text-[11px] text-muted-foreground">
               {{ preview.performers?.join(' / ') }}{{ preview.performers?.length && preview.tags?.length ? '  ·  ' : '' }}{{ preview.tags?.map((tag) => `#${tag}`).join(' ') }}

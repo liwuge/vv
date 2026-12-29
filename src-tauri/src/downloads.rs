@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, ConnectionOptions, DhtSessionConfig, ListenerMode,
+    ListenerOptions, PeerConnectionOptions, Session, SessionOptions,
+};
 use reqwest::header::CONTENT_TYPE;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::fs::{self, File, OpenOptions};
@@ -20,6 +24,106 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(240);
 const PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 const HLS_DOWNLOAD_UNSUPPORTED: &str =
     "HLS 播放列表（.m3u8）不支持直接下载，请保留在线播放；VV 不会把分片自动合并为单文件。";
+const MAGNET_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// librqbit defaults to a 10 second peer read timeout. A slow seed can pause
+/// between blocks for much longer, and reconnecting restarts the transfer of
+/// a piece that has not been verified yet. Keep the connection alive longer.
+const MAGNET_PEER_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const MAGNET_PEER_READ_TIMEOUT: Duration = Duration::from_secs(180);
+const MAGNET_PEER_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+/// librqbit defaults to 128 peers per torrent. On busy swarms the handshake
+/// queue fills all of those slots, leaving only a handful of live connections.
+/// Raising the cap turns many queued attempts into useful parallel transfers.
+const MAGNET_PEER_LIMIT: usize = 256;
+/// Allow a deeper per-peer request pipeline instead of the 128-chunk default.
+const MAGNET_MAX_REQUEST_WINDOW: usize = 512;
+/// Tracker responses commonly ask clients to wait 30 minutes before the next
+/// announce. Refresh more often so peers that arrive later are still found.
+const MAGNET_TRACKER_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+/// Real IPv4 DHT bootstrap addresses. When macOS routes all traffic through
+/// a VPN tunnel, the system resolver often returns fake tunnel addresses for
+/// the bootstrap hostnames. Binding DHT to the physical interface and passing
+/// these IPs lets the VPN-bound machine find peers again.
+const VPN_DHT_BOOTSTRAP_ADDRS: &[&str] = &[
+    "87.98.162.88:6881",
+    "212.129.33.59:6881",
+    "185.157.221.247:25401",
+    "199.59.149.202:25401",
+    "52.72.53.129:6881",
+    "52.72.45.48:6881",
+    "108.160.165.189:6881",
+    "66.220.149.18:6881",
+    "54.156.25.148:6881",
+];
+/// Public DHT routers beyond librqbit's two built-in bootstrap hosts. When no
+/// VPN tunnel is active we can use these hostnames and let the system resolver
+/// pick fresh addresses; the VPN path uses the fixed IP list above.
+const PUBLIC_DHT_BOOTSTRAP_ADDRS: &[&str] = &[
+    "dht.transmissionbt.com:6881",
+    "dht.libtorrent.org:25401",
+    "router.bittorrent.com:6881",
+    "router.utorrent.com:6881",
+    "dht.aelitis.com:6881",
+];
+/// Public trackers added to magnets that do not carry any tr= parameter.
+/// DHT alone can be slow or blocked; tracker announcements only need the
+/// info-hash, so they can supply peers before the metadata has been fetched.
+const PUBLIC_MAGNET_TRACKERS: &[&str] = &[
+    // UDP entries from ngosang/trackerslist's curated `trackers_best.txt`.
+    // They cover a separate transport and often have much lower announce
+    // latency than the HTTP/HTTPS trackers below.
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.qu.ax:6969/announce",
+    "udp://tracker.theoks.net:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
+    "udp://tracker.startwork.cv:1337/announce",
+    "udp://tracker.bittor.pw:1337/announce",
+    "udp://tracker.corpscorp.online:80/announce",
+    "udp://tracker2.dler.org:80/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://tracker.ixuexi.click:6969/announce",
+    "udp://tracker.edkj.club:6969/announce",
+    "udp://tracker.t-rb.org:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://open.tracker.cl:1337/announce",
+    "http://tracker.qu.ax:6969/announce",
+    "http://tracker2.dler.org:80/announce",
+    "http://tracker.dler.org:6969/announce",
+    "http://tracker.dler.com:6969/announce",
+    "http://tracker.edkj.club:6969/announce",
+    "http://tracker.renfei.net:8080/announce",
+    "http://t.overflow.biz:6969/announce",
+    "http://004430.xyz:80/announce",
+    "http://tracker.mywaifu.best:6969/announce",
+    "http://tracker.bittor.pw:1337/announce",
+    "http://tracker.zhuqiy.dgj055.icu:80/announce",
+    "http://tracker.okade.pro:1337/announce",
+    "http://tracker.2550505.my:80/announce",
+    "http://tracker.23794.top:6969/announce",
+    "http://tr.nyacat.pw:80/announce",
+    "http://tr.highstar.shop:80/announce",
+    "http://opentracker.lain.moscow:6969/announce",
+    "http://1337.abcvg.info:80/announce",
+    "https://tracker.aburaya.live:443/announce",
+    "https://track3r.site:443/announce",
+    "https://t1.hloli.org:443/announce",
+    "https://tracker.pmman.tech:443/announce",
+    "https://ht.therarbg.to:443/announce",
+    "https://tracker.nekomi.cn:443/announce",
+    "https://004430.xyz:443/announce",
+    "https://tracker.gcrenwp.top:443/announce",
+    "https://tracker.7471.top:443/announce",
+    "https://tracker.zhuqiy.com:443/announce",
+    "https://open.ftorrent.com:443/announce",
+    "https://tracker.foreverpirates.co:443/announce",
+    "https://tr.nyacat.pw:443/announce",
+    "https://t.213891.xyz:443/announce",
+];
 
 pub struct DownloadState {
     jobs: RwLock<HashMap<String, DownloadJob>>,
@@ -275,9 +379,15 @@ impl DownloadState {
 /// re-read from the logged-in MTProto session when the task starts.
 fn normalize_download_request(raw_kind: &str, raw_url: &str) -> Result<(String, String), String> {
     let kind = raw_kind.trim().to_ascii_lowercase();
-    if kind != "http" && kind != "magnet" && kind != "ytdlp" && kind != "telegram" {
+    if kind != "http"
+        && kind != "magnet"
+        && kind != "ytdlp"
+        && kind != "telegram"
+        && kind != "gallery"
+    {
         return Err(
-            "不支持的下载类型，只支持 http(s)、yt-dlp、Telegram 消息和磁力链接下载。".into(),
+            "不支持的下载类型，只支持 http(s)、项目原图、yt-dlp、Telegram 消息和磁力链接下载。"
+                .into(),
         );
     }
     let mut url = raw_url.trim().to_string();
@@ -378,12 +488,8 @@ pub async fn remove_download(
                 .filter(|value| !value.trim().is_empty())
             {
                 let dest = PathBuf::from(dest_path);
-                match fs::remove_file(&dest).await {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(format!("无法删除本地文件 {}：{error}", dest.display()))
-                    }
+                if let Err(error) = remove_local_path(&dest).await {
+                    return Err(format!("无法删除本地文件 {}：{error}", dest.display()));
                 }
             }
         }
@@ -402,29 +508,130 @@ pub async fn remove_download(
 }
 
 /// Delete one completed local file on behalf of an item. Missing files are okay;
-/// directories and symlinks are rejected so a recorded path can never remove a
-/// folder or follow a link unexpectedly. This keeps the old download record for
-/// the failure case so the user can still see/retry the attachment.
+/// downloaded BitTorrent folders are removed recursively, while symlinks are
+/// always rejected so a recorded path can never follow a link unexpectedly.
+/// This keeps the old download record for the failure case so the user can
+/// still see/retry the attachment.
 pub async fn delete_local_file(path: String) -> Result<(), String> {
     let path = crate::expand_tilde(path.trim())?;
     if !path.is_absolute() {
         return Err("只能删除绝对路径的本地文件。".into());
     }
-    let metadata = match fs::symlink_metadata(&path).await {
+    remove_local_path(&path).await
+}
+
+/// Remove one download output without ever following symlinks. Ordinary files
+/// and directories (multi-file BitTorrent downloads) are both supported.
+async fn remove_local_path(path: &Path) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(path).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("无法访问本地文件 {}：{error}", path.display())),
+        Err(error) => return Err(format!("无法访问 {}：{error}", path.display())),
     };
-    if !metadata.file_type().is_file() {
+    if metadata.file_type().is_symlink() {
         return Err(format!(
-            "只能删除本地文件（不支持文件夹或符号链接）：{}",
+            "出于安全考虑，不支持删除符号链接：{}",
             path.display()
         ));
     }
-    match fs::remove_file(&path).await {
+    let result = if metadata.is_dir() {
+        fs::remove_dir_all(path).await
+    } else if metadata.is_file() {
+        fs::remove_file(path).await
+    } else {
+        return Err(format!("只能删除普通文件或文件夹：{}", path.display()));
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法删除本地文件 {}：{error}", path.display())),
+        Err(error) => Err(format!("无法删除 {}：{error}", path.display())),
+    }
+}
+
+fn is_video_media_extension(extension: &str) -> bool {
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "mp4" | "webm" | "mov" | "m4v" | "mkv" | "ogv" | "ts" | "avi" | "wmv" | "flv"
+    )
+}
+
+/// Resolve an item's local download path to the media file that a player can
+/// open. Single-file downloads are returned unchanged; multi-file BitTorrent
+/// directories resolve to the largest video inside (audio-only files are a
+/// fallback), without following any symlinks.
+pub async fn resolve_local_media(path: String) -> Result<String, String> {
+    let path = crate::expand_tilde(path.trim())?;
+    if !path.is_absolute() {
+        return Err("只能解析绝对路径的本地文件。".into());
+    }
+    let metadata = match fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("本地文件不存在：{}", path.display()));
+        }
+        Err(error) => return Err(format!("无法访问本地文件 {}：{error}", path.display())),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "出于安全考虑，不会跟随符号链接：{}",
+            path.display()
+        ));
+    }
+    if metadata.is_file() {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    if !metadata.is_dir() {
+        return Err(format!("无法解析本地媒体路径：{}", path.display()));
+    }
+    let mut stack = vec![path.clone()];
+    let mut best: Option<(u8, u64, PathBuf)> = None;
+    while let Some(dir) = stack.pop() {
+        let Ok(mut entries) = fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let candidate = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&candidate).await else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                stack.push(candidate);
+                continue;
+            }
+            if !metadata.is_file() || metadata.len() == 0 {
+                continue;
+            }
+            let extension = candidate
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let rank = if is_video_media_extension(&extension) {
+                2
+            } else if allowed_media_extension(&extension) {
+                1
+            } else {
+                continue;
+            };
+            let key = (rank, metadata.len());
+            let better = match &best {
+                None => true,
+                Some((best_rank, best_size, _)) => key > (*best_rank, *best_size),
+            };
+            if better {
+                best = Some((key.0, key.1, candidate));
+            }
+        }
+    }
+    match best {
+        Some((_, _, candidate)) => Ok(candidate.to_string_lossy().into_owned()),
+        None => Err(format!(
+            "下载文件夹中没有找到可播放的视频文件：{}",
+            path.display()
+        )),
     }
 }
 
@@ -586,17 +793,20 @@ async fn run_magnet_task(
     url: &str,
     destination: &Path,
 ) -> Result<(), String> {
-    let part = temporary_path(destination, id);
-    let text = format!("{}\n", url.trim());
-    let bytes = text.as_bytes();
-    let total = bytes.len() as u64;
+    let temp_dir = magnet_temp_dir(destination, id);
+    if temp_dir.exists() {
+        let _ = fs::remove_dir_all(&temp_dir).await;
+    }
+    fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|error| format!("无法创建磁力下载目录 {}：{error}", temp_dir.display()))?;
 
     update_active_job(
         app,
         id,
         |job| {
             job.status = "downloading".into();
-            job.total_bytes = Some(total);
+            job.speed_bps = 0.0;
             job.error = None;
         },
         true,
@@ -606,33 +816,261 @@ async fn run_magnet_task(
         .await
         .is_some_and(|job| is_active(&job.status))
     {
+        let _ = fs::remove_dir_all(&temp_dir).await;
         return Ok(());
     }
 
-    let mut file = File::create(&part)
+    let vpn_interface = macos_vpn_physical_interface();
+    let vpn_tunnel_detected = vpn_interface.is_some();
+    let dht_bootstrap_addrs: Vec<String> = if vpn_tunnel_detected {
+        VPN_DHT_BOOTSTRAP_ADDRS
+            .iter()
+            .map(|addr| (*addr).to_owned())
+            .collect()
+    } else {
+        PUBLIC_DHT_BOOTSTRAP_ADDRS
+            .iter()
+            .map(|addr| (*addr).to_owned())
+            .collect()
+    };
+    let options = SessionOptions {
+        dht: Some(DhtSessionConfig {
+            bootstrap_addrs: Some(dht_bootstrap_addrs),
+            port: None,
+            persistence: None,
+        }),
+        bind_device_name: vpn_interface,
+        // With a VPN tunnel owning the default route, tracker hostnames resolve
+        // through the tunnel's fake DNS and cannot be reached on the physical
+        // interface. DHT with real bootstrap addresses is the reliable path.
+        disable_trackers: vpn_tunnel_detected,
+        connect: Some(ConnectionOptions {
+            peer_opts: Some(PeerConnectionOptions {
+                connect_timeout: Some(MAGNET_PEER_CONNECT_TIMEOUT),
+                read_write_timeout: Some(MAGNET_PEER_READ_TIMEOUT),
+                keep_alive_interval: Some(MAGNET_PEER_KEEP_ALIVE_INTERVAL),
+                max_request_window: Some(MAGNET_MAX_REQUEST_WINDOW),
+            }),
+            ..Default::default()
+        }),
+        listen: Some(ListenerOptions {
+            mode: ListenerMode::TcpAndUtp,
+            // IPv6 peers add a second path to seeds when no VPN owns the
+            // default route. Keep the VPN path IPv4-only so traffic stays on
+            // the physical interface that the VPN workaround binds.
+            ipv4_only: vpn_tunnel_detected,
+            // Ask the LAN gateway for an incoming-port mapping (UPnP) so local
+            // peers can connect. The VPN path cannot accept those connections.
+            enable_upnp_port_forwarding: !vpn_tunnel_detected,
+            ..Default::default()
+        }),
+        // Keep the connect-timeout queue productive with more simultaneous
+        // peer slots, including on fast links where 128 slots are all busy.
+        peer_limit: Some(MAGNET_PEER_LIMIT),
+        persistence: None,
+        fastresume: false,
+        disable_local_service_discovery: true,
+        ipv4_only: vpn_tunnel_detected,
+        ..Default::default()
+    };
+    let session = Session::new_with_opts(temp_dir.clone(), options)
         .await
-        .map_err(|error| format!("无法创建磁力文件 {}：{error}", part.display()))?;
-    file.write_all(bytes)
-        .await
-        .map_err(|error| format!("写入磁力文件失败：{error}"))?;
-    file.flush()
-        .await
-        .map_err(|error| format!("刷新磁力文件失败：{error}"))?;
-    file.sync_all()
-        .await
-        .map_err(|error| format!("同步磁力文件失败：{error}"))?;
-    drop(file);
+        .map_err(|error| format!("无法启动 BitTorrent 会话：{error:#}"))?;
+    let add_options = AddTorrentOptions {
+        overwrite: true,
+        output_folder: Some(temp_dir.to_string_lossy().into_owned()),
+        force_tracker_interval: if vpn_tunnel_detected {
+            None
+        } else {
+            Some(MAGNET_TRACKER_REFRESH_INTERVAL)
+        },
+        ..Default::default()
+    };
+    let magnet_url = magnet_with_public_trackers(url);
+    let mut add_future =
+        Box::pin(session.add_torrent(AddTorrent::from_url(magnet_url), Some(add_options)));
+    let metadata_deadline = Instant::now() + MAGNET_METADATA_TIMEOUT;
+    let response = loop {
+        tokio::select! {
+            result = add_future.as_mut() => break result,
+            _ = tokio::time::sleep(PROGRESS_INTERVAL) => {
+                if !current_job(app, id)
+                    .await
+                    .is_some_and(|job| is_active(&job.status))
+                {
+                    drop(add_future);
+                    let _ = session.stop().await;
+                    return Ok(());
+                }
+                if Instant::now() >= metadata_deadline {
+                    drop(add_future);
+                    let _ = session.stop().await;
+                    return Err(format!(
+                        "获取磁力元数据超时（{} 秒）：没有连接到可用的做种节点。请确认该磁力仍有做种，并检查网络或代理后重试。",
+                        MAGNET_METADATA_TIMEOUT.as_secs()
+                    ));
+                }
+            }
+        }
+    };
+    drop(add_future);
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = session.stop().await;
+            return Err(format!("无法添加磁力任务：{error:#}"));
+        }
+    };
+    let Some(handle) = response.into_handle() else {
+        let _ = session.stop().await;
+        return Err("磁力任务没有产生可下载内容。".into());
+    };
 
-    finish_task(app, id, &part, destination, |job| {
+    let wait = handle.wait_until_completed();
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            result = &mut wait => {
+                if let Err(error) = result {
+                    let _ = session.stop().await;
+                    return Err(format!("磁力下载失败：{error:#}"));
+                }
+                break;
+            }
+            _ = tokio::time::sleep(PROGRESS_INTERVAL) => {}
+        }
+        if !current_job(app, id)
+            .await
+            .is_some_and(|job| is_active(&job.status))
+        {
+            let _ = session.stop().await;
+            return Ok(());
+        }
+        let stats = handle.stats();
+        if let Some(error) = stats
+            .error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+        {
+            let _ = session.stop().await;
+            return Err(format!("磁力下载失败：{error}"));
+        }
+        let speed = stats
+            .live
+            .as_ref()
+            .map(|live| live.download_speed.as_bytes() as f64)
+            .unwrap_or(0.0);
+        let progress = stats.progress_bytes;
+        let total = stats.total_bytes;
+        update_active_job(
+            app,
+            id,
+            |job| {
+                job.status = "downloading".into();
+                job.bytes_downloaded = progress;
+                if total > 0 {
+                    job.total_bytes = Some(total);
+                }
+                job.speed_bps = speed;
+                job.error = None;
+            },
+            false,
+        )
+        .await;
+    }
+
+    if !current_job(app, id)
+        .await
+        .is_some_and(|job| is_active(&job.status))
+    {
+        let _ = session.stop().await;
+        return Ok(());
+    }
+    let final_stats = handle.stats();
+    if let Some(error) = final_stats
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        let _ = session.stop().await;
+        return Err(format!("磁力下载失败：{error}"));
+    }
+    // stop() pauses the torrent and waits for storage to close its file
+    // handles, so the finished files can be moved out of the temp directory.
+    session.stop().await;
+    if !current_job(app, id)
+        .await
+        .is_some_and(|job| is_active(&job.status))
+    {
+        return Ok(());
+    }
+
+    let files = collect_torrent_files(&temp_dir);
+    if files.is_empty() {
+        return Err("磁力下载已完成，但没有找到可用的文件。".into());
+    }
+    let disk_size: u64 = files
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum();
+    let total_bytes = final_stats
+        .total_bytes
+        .max(final_stats.progress_bytes)
+        .max(disk_size);
+
+    if files.len() == 1 {
+        let downloaded_path = &files[0];
+        let extension = downloaded_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("mp4")
+            .to_ascii_lowercase();
+        let same_extension = destination
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case(&extension));
+        let final_destination = if same_extension {
+            destination.to_path_buf()
+        } else {
+            let candidate = destination_with_extension(destination, &extension);
+            let _ = fs::remove_file(destination).await;
+            candidate
+        };
+        finish_task(app, id, downloaded_path, &final_destination, |job| {
+            job.status = "completed".into();
+            job.bytes_downloaded = total_bytes;
+            job.total_bytes = Some(total_bytes);
+            job.speed_bps = 0.0;
+            job.dest_path = Some(final_destination.to_string_lossy().into_owned());
+            job.suggested_name = final_destination
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&job.suggested_name)
+                .to_string();
+            job.error = None;
+        })
+        .await?;
+        let _ = fs::remove_dir_all(&temp_dir).await;
+        return Ok(());
+    }
+
+    let final_destination = torrent_output_directory(destination);
+    let _ = fs::remove_file(destination).await;
+    finish_task(app, id, &temp_dir, &final_destination, |job| {
         job.status = "completed".into();
-        job.bytes_downloaded = total;
-        job.total_bytes = Some(total);
+        job.bytes_downloaded = total_bytes;
+        job.total_bytes = Some(total_bytes);
         job.speed_bps = 0.0;
-        job.dest_path = Some(destination.to_string_lossy().into_owned());
+        job.dest_path = Some(final_destination.to_string_lossy().into_owned());
+        job.suggested_name = final_destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&job.suggested_name)
+            .to_string();
         job.error = None;
     })
     .await?;
-
     Ok(())
 }
 
@@ -659,6 +1097,100 @@ fn ytdlp_temp_dir(destination: &Path, id: &str) -> PathBuf {
         .and_then(|name| name.to_str())
         .unwrap_or("vv-download");
     destination.with_file_name(format!(".{name}.{id}.ytdlp"))
+}
+
+/// librqbit only merges AddTorrentOptions::trackers for torrent files, not for
+/// magnet URLs. Append public trackers to the URL itself so a magnet without
+/// any tracker can still discover peers before its metadata is downloaded.
+fn magnet_with_public_trackers(url: &str) -> String {
+    let existing_trackers: Vec<String> = url::Url::parse(url)
+        .map(|parsed| {
+            parsed
+                .query_pairs()
+                .filter(|(key, _)| key == "tr")
+                .map(|(_, value)| value.into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut result = url.trim().to_owned();
+    for tracker in PUBLIC_MAGNET_TRACKERS {
+        if existing_trackers
+            .iter()
+            .any(|existing| existing.trim() == *tracker)
+        {
+            continue;
+        }
+        result.push_str(if result.contains('?') { "&tr=" } else { "?tr=" });
+        result.extend(url::form_urlencoded::byte_serialize(tracker.as_bytes()));
+    }
+    result
+}
+
+fn is_vpn_tunnel_interface(name: &str) -> bool {
+    ["utun", "ppp", "ipsec"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Pick an `enN` interface from the IPv4 default-route rows. macOS keeps the
+/// physical LAN default route in the routing table while a VPN owns the
+/// primary default route, so this remains usable for direct DHT traffic.
+fn physical_default_interface_from_netstat(table: &str) -> Option<String> {
+    table.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()? != "default" {
+            return None;
+        }
+        fields
+            .find(|token| {
+                token.starts_with("en")
+                    && token.len() > 2
+                    && token[2..]
+                        .chars()
+                        .all(|character| character.is_ascii_digit())
+            })
+            .map(str::to_owned)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_vpn_physical_interface() -> Option<String> {
+    use std::process::Command;
+    let route = Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()?;
+    if !route.status.success() {
+        return None;
+    }
+    let route_text = String::from_utf8_lossy(&route.stdout);
+    let primary_interface = route_text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface:").map(str::trim))?;
+    if !is_vpn_tunnel_interface(primary_interface) {
+        return None;
+    }
+    let netstat = Command::new("/usr/sbin/netstat")
+        .args(["-rn", "-f", "inet"])
+        .output()
+        .ok()?;
+    if !netstat.status.success() {
+        return None;
+    }
+    physical_default_interface_from_netstat(&String::from_utf8_lossy(&netstat.stdout))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_vpn_physical_interface() -> Option<String> {
+    None
+}
+
+fn magnet_temp_dir(destination: &Path, id: &str) -> PathBuf {
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("vv-download");
+    destination.with_file_name(format!(".{name}.{id}.magnet"))
 }
 
 fn telegram_temp_path(destination: &Path, id: &str) -> PathBuf {
@@ -788,6 +1320,51 @@ fn destination_with_extension(destination: &Path, extension: &str) -> PathBuf {
         counter += 1;
     }
     candidate
+}
+
+/// Multi-file torrents live in a folder named after the destination without its
+/// placeholder media extension. Pick the first free name so existing downloads
+/// are never overwritten.
+fn torrent_output_directory(destination: &Path) -> PathBuf {
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    let stem = destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("vv-download");
+    let mut candidate = parent.join(stem);
+    let mut counter = 2;
+    while candidate.exists() {
+        candidate = parent.join(format!("{stem} ({counter})"));
+        counter += 1;
+    }
+    candidate
+}
+
+/// Collect every non-empty regular file produced by a torrent. Symlinks are
+/// ignored so a malicious torrent cannot point our player outside its folder.
+fn collect_torrent_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file() && metadata.len() > 0 {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// Download a yt-dlp-supported URL (which can use the source-specific saved
@@ -1194,6 +1771,8 @@ fn cleanup_active_artifacts_for(job: &DownloadJob) {
     let _ = std::fs::remove_file(telegram_temp_path(&destination, &job.id));
     let temp_dir = ytdlp_temp_dir(&destination, &job.id);
     let _ = std::fs::remove_dir_all(&temp_dir);
+    let magnet_dir = magnet_temp_dir(&destination, &job.id);
+    let _ = std::fs::remove_dir_all(&magnet_dir);
     // Only remove the destination if it is still our empty reservation.
     if let Ok(metadata) = std::fs::metadata(&destination) {
         if metadata.is_file() && metadata.len() == 0 {
@@ -1369,20 +1948,14 @@ pub(crate) fn sanitize_file_name(input: &str, kind: &str, url: &str) -> String {
     }
 
     let (stem, extension) = split_valid_extension(&cleaned);
-    if kind == "magnet" {
-        let stem = if extension.eq_ignore_ascii_case("magnet") {
-            stem.to_string()
-        } else {
-            cleaned.clone()
-        };
-        let stem = stem.trim_end_matches('.').trim();
-        return format!(
-            "{}.magnet",
-            if stem.is_empty() { "vv-download" } else { stem }
-        );
-    }
 
-    let (stem, extension) = if allowed_media_extension(extension) {
+    let placeholder_magnet_ext = kind == "magnet" && extension.eq_ignore_ascii_case("magnet");
+    let (stem, extension) = if placeholder_magnet_ext {
+        (
+            stem.to_string(),
+            infer_extension_from_url(url).unwrap_or_else(|| "mp4".into()),
+        )
+    } else if allowed_media_extension(extension) {
         (stem.to_string(), extension.to_ascii_lowercase())
     } else {
         let inferred = infer_extension_from_url(url).unwrap_or_else(|| "mp4".into());
@@ -1615,26 +2188,30 @@ mod tests {
     }
 
     #[test]
-    fn magnet_name_always_has_magnet_extension() {
+    fn magnet_name_uses_media_extension_for_real_downloads() {
         assert_eq!(
             sanitize_file_name(
                 "After Hours Archive 02",
                 "magnet",
                 "magnet:?xt=urn:btih:abc"
             ),
-            "After Hours Archive 02.magnet"
+            "After Hours Archive 02.mp4"
         );
         assert_eq!(
             sanitize_file_name("existing.MAGNET", "magnet", "magnet:?xt=urn:btih:abc"),
-            "existing.magnet"
+            "existing.mp4"
         );
         assert_eq!(
             sanitize_file_name(".magnet", "magnet", "magnet:?xt=urn:btih:abc"),
-            "magnet.magnet"
+            "magnet.mp4"
         );
         assert_eq!(
             sanitize_file_name("...", "magnet", "magnet:?xt=urn:btih:abc"),
-            "vv-download.magnet"
+            "vv-download.mp4"
+        );
+        assert_eq!(
+            sanitize_file_name("Episode.webm", "magnet", "magnet:?xt=urn:btih:abc"),
+            "Episode.webm"
         );
     }
 
@@ -1657,6 +2234,10 @@ mod tests {
             telegram_temp_path(dest, "task-1"),
             PathBuf::from("/tmp/vv/.Title.mp4.task-1.telegram")
         );
+        assert_eq!(
+            magnet_temp_dir(dest, "task-1"),
+            PathBuf::from("/tmp/vv/.Title.mp4.task-1.magnet")
+        );
     }
 
     #[test]
@@ -1676,6 +2257,20 @@ mod tests {
             .contains("不支持的下载类型"));
         assert!(normalize_download_request("http", "https://cdn.example/live.m3u8").is_err());
         assert!(normalize_download_request("http", "https://cdn.example/clip.mp4").is_ok());
+    }
+
+    #[test]
+    fn accepts_gallery_original_as_an_http_download() {
+        assert_eq!(
+            normalize_download_request("gallery", " https://cdn.example/gallery/one.jpg ").unwrap(),
+            (
+                "gallery".into(),
+                "https://cdn.example/gallery/one.jpg".into(),
+            )
+        );
+        assert!(
+            normalize_download_request("gallery", "ftp://cdn.example/gallery/one.jpg").is_err()
+        );
     }
 
     #[test]
@@ -1788,7 +2383,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_local_file_removes_regular_files_and_leaves_directories() {
+    async fn delete_local_file_removes_files_and_torrent_directories() {
         let dir = std::env::temp_dir().join(format!("vv-delete-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("video.mp4");
@@ -1800,10 +2395,12 @@ mod tests {
         assert!(!file.exists());
         // Repeating the request after the file vanished is harmless.
         delete_local_file(file_arg).await.unwrap();
-        let error = delete_local_file(dir_arg).await.unwrap_err();
-        assert!(error.contains("不支持文件夹或符号链接"));
-        assert!(dir.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("Extras")).unwrap();
+        std::fs::write(dir.join("movie.mkv"), b"movie").unwrap();
+        std::fs::write(dir.join("Extras/clip.mp4"), b"clip").unwrap();
+
+        delete_local_file(dir_arg).await.unwrap();
+        assert!(!dir.exists());
     }
 
     #[cfg(unix)]
@@ -1821,7 +2418,7 @@ mod tests {
         let error = delete_local_file(link.to_string_lossy().into_owned())
             .await
             .unwrap_err();
-        assert!(error.contains("不支持文件夹或符号链接"));
+        assert!(error.contains("符号链接"));
         assert!(target.exists());
         assert!(link.symlink_metadata().is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1833,6 +2430,121 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("绝对路径"));
+    }
+
+    #[tokio::test]
+    async fn resolve_local_media_picks_the_largest_video_from_a_torrent_folder() {
+        let dir = std::env::temp_dir().join(format!("vv-media-{}", uuid::Uuid::new_v4()));
+        let extras = dir.join("Extras");
+        std::fs::create_dir_all(&extras).unwrap();
+        let movie = dir.join("movie.mkv");
+        std::fs::write(&movie, b"larger movie").unwrap();
+        std::fs::write(extras.join("clip.mp4"), b"clip").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"notes").unwrap();
+        std::fs::write(dir.join("empty.mp4"), b"").unwrap();
+
+        let resolved = resolve_local_media(dir.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(PathBuf::from(resolved), movie);
+        let unchanged = resolve_local_media(movie.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(PathBuf::from(unchanged), movie);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn torrent_helpers_collect_files_and_avoid_overwriting_output_folders() {
+        let root = std::env::temp_dir().join(format!("vv-torrent-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("download");
+        std::fs::create_dir_all(dir.join("Extras")).unwrap();
+        let movie = dir.join("movie.mp4");
+        let extra = dir.join("Extras/clip.mp4");
+        std::fs::write(&movie, b"movie").unwrap();
+        std::fs::write(&extra, b"clip").unwrap();
+        std::fs::write(dir.join("empty.mp4"), b"").unwrap();
+        let files = collect_torrent_files(&dir);
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&movie));
+        assert!(files.contains(&extra));
+
+        let destination = root.join("Title.mp4");
+        std::fs::create_dir_all(root.join("Title")).unwrap();
+        assert_eq!(
+            torrent_output_directory(&destination),
+            root.join("Title (2)")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn appends_public_trackers_to_magnet_urls_without_duplicates() {
+        let original =
+            "magnet:?xt=urn:btih:B3D&dn=Demo&tr=https%3A%2F%2Ftracker.example%2Fannounce";
+        let result = magnet_with_public_trackers(original);
+        assert!(result.starts_with(original));
+        let parsed = url::Url::parse(&result).unwrap();
+        let trackers: Vec<String> = parsed
+            .query_pairs()
+            .filter(|(key, _)| key == "tr")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(
+            trackers
+                .iter()
+                .filter(|tracker| tracker.as_str() == "https://tracker.example/announce")
+                .count(),
+            1
+        );
+        assert!(trackers
+            .iter()
+            .any(|tracker| tracker == "http://tracker.opentrackr.org:1337/announce"));
+        assert_eq!(trackers.len(), PUBLIC_MAGNET_TRACKERS.len() + 1);
+        assert_eq!(magnet_with_public_trackers(&result), result);
+
+        let existing_public =
+            "magnet:?xt=urn:btih:B3D&tr=http%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce";
+        let deduped = magnet_with_public_trackers(existing_public);
+        let parsed = url::Url::parse(&deduped).unwrap();
+        let trackers: Vec<String> = parsed
+            .query_pairs()
+            .filter(|(key, _)| key == "tr")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(
+            trackers
+                .iter()
+                .filter(|tracker| tracker.as_str() == "http://tracker.opentrackr.org:1337/announce")
+                .count(),
+            1
+        );
+        assert_eq!(trackers.len(), PUBLIC_MAGNET_TRACKERS.len());
+    }
+
+    #[test]
+    fn identifies_vpn_tunnel_and_physical_default_interface() {
+        assert!(is_vpn_tunnel_interface("utun6"));
+        assert!(is_vpn_tunnel_interface("ppp0"));
+        assert!(!is_vpn_tunnel_interface("en0"));
+        let table = "default 198.18.0.1 UGScg utun6\ndefault 172.20.10.1 UGScIg en0\n";
+        assert_eq!(
+            physical_default_interface_from_netstat(table).as_deref(),
+            Some("en0")
+        );
+        assert_eq!(
+            physical_default_interface_from_netstat("default 192.168.1.1 UGScg en7\n").as_deref(),
+            Some("en7")
+        );
+        assert_eq!(
+            physical_default_interface_from_netstat("default 198.18.0.1 UGScg utun3\n"),
+            None
+        );
+        assert!(VPN_DHT_BOOTSTRAP_ADDRS.iter().all(|address| {
+            address
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        }));
     }
 }
 

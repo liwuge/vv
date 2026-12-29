@@ -243,7 +243,8 @@ function rotatePlayerVideo(): void {
 async function toPlayableSrc(raw: string, kind: PlaybackKind): Promise<string> {
   if (kind === 'local' && isTauri.value) {
     const { convertFileSrc } = await import('@tauri-apps/api/core')
-    const localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+    let localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+    localPath = (await backend.resolveLocalMedia?.(localPath)) ?? localPath
     return convertFileSrc(localPath)
   }
   return raw
@@ -286,7 +287,7 @@ async function setupSource(): Promise<void> {
       addressMode.value === 'source'
         ? '这个项目没有保存来源地址。'
         : parseMagnet(current.sourceUrl) || (current.downloadUrl && /^magnet:/i.test(current.downloadUrl))
-          ? '磁力条目需要先保存并取得本地媒体文件，当前没有可直接播放的视频流。'
+          ? '磁力条目需要先下载并取得本地媒体文件，当前没有可直接播放的视频流。'
           : '这个项目还没有解析到可播放的媒体地址。它可能只是来源页，或来源没有公开视频直链。'
     return
   }
@@ -700,7 +701,7 @@ onBeforeUnmount(() => {
             @click="downloadFromPlayer()"
           >
             <Download class="size-3" />
-            {{ canSaveMagnet ? '保存磁力' : '下载视频' }}
+            {{ canSaveMagnet ? '下载磁力' : '下载视频' }}
           </button>
           <span v-else-if="!readonly && activeJob" class="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
             <LoaderCircle class="size-3 animate-spin" />

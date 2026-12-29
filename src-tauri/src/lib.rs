@@ -667,6 +667,11 @@ async fn delete_local_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn resolve_local_media(path: String) -> Result<String, String> {
+    downloads::resolve_local_media(path).await
+}
+
+#[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     let parsed =
         url::Url::parse(url.trim()).map_err(|_| "要打开的链接不是有效 URL。".to_string())?;
@@ -882,6 +887,7 @@ pub fn run() {
             cancel_download,
             remove_download,
             delete_local_file,
+            resolve_local_media,
             open_external,
             reveal_path,
             update::check_for_update,

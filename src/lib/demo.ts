@@ -144,7 +144,7 @@ export function createDemoItems(): MediaItem[] {
       author: 'After Hours',
       performers: ['江依'],
       tags: ['夜色', '人物'],
-      description: '闭店之后的街区与仍亮着的窗口。磁力条目：在桌面端保存后会得到一个 .magnet 种子文件。',
+      description: '闭店之后的街区与仍亮着的窗口。磁力条目：在桌面端会通过 BitTorrent 下载真实文件。',
       durationSec: 985,
       year: 2024,
       addedAt: '2026-11-27T23:55:00+08:00',

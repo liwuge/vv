@@ -190,7 +190,7 @@ describe('preparing download requests', () => {
     expect(ui.getDownloadRequest(media({ downloadUrl: validMagnet }))).toEqual({
       url: validMagnet,
       kind: 'magnet',
-      suggestedName: 'Archive.magnet',
+      suggestedName: 'Archive.mp4',
     })
     expect(ui.getDownloadRequest(media({ sourceUrl: 'https://cdn.example/clip.webm?token=1' }))).toEqual({
       url: 'https://cdn.example/clip.webm?token=1',

@@ -42,6 +42,7 @@ pbkdf2 = "0.12"
 sha1 = "0.10"
 wreq = "=6.0.0-rc.31"
 wreq-util = "=3.0.0-rc.14"
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_LibraryLoader"] }

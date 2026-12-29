@@ -94,6 +94,8 @@ export interface VvBackend {
   removeDownload(id: string, deleteFile: boolean): Promise<void>
   /** 删除条目已下载的单个本地文件；文件不存在也视为成功。 */
   deleteLocalFile(path: string): Promise<void>
+  /** 把已下载文件或 BitTorrent 文件夹解析为可播放的媒体文件路径。 */
+  resolveLocalMedia?(path: string): Promise<string>
   subscribeDownloads(listener: (job: DownloadJob) => void): Promise<() => void>
   openExternal(url: string): Promise<void>
   revealPath(path: string): Promise<void>
@@ -258,7 +260,11 @@ function createWebBackend(): VvBackend {
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
-      anchor.download = safeFileName(job.suggestedName.endsWith('.magnet') ? job.suggestedName : `${job.suggestedName}.magnet`)
+      const stem = job.suggestedName
+        .replace(/\.magnet$/i, '')
+        .replace(/\.[a-z0-9]+$/i, '')
+        .trim() || 'vv-download'
+      anchor.download = safeFileName(`${stem}.magnet`)
       document.body.appendChild(anchor)
       anchor.click()
       anchor.remove()
@@ -983,6 +989,10 @@ function createTauriBackend(): VvBackend {
 
     async deleteLocalFile(path) {
       await invoke('delete_local_file', { path })
+    },
+
+    async resolveLocalMedia(path) {
+      return invoke<string>('resolve_local_media', { path })
     },
 
     async subscribeDownloads(listener) {
