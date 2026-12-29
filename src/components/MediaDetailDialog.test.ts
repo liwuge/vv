@@ -137,7 +137,7 @@ afterEach(() => {
 })
 
 describe('MediaDetailDialog gallery', () => {
-  it('renders the numbered gallery and downloads one image without an itemId', async () => {
+  it('renders the numbered gallery as one project download action', async () => {
     const gallery = makeGalleryItem()
     await mountDialog([gallery])
     useUiStore().openDetail(gallery.id)
@@ -148,7 +148,7 @@ describe('MediaDetailDialog gallery', () => {
     expect(section?.querySelector('h3')?.textContent).toBe('作品图集')
     expect(section?.textContent).toContain('共 3 张')
     expect(section?.textContent).not.toContain('左右滑动查看')
-    expect(section?.querySelector('p[title="点击放大，左右滑动查看，可逐张下载原图"]')).not.toBeNull()
+    expect(section?.querySelector('p[title="点击放大，左右滑动查看，下载项目原图"]')).not.toBeNull()
     expect(section?.querySelector('.grid')?.className).toContain('grid-cols-2')
     expect(section?.querySelector('.grid')?.className).toContain('sm:grid-cols-3')
     const images = section!.querySelectorAll('img')
@@ -157,30 +157,31 @@ describe('MediaDetailDialog gallery', () => {
     expect(images[0]?.getAttribute('loading')).toBe('lazy')
     expect(section?.textContent).toContain('1 / 3')
 
-    const buttons = section!.querySelectorAll<HTMLButtonElement>('[data-vv-gallery-download]')
-    expect(buttons).toHaveLength(3)
-    expect(buttons[0]?.textContent).toContain('下载第 1 张原图')
+    expect(section!.querySelectorAll('[data-vv-gallery-download]')).toHaveLength(0)
+    const projectButtons = document.querySelectorAll<HTMLButtonElement>('[data-vv-gallery-download-all]')
+    expect(projectButtons).toHaveLength(1)
+    expect(projectButtons[0]?.textContent).toContain('下载项目原图')
     const imageOnlyNote = document.querySelector('[data-vv-image-only-note]')
     expect(imageOnlyNote?.textContent).toContain('图片帖')
     expect(imageOnlyNote?.getAttribute('title')).toContain(
-      '可在下方逐张下载原图',
+      '可下载整个项目的原图',
     )
 
-    click(buttons[0]!)
+    click(projectButtons[0]!)
     await settle()
 
-    expect(backend.startDownload).toHaveBeenCalledTimes(1)
+    expect(backend.startDownload).toHaveBeenCalledTimes(3)
     const request = backend.startDownload.mock.calls[0]?.[0] as DownloadRequest
     expect(request).toEqual({
+      itemId: 'gallery-item',
       url: galleryImages[0],
       suggestedName: 'gallery-demo-01.jpg',
       source: 'instagram',
-      kind: 'http',
+      kind: 'gallery',
       folderName: 'Post by yasal_170',
     })
-    expect(request.itemId).toBeUndefined()
     expect(useToastStore().messages.at(-1)?.message).toBe(
-      '已开始下载第 1 张原图，可在下载队列查看进度',
+      '已开始下载项目原图（3 张），可在下载队列查看进度',
     )
   })
 
@@ -202,7 +203,7 @@ describe('MediaDetailDialog gallery', () => {
     expect(viewer.index).toBe(1)
   })
 
-  it('starts every gallery image without an itemId and reports the batch', async () => {
+  it('downloads all gallery images as one project and reports the batch', async () => {
     const gallery = makeGalleryItem()
     await mountDialog([gallery])
     useUiStore().openDetail(gallery.id)
@@ -224,13 +225,13 @@ describe('MediaDetailDialog gallery', () => {
     expect(
       requests.every(
         (request) =>
-          request.itemId === undefined &&
-          request.kind === 'http' &&
+          request.itemId === 'gallery-item' &&
+          request.kind === 'gallery' &&
           request.folderName === 'Post by yasal_170',
       ),
     ).toBe(true)
     expect(useToastStore().messages.at(-1)?.message).toBe(
-      '已开始下载全部 3 张原图，可在下载队列查看进度',
+      '已开始下载项目原图（3 张），可在下载队列查看进度',
     )
   })
 
@@ -247,15 +248,16 @@ describe('MediaDetailDialog gallery', () => {
     useUiStore().openDetail(single.id)
     await settle()
 
-    click(document.querySelector('[data-vv-gallery-download]')!)
+    click(document.querySelector('[data-vv-gallery-download-all]')!)
     await settle()
 
     const request = backend.startDownload.mock.calls[0]?.[0] as DownloadRequest
     expect(request).toEqual({
+      itemId: 'single-gallery',
       url: 'https://cdn.example/gallery/only.jpg',
       suggestedName: 'single-01.jpg',
       source: 'web',
-      kind: 'http',
+      kind: 'gallery',
     })
     expect('folderName' in request).toBe(false)
   })
@@ -267,11 +269,17 @@ describe('MediaDetailDialog gallery', () => {
     useUiStore().openDetail(gallery.id)
     await settle()
 
-    click(document.querySelector('[data-vv-gallery-download]')!)
-    await settle()
+    click(document.querySelector('[data-vv-gallery-download-all]')!)
+    await settle(30)
 
-    expect(useToastStore().messages.at(-1)?.message).toBe('磁盘已满')
+    expect(backend.startDownload).toHaveBeenCalledTimes(3)
+    expect(useToastStore().messages.at(-1)?.message).toBe(
+      '已开始 2 张原图，1 张未能加入下载队列：磁盘已满',
+    )
     expect(useToastStore().messages.at(-1)?.tone).toBe('error')
+    expect(document.querySelector('[data-vv-detail-download-error]')?.textContent).toContain(
+      '下载失败：磁盘已满',
+    )
   })
 })
 

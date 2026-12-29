@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { MediaItem, ResolveResult } from '@/lib/types'
+import type { DownloadJob, DownloadRequest, MediaItem, ResolveResult } from '@/lib/types'
 import { createMediaItem } from '@/lib/sources'
 
 const mockBackend = vi.hoisted(() => ({
@@ -27,6 +27,7 @@ const mockBackend = vi.hoisted(() => ({
 vi.mock('@/lib/backend', () => ({ getBackend: () => mockBackend }))
 
 import { useLibraryStore } from './library'
+import { useDownloadsStore } from './downloads'
 import { useSettingsStore } from './settings'
 import { useToastStore } from './toast'
 import { useUiStore } from './ui'
@@ -163,6 +164,30 @@ describe('preparing download requests', () => {
       updatedAt: item.addedAt,
       ...overrides,
     })
+
+  const queuedGalleryJob = (request: DownloadRequest): DownloadJob => ({
+    id: `job-${request.suggestedName}`,
+    ...request,
+    status: 'queued',
+    bytesDownloaded: 0,
+    totalBytes: 1280,
+    speedBps: 0,
+    createdAt: '2026-12-29T00:00:00.000Z',
+    updatedAt: '2026-12-29T00:00:00.000Z',
+  })
+
+  const galleryItem = () => media({
+    id: 'gallery-1',
+    source: 'instagram',
+    sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+    title: 'Post by yasal_170',
+    coverUrl: 'https://cdn.example/gallery-demo/cover.jpg',
+    tags: ['图片'],
+    images: [
+      'https://cdn.example/gallery-demo/one.jpg',
+      'https://cdn.example/gallery-demo/two.webp',
+    ],
+  })
 
   it('rejects missing, malformed magnet and non-HTTP media routes', () => {
     const ui = useUiStore()
@@ -541,6 +566,116 @@ describe('preparing download requests', () => {
 
     expect(result).toEqual({ ok: true, jobId: 'ok-download' })
   })
+  it('queues every gallery original as one project download with a single toast', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockImplementation(async (request: DownloadRequest) => queuedGalleryJob(request))
+    const gallery = galleryItem()
+
+    expect(await ui.downloadGalleryItem(gallery)).toEqual({ ok: true, jobId: 'job-gallery-demo-01.jpg' })
+    expect(mockBackend.startDownload.mock.calls.map(([request]) => request)).toEqual([
+      {
+        itemId: 'gallery-1',
+        url: 'https://cdn.example/gallery-demo/one.jpg',
+        suggestedName: 'gallery-demo-01.jpg',
+        source: 'instagram',
+        kind: 'gallery',
+        folderName: 'Post by yasal_170',
+      },
+      {
+        itemId: 'gallery-1',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        source: 'instagram',
+        kind: 'gallery',
+        folderName: 'Post by yasal_170',
+      },
+    ])
+    expect(useToastStore().messages.at(-1)).toMatchObject({
+      message: '已开始下载项目原图（2 张），可在下载队列查看进度',
+      tone: 'success',
+    })
+  })
+
+  it('continues after a rejected gallery original and reports the partial batch', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload
+      .mockRejectedValueOnce(new Error('磁盘已满'))
+      .mockImplementation(async (request: DownloadRequest) => queuedGalleryJob(request))
+
+    expect(await ui.downloadGalleryItem(galleryItem())).toEqual({
+      ok: true,
+      jobId: 'job-gallery-demo-02.jpg',
+      error: '磁盘已满',
+    })
+    expect(mockBackend.startDownload).toHaveBeenCalledTimes(2)
+    expect(useToastStore().messages.at(-1)).toMatchObject({
+      message: '已开始 1 张原图，1 张未能加入下载队列：磁盘已满',
+      tone: 'error',
+    })
+  })
+
+  it('does not queue a project again while its originals are active', async () => {
+    const ui = useUiStore()
+    mockBackend.startDownload.mockImplementation(async (request: DownloadRequest) => queuedGalleryJob(request))
+    const gallery = galleryItem()
+
+    expect((await ui.downloadGalleryItem(gallery)).ok).toBe(true)
+    const again = await ui.downloadGalleryItem(gallery)
+
+    expect(again.ok).toBe(false)
+    expect(mockBackend.startDownload).toHaveBeenCalledTimes(2)
+    expect(useToastStore().messages.at(-1)).toMatchObject({ message: '这个项目已经在下载队列中', tone: 'info' })
+  })
+
+  it('retries only the unfinished originals of a project', async () => {
+    const ui = useUiStore()
+    const gallery = galleryItem()
+    const first = {
+      ...queuedGalleryJob({
+        itemId: 'gallery-1',
+        url: 'https://cdn.example/gallery-demo/one.jpg',
+        suggestedName: 'gallery-demo-01.jpg',
+        source: 'instagram',
+        kind: 'gallery',
+        folderName: 'Post by yasal_170',
+      }),
+      status: 'completed' as const,
+      destPath: '/downloads/Post by yasal_170/gallery-demo-01.jpg',
+    }
+    const second = {
+      ...queuedGalleryJob({
+        itemId: 'gallery-1',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        source: 'instagram',
+        kind: 'gallery',
+        folderName: 'Post by yasal_170',
+      }),
+      status: 'failed' as const,
+      error: '连接断开',
+    }
+    useDownloadsStore().jobs = [first, second]
+    mockBackend.startDownload.mockImplementation(async (request: DownloadRequest) => ({
+      ...queuedGalleryJob(request),
+      id: 'retry-gallery-02',
+    }))
+
+    expect(await ui.downloadGalleryItem(gallery, { retry: true })).toEqual({
+      ok: true,
+      jobId: 'retry-gallery-02',
+    })
+    expect(mockBackend.startDownload).toHaveBeenCalledTimes(1)
+    expect(mockBackend.startDownload).toHaveBeenCalledWith(expect.objectContaining({
+      itemId: 'gallery-1',
+      suggestedName: 'gallery-demo-02.jpg',
+      kind: 'gallery',
+    }))
+    expect(useToastStore().messages.at(-1)).toMatchObject({
+      message: '已开始重试项目原图（1 张），可在下载队列查看进度',
+      tone: 'success',
+    })
+  })
+
 })
 
 describe('refreshing Telegram metadata through MTProto', () => {

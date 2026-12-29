@@ -1,18 +1,22 @@
 import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DownloadJob, NetworkInfo } from '@/lib/types'
+import type { DownloadJob, DownloadRequest, MediaItem, NetworkInfo } from '@/lib/types'
 
 const backend = vi.hoisted(() => ({
   kind: 'tauri',
   getNetworkInfo: vi.fn(),
   revealPath: vi.fn(),
+  startDownload: vi.fn(),
+  cancelDownload: vi.fn(),
+  removeDownload: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
 
 import DownloadQueueDialog from './DownloadQueueDialog.vue'
 import { useDownloadsStore } from '@/stores/downloads'
+import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
 
 const mounted: Array<{ unmount: () => void; host: HTMLElement }> = []
@@ -90,6 +94,9 @@ beforeEach(() => {
   backend.getNetworkInfo.mockReset()
   backend.getNetworkInfo.mockResolvedValue(makeNetworkInfo())
   backend.revealPath.mockReset().mockResolvedValue(undefined)
+  backend.startDownload.mockReset()
+  backend.cancelDownload.mockReset().mockResolvedValue(undefined)
+  backend.removeDownload.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -321,5 +328,215 @@ describe('DownloadQueueDialog job labels', () => {
     expect(document.body.textContent).toContain('private-clip.mp4')
     expect(document.body.textContent).toContain('Telegram 下载')
     expect(document.body.textContent).not.toContain('HTTP 下载')
+  })
+
+  it("keeps a magnet without metadata in an explicit waiting state instead of showing 4%", async () => {
+    const { ui, downloads } = mountDialog()
+    downloads.jobs = [
+      makeJob({
+        id: "magnet-job",
+        source: "magnet",
+        kind: "magnet",
+        status: "downloading",
+        bytesDownloaded: 0,
+        totalBytes: undefined,
+        speedBps: 0,
+        suggestedName: "磁力 · B3D7179216.mp4",
+      }),
+    ]
+    ui.openQueue()
+    await settle()
+
+    expect(document.body.textContent).toContain("正在获取磁力元数据…")
+    expect(document.body.textContent).toContain("0%")
+    expect(document.body.textContent).not.toContain("4%")
+  })
+})
+
+describe('DownloadQueueDialog project groups', () => {
+  function makeGalleryItem(): MediaItem {
+    return {
+      id: 'post-1',
+      title: 'Post by yasal_170',
+      source: 'instagram',
+      sourceUrl: 'https://www.instagram.com/p/gallery-demo/',
+      coverUrl: 'https://cdn.example/gallery-demo/cover.jpg',
+      images: [
+        'https://cdn.example/gallery-demo/one.jpg',
+        'https://cdn.example/gallery-demo/two.webp',
+      ],
+      tags: ['图片'],
+      performers: [],
+      addedAt: '2026-12-22T00:00:00.000Z',
+      updatedAt: '2026-12-22T00:00:00.000Z',
+    }
+  }
+
+  function makeGalleryJob(overrides: Partial<DownloadJob> = {}): DownloadJob {
+    return makeJob({
+      id: 'gallery-a',
+      itemId: 'post-1',
+      source: 'instagram',
+      kind: 'gallery',
+      url: 'https://cdn.example/gallery-demo/one.jpg',
+      suggestedName: 'gallery-demo-01.jpg',
+      status: 'queued',
+      totalBytes: 1024,
+      speedBps: 0,
+      ...overrides,
+    })
+  }
+
+  function findButton(label: string): HTMLButtonElement {
+    const target = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+      .find((entry) => entry.textContent?.includes(label))
+    expect(target).toBeTruthy()
+    return target!
+  }
+
+  it('shows every original of one project in one queue row and counts projects in tabs', async () => {
+    const { ui, downloads } = mountDialog()
+    useLibraryStore().items = [makeGalleryItem()]
+    downloads.jobs = [
+      makeGalleryJob({
+        id: 'gallery-a',
+        status: 'completed',
+        destPath: '/downloads/Post by yasal_170/gallery-demo-01.jpg',
+        bytesDownloaded: 1024,
+      }),
+      makeGalleryJob({
+        id: 'gallery-b',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        status: 'downloading',
+        bytesDownloaded: 512,
+        speedBps: 256,
+      }),
+    ]
+    ui.openQueue()
+    await settle()
+
+    const rows = document.querySelectorAll('[data-vv-queue-group]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.getAttribute('data-group-kind')).toBe('gallery')
+    expect(rows[0]?.querySelector('[data-vv-queue-title]')?.textContent).toBe('Post by yasal_170')
+    expect(rows[0]?.textContent).toContain('项目原图下载')
+    expect(rows[0]?.textContent).toContain('已保存 1 / 2 张')
+    expect(rows[0]?.textContent).not.toContain('gallery-demo-01.jpg')
+    expect(rows[0]?.textContent).not.toContain('gallery-demo-02.jpg')
+    const tabLabels = Array.from(document.querySelectorAll('[role="tab"]'))
+      .map((entry) => entry.textContent?.replace(/\s+/g, ' ').trim())
+    expect(tabLabels).toEqual(['全部 1', '进行中 1', '已结束 0'])
+    expect(document.body.textContent).toContain('正在处理 1 个项目')
+  })
+
+  it('cancels every active transfer belonging to one gallery project', async () => {
+    const { ui, downloads } = mountDialog()
+    useLibraryStore().items = [makeGalleryItem()]
+    downloads.jobs = [
+      makeGalleryJob({ id: 'gallery-a', status: 'downloading' }),
+      makeGalleryJob({
+        id: 'gallery-b',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        status: 'queued',
+      }),
+    ]
+    ui.openQueue()
+    await settle()
+
+    findButton('取消下载').click()
+    await settle(20)
+
+    expect(backend.cancelDownload.mock.calls.map(([id]) => id).sort()).toEqual(['gallery-a', 'gallery-b'])
+  })
+
+  it('deletes every completed original only after confirming the project-level dialog', async () => {
+    const { ui, downloads } = mountDialog()
+    useLibraryStore().items = [makeGalleryItem()]
+    downloads.jobs = [
+      makeGalleryJob({
+        id: 'gallery-a',
+        status: 'completed',
+        destPath: '/downloads/Post by yasal_170/gallery-demo-01.jpg',
+        bytesDownloaded: 1024,
+      }),
+      makeGalleryJob({
+        id: 'gallery-b',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        status: 'completed',
+        destPath: '/downloads/Post by yasal_170/gallery-demo-02.jpg',
+        bytesDownloaded: 1024,
+      }),
+    ]
+    ui.openQueue()
+    await settle()
+
+    findButton('删除文件').click()
+    await settle()
+    expect(document.body.textContent).toContain('永久删除这个项目的全部本地原图？')
+    expect(document.body.textContent).toContain('/downloads/Post by yasal_170/gallery-demo-01.jpg')
+    expect(document.body.textContent).toContain('/downloads/Post by yasal_170/gallery-demo-02.jpg')
+    expect(backend.removeDownload).not.toHaveBeenCalled()
+
+    findButton('确认删除').click()
+    await settle(30)
+
+    const removed = backend.removeDownload.mock.calls.map(([id, deleteFile]) => [id, deleteFile])
+    expect(removed.sort(([left], [right]) => String(left).localeCompare(String(right))))
+      .toEqual([['gallery-a', true], ['gallery-b', true]])
+    expect(downloads.jobs).toEqual([])
+  })
+
+  it('retries only the unfinished originals after clicking the project retry action', async () => {
+    const { ui, downloads } = mountDialog()
+    useLibraryStore().items = [makeGalleryItem()]
+    downloads.jobs = [
+      makeGalleryJob({
+        id: 'gallery-a',
+        status: 'completed',
+        destPath: '/downloads/Post by yasal_170/gallery-demo-01.jpg',
+        bytesDownloaded: 1024,
+      }),
+      makeGalleryJob({
+        id: 'gallery-b',
+        url: 'https://cdn.example/gallery-demo/two.webp',
+        suggestedName: 'gallery-demo-02.jpg',
+        status: 'failed',
+        error: '连接断开',
+      }),
+    ]
+    backend.startDownload.mockImplementation(async (request: DownloadRequest): Promise<DownloadJob> => ({
+      id: 'retry-gallery-b',
+      itemId: request.itemId,
+      url: request.url,
+      suggestedName: request.suggestedName,
+      source: request.source,
+      kind: request.kind,
+      status: 'queued',
+      bytesDownloaded: 0,
+      totalBytes: 1024,
+      speedBps: 0,
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+    }))
+    ui.openQueue()
+    await settle()
+
+    findButton('重新下载').click()
+    await settle(30)
+
+    expect(backend.startDownload).toHaveBeenCalledTimes(1)
+    expect(backend.startDownload).toHaveBeenCalledWith({
+      itemId: 'post-1',
+      url: 'https://cdn.example/gallery-demo/two.webp',
+      suggestedName: 'gallery-demo-02.jpg',
+      source: 'instagram',
+      kind: 'gallery',
+      folderName: 'Post by yasal_170',
+    })
+    expect(downloads.jobs.find((job) => job.id === 'retry-gallery-b')?.status).toBe('queued')
+    expect(document.body.textContent).toContain('已保存 1 / 2 张')
   })
 })

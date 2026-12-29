@@ -5,6 +5,7 @@ import { getBackend } from '@/lib/backend'
 import { useLibraryStore } from './library'
 import { useToastStore } from './toast'
 import { useHiddenStore } from './hidden'
+import { buildDownloadGroups, galleryDownloadSummary } from '@/lib/download-groups'
 
 export const useDownloadsStore = defineStore('downloads', () => {
   const jobs = ref<DownloadJob[]>([])
@@ -77,29 +78,48 @@ export const useDownloadsStore = defineStore('downloads', () => {
     return false
   }
 
+  function itemTitle(itemId: string): string | undefined {
+    return library.getItem(itemId)?.title || hidden.items.find((item) => item.id === itemId)?.title
+  }
+
   function upsert(job: DownloadJob): void {
     if (removedIds.has(job.id)) return
+    const galleryJob = job.kind === 'gallery'
+    const beforeGroup = galleryJob && job.itemId
+      ? galleryDownloadSummary(jobs.value, job.itemId, itemTitle)
+      : undefined
     const index = jobs.value.findIndex((entry) => entry.id === job.id)
     if (index >= 0) {
       const previous = jobs.value[index]
       if (isStaleUpdate(previous, job)) return
       jobs.value[index] = { ...job }
-      if (previous.status !== 'completed' && job.status === 'completed' && job.itemId) {
+      if (!galleryJob && previous.status !== 'completed' && job.status === 'completed' && job.itemId) {
         markItemDownloaded(job.itemId, job.destPath, job.suggestedName)
         toast.success(`下载完成：${job.suggestedName}`)
       }
-      if (previous.status !== 'failed' && job.status === 'failed') {
+      if (!galleryJob && previous.status !== 'failed' && job.status === 'failed') {
         toast.error(job.error || `下载失败：${job.suggestedName}`)
       }
     } else {
       jobs.value.unshift({ ...job })
-      if (job.status === 'completed' && job.itemId) {
+      if (!galleryJob && job.status === 'completed' && job.itemId) {
         markItemDownloaded(job.itemId, job.destPath, job.suggestedName)
         toast.success(`下载完成：${job.suggestedName}`)
       }
-      if (job.status === 'failed') {
+      if (!galleryJob && job.status === 'failed') {
         toast.error(job.error || `下载失败：${job.suggestedName}`)
       }
+    }
+    if (!galleryJob || !job.itemId) return
+    // Gallery files are originals, not the item's playable local file: never
+    // write one of them into item.localPath. Report only once when the whole
+    // project reaches a terminal state.
+    const afterGroup = galleryDownloadSummary(jobs.value, job.itemId, itemTitle)
+    if (!afterGroup) return
+    if (afterGroup.status === 'completed' && beforeGroup?.status !== 'completed') {
+      toast.success(`项目原图已下载完成：${afterGroup.title}`)
+    } else if (afterGroup.status === 'failed' && beforeGroup && (beforeGroup.status === 'downloading' || beforeGroup.status === 'queued')) {
+      toast.error(afterGroup.error || `项目原图有 ${afterGroup.totalCount - afterGroup.completedCount} 张未能下载`)
     }
   }
 
@@ -126,7 +146,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
         // silent so restarting does not replay old toast notifications.
         const latestCompleted = new Map<string, DownloadJob>()
         for (const job of existing) {
-          if (job.status !== 'completed' || !job.itemId) continue
+          if (job.status !== 'completed' || !job.itemId || job.kind === 'gallery') continue
           const previous = latestCompleted.get(job.itemId)
           if (!previous || job.updatedAt > previous.updatedAt) latestCompleted.set(job.itemId, job)
         }
@@ -205,7 +225,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
   async function removeJobRecord(id: string, deleteFile = false): Promise<void> {
     await backend.removeDownload(id, deleteFile)
     const job = jobs.value.find((entry) => entry.id === id)
-    if (deleteFile && job?.status === 'completed' && job.destPath && job.itemId) {
+    if (deleteFile && job?.status === 'completed' && job.destPath && job.itemId && job.kind !== 'gallery') {
       await clearItemDownloaded(job.itemId, job.destPath)
     }
     removedIds.add(id)
@@ -258,6 +278,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
   return {
     jobs,
     loaded,
+    itemTitle,
     backendKind: backend.kind,
     activeIds,
     activeItemIds,

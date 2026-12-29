@@ -223,7 +223,7 @@ export interface ResolveResult {
   telegramMedia?: TelegramMedia
 }
 
-export type DownloadKind = 'http' | 'magnet' | 'ytdlp' | 'telegram'
+export type DownloadKind = 'http' | 'magnet' | 'ytdlp' | 'telegram' | 'gallery'
 
 export type DownloadStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled'
 

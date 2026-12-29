@@ -21,7 +21,7 @@ import {
   Users,
 } from '@lucide/vue'
 import Hls from 'hls.js'
-import type { DownloadJob, DownloadRequest, MediaItem, VideoLoadMode } from '@/lib/types'
+import type { DownloadJob, MediaItem, VideoLoadMode } from '@/lib/types'
 import {
   SOURCE_META,
   canDownloadMediaItem,
@@ -30,6 +30,8 @@ import {
   parseMagnet,
 } from '@/lib/sources'
 import { clampPercent, errorMessage, formatBytes, formatDuration, formatSavedAt, formatSpeed } from '@/lib/utils'
+import { galleryDownloadSummary, isDownloadActive, type DownloadGroup } from '@/lib/download-groups'
+import { galleryImagesOf } from '@/lib/gallery-download'
 import { fittedVideoStyle, rotateClockwise, type QuarterTurn } from '@/lib/media-rotation'
 import { clearVideoHandoff, setVideoHandoff } from '@/lib/video-handoff'
 import { getBackend } from '@/lib/backend'
@@ -72,17 +74,23 @@ function gallerySrc(url: string): string {
   return mediaCache.srcFor(url) || url
 }
 const downloadStartError = ref('')
+const galleryDownloadStarting = ref(false)
+const galleryCancelling = ref(false)
 
 const playable = computed(() => (item.value ? Boolean(ui.playableUrlFor(item.value)) : false))
-const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
-const latestJob = computed(() => (item.value ? downloads.jobs.find((job) => job.itemId === item.value?.id) : undefined))
-const progressJob = computed(() => activeJob.value ?? latestJob.value)
 const imageOnly = computed(() => (item.value ? isImageOnlyMedia(item.value) : false))
-const galleryImages = computed<string[]>(() => {
+const galleryImages = computed<string[]>(() => (item.value ? galleryImagesOf(item.value) : []))
+const galleryGroup = computed<DownloadGroup | undefined>(() => {
   const current = item.value
-  if (!current) return []
-  if (current.images?.length) return current.images
-  return imageOnly.value && current.coverUrl ? [current.coverUrl] : []
+  if (!current || !galleryImages.value.length) return undefined
+  return galleryDownloadSummary(downloads.jobs, current.id, () => current.title)
+})
+const activeJob = computed(() => (item.value ? downloads.activeJobForItem(item.value.id) : undefined))
+const latestJob = computed(() => (item.value ? downloads.jobs.find((job) => job.itemId === item.value?.id && job.kind !== 'gallery') : undefined))
+const progressJob = computed(() => {
+  if (activeJob.value && activeJob.value.kind !== 'gallery') return activeJob.value
+  if (galleryGroup.value) return undefined
+  return latestJob.value
 })
 const canDownload = computed(() => (item.value ? canDownloadMediaItem(item.value) : false))
 const magnetOnly = computed(() => {
@@ -122,8 +130,13 @@ function close(): void {
   ui.closeDetail()
 }
 
+function isFetchingMagnetMetadata(job: DownloadJob): boolean {
+  return job.kind === 'magnet' && job.status === 'downloading' && !(job.totalBytes && job.totalBytes > 0) && job.bytesDownloaded === 0
+}
+
 function jobPercent(job: DownloadJob): number {
   if (job.status === 'completed') return 100
+  if (isFetchingMagnetMetadata(job)) return 0
   if (!job.totalBytes || job.totalBytes <= 0) return job.status === 'downloading' ? 4 : 0
   return clampPercent((job.bytesDownloaded / job.totalBytes) * 100)
 }
@@ -139,10 +152,57 @@ function jobMinutes(job: DownloadJob): string {
 
 function jobTitle(job: DownloadJob): string {
   if (job.status === 'queued') return '排队等待下载'
-  if (job.status === 'downloading') return magnetOnly.value ? '正在保存磁力任务' : '正在下载到本地'
+  if (job.status === 'downloading') {
+    if (isFetchingMagnetMetadata(job)) return '正在获取磁力元数据…'
+    return magnetOnly.value ? '正在通过 BitTorrent 下载' : '正在下载到本地'
+  }
   if (job.status === 'completed') return '已保存到本地'
   if (job.status === 'failed') return '上次下载未完成'
   return '下载已取消'
+}
+
+function galleryPercent(group: DownloadGroup): number {
+  if (group.status === 'completed') return 100
+  if (!group.totalBytes || group.totalBytes <= 0) return group.status === 'downloading' ? 4 : 0
+  return clampPercent(group.percent)
+}
+
+function galleryMinutes(group: DownloadGroup): string {
+  if (!group.totalBytes || !group.speedBps || group.speedBps <= 0) return ''
+  const remaining = Math.max(0, group.totalBytes - group.bytesDownloaded)
+  const seconds = Math.round(remaining / group.speedBps)
+  if (seconds < 60) return `约 ${seconds} 秒`
+  const minutes = Math.round(seconds / 60)
+  return `约 ${minutes} 分钟`
+}
+
+function galleryTitle(group: DownloadGroup): string {
+  if (group.status === 'queued') return '排队等待下载项目原图'
+  if (group.status === 'downloading') return '正在下载项目原图'
+  if (group.status === 'completed') return '项目原图已全部保存到本地'
+  if (group.status === 'failed') return '项目原图下载未完成'
+  return '项目原图下载已取消'
+}
+
+function galleryGroupError(group: DownloadGroup): string {
+  if (group.status !== 'failed') return ''
+  return group.error || `还有 ${group.totalCount - group.completedCount} 张原图未能下载`
+}
+
+const galleryDestFolder = computed(() => {
+  const first = galleryGroup.value?.destPaths[0] || ''
+  if (!first) return ''
+  const cut = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'))
+  return cut >= 0 ? first.slice(0, cut + 1) : first
+})
+
+function openViewerImage(index: number): void {
+  const current = item.value
+  const url = galleryImages.value[index]
+  if (!current || !url) return
+  const viewerIndex = galleryImages.value.slice(0, index).filter((entry) => /^https?:\/\//i.test(entry.trim())).length
+  if (!/^https?:\/\//i.test(url.trim())) return
+  viewer.openImages(current, viewerIndex)
 }
 
 function playFromDetail(): void {
@@ -194,116 +254,6 @@ async function hideFromDetail(): Promise<void> {
   await hidden.requestHide(current)
 }
 
-const GALLERY_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif'])
-
-function galleryStem(target: MediaItem): string {
-  let segment = ''
-  try {
-    const parts = new URL(target.sourceUrl).pathname.split('/').filter(Boolean)
-    segment = decodeURIComponent(parts[parts.length - 1] || '')
-  } catch {
-    segment = ''
-  }
-  const safe = (segment || target.title || 'gallery')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-    .replace(/\.+$/, '')
-    .trim()
-  return (safe || 'gallery').slice(0, 80)
-}
-
-function galleryDownloadName(target: MediaItem, url: string, index: number): string {
-  let extension = 'jpg'
-  // Instagram 的 CDN 地址常以 .heic 结尾，但返回的其实是 JPEG。
-  if (target.source !== 'instagram') {
-    try {
-      const candidate = new URL(url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
-      if (candidate && GALLERY_IMAGE_EXTENSIONS.has(candidate)) extension = candidate
-    } catch {
-      // 无法解析 URL 时沿用 jpg。
-    }
-  }
-  const number = String(index + 1).padStart(2, '0')
-  return `${galleryStem(target)}-${number}.${extension}`
-}
-
-/** 多个原图属于同一个项目时，统一保存到以项目名称命名的文件夹中。 */
-function galleryDownloadFolder(target: MediaItem): string | undefined {
-  if (galleryImages.value.length <= 1) return undefined
-  return target.title.trim() || undefined
-}
-
-function galleryDownloadRequest(target: MediaItem, url: string, index: number): DownloadRequest {
-  const folderName = galleryDownloadFolder(target)
-  return {
-    url,
-    suggestedName: galleryDownloadName(target, url, index),
-    source: target.source,
-    kind: 'http',
-    ...(folderName ? { folderName } : {}),
-  }
-}
-
-function openViewerImage(index: number): void {
-  const current = item.value
-  if (!current) return
-  const target = galleryImages.value[index]
-  if (!target || !/^https?:\/\//i.test(target.trim())) return
-  // The viewer drops non-HTTP entries, so convert the raw gallery index first.
-  const viewerIndex = galleryImages.value
-    .slice(0, index)
-    .filter((url) => /^https?:\/\//i.test(url.trim())).length
-  viewer.openImages(current, viewerIndex)
-}
-
-const galleryDownloading = ref<Map<number, symbol>>(new Map())
-const galleryDownloadingAll = ref(false)
-
-async function downloadGalleryImage(imageUrl: string, index: number): Promise<void> {
-  const current = item.value
-  if (!current || galleryDownloadingAll.value) return
-  if (galleryDownloading.value.has(index)) return
-  const token = Symbol()
-  galleryDownloading.value = new Map(galleryDownloading.value).set(index, token)
-  try {
-    // 不带 itemId：下载单张原图不能把图片地址写进条目的 localPath。
-    await downloads.start(galleryDownloadRequest(current, imageUrl, index))
-    toast.success(`已开始下载第 ${index + 1} 张原图，可在下载队列查看进度`)
-  } catch (error) {
-    toast.error(errorMessage(error))
-  } finally {
-    if (galleryDownloading.value.get(index) === token) {
-      const next = new Map(galleryDownloading.value)
-      next.delete(index)
-      galleryDownloading.value = next
-    }
-  }
-}
-
-async function downloadAllGalleryImages(): Promise<void> {
-  const current = item.value
-  if (!current || galleryDownloadingAll.value) return
-  const images = galleryImages.value
-  if (!images.length) return
-  galleryDownloadingAll.value = true
-  let started = 0
-  let firstError = ''
-  for (let index = 0; index < images.length; index += 1) {
-    try {
-      await downloads.start(galleryDownloadRequest(current, images[index], index))
-      started += 1
-    } catch (error) {
-      if (!firstError) firstError = errorMessage(error)
-    }
-  }
-  galleryDownloadingAll.value = false
-  if (started === images.length) {
-    toast.success(`已开始下载全部 ${started} 张原图，可在下载队列查看进度`)
-  } else if (started > 0) {
-    toast.info(`已开始下载 ${started} 张原图，${images.length - started} 张未能加入队列${firstError ? `：${firstError}` : ''}`)
-  } else {
-    toast.error(firstError || '无法开始下载原图')
-  }
-}
 
 const inlineVideoEl = ref<HTMLVideoElement | null>(null)
 const inlineLoading = ref(false)
@@ -463,7 +413,9 @@ async function setupInlineVideo(autoPlay = false): Promise<void> {
     if (local && isTauri.value) {
       const { convertFileSrc } = await import('@tauri-apps/api/core')
       if (token !== inlineSetupToken) return
-      const localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+      let localPath = raw.startsWith('file://') ? decodeURIComponent(new URL(raw).pathname) : raw
+      localPath = (await backend.resolveLocalMedia?.(localPath)) ?? localPath
+      if (token !== inlineSetupToken) return
       src = convertFileSrc(localPath)
     }
     if (token !== inlineSetupToken) return
@@ -538,8 +490,32 @@ async function downloadFromDetail(): Promise<void> {
   downloadStartError.value = ''
   const result = await ui.downloadItem(current)
   if (!result.error) return
-  const latest = downloads.jobs.find((job) => job.itemId === current.id)
+  const latest = downloads.jobs.find((job) => job.itemId === current.id && job.kind !== 'gallery')
   if (!latest || latest.status !== 'failed' || !latest.error) downloadStartError.value = result.error
+}
+
+async function downloadGalleryFromDetail(retry = false): Promise<void> {
+  const current = item.value
+  if (!current || galleryDownloadStarting.value) return
+  downloadStartError.value = ''
+  galleryDownloadStarting.value = true
+  try {
+    const result = await ui.downloadGalleryItem(current, { retry })
+    if (result.error) downloadStartError.value = result.error
+  } finally {
+    galleryDownloadStarting.value = false
+  }
+}
+
+async function cancelGalleryDownload(): Promise<void> {
+  const activeJobs = galleryGroup.value?.activeJobs ?? []
+  if (!activeJobs.length || galleryCancelling.value) return
+  galleryCancelling.value = true
+  try {
+    await Promise.all(activeJobs.map((job) => downloads.cancel(job.id)))
+  } finally {
+    galleryCancelling.value = false
+  }
 }
 
 async function viewQueue(): Promise<void> {
@@ -656,7 +632,7 @@ onBeforeUnmount(() => {
               v-if="imageOnly"
               class="inline-flex items-center gap-1 rounded-[4px] bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
               data-vv-image-only-note
-              :title="readonly ? '图片帖：点击图片放大查看' : '图片帖：已保存封面与元数据，可在下方逐张下载原图'"
+              :title="readonly ? '图片帖：点击图片放大查看' : '图片帖：点击下方图片放大查看，可下载整个项目的原图'"
             >
               <Images class="size-3" />
               图片帖
@@ -713,7 +689,7 @@ onBeforeUnmount(() => {
           <UiButton
             class="min-w-[112px]"
             :disabled="!playable"
-            :title="playable ? '打开内置播放器' : imageOnly ? '图片帖，可在下方逐张下载原图' : '尚未解析到播放地址'"
+            :title="playable ? '打开内置播放器' : imageOnly ? '图片帖，请点击下方图片放大查看' : '尚未解析到播放地址'"
             @click="playFromDetail()"
           >
             <Play class="size-3.5 fill-current" />
@@ -725,7 +701,18 @@ onBeforeUnmount(() => {
           </UiButton>
           <UiButton v-else-if="!readonly && canDownload && !item.localPath" variant="outline" @click="downloadFromDetail()">
             <Download class="size-3.5" />
-            {{ magnetOnly ? '保存磁力' : '下载' }}
+            {{ magnetOnly ? '下载磁力' : '下载' }}
+          </UiButton>
+          <UiButton
+            v-else-if="!readonly && imageOnly && galleryImages.length"
+            variant="outline"
+            data-vv-gallery-download-all
+            :disabled="galleryDownloadStarting"
+            @click="downloadGalleryFromDetail()"
+          >
+            <LoaderCircle v-if="galleryDownloadStarting" class="size-3.5 animate-spin" />
+            <Download v-else class="size-3.5" />
+            下载项目原图
           </UiButton>
           <UiButton v-if="!readonly" variant="outline" :disabled="Boolean(ui.resolvingId)" @click="editFromDetail()">
             <Pencil class="size-3.5" />
@@ -768,6 +755,52 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
+      <div
+        v-if="galleryGroup && !readonly && (!activeJob || activeJob.kind === 'gallery')"
+        class="rounded-[6px] border border-border bg-muted/30 p-3"
+        data-vv-gallery-progress
+      >
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-2 text-[12px] font-medium text-foreground">
+            <LoaderCircle v-if="galleryGroup.status === 'queued' || galleryGroup.status === 'downloading'" class="size-3.5 shrink-0 animate-spin text-primary" />
+            <CircleCheck v-else-if="galleryGroup.status === 'completed'" class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <CircleAlert v-else class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span class="truncate">{{ galleryTitle(galleryGroup) }}</span>
+          </div>
+          <span v-if="galleryGroup.status === 'downloading' || galleryGroup.status === 'queued'" class="shrink-0 font-mono text-[11.5px] font-medium text-foreground">
+            {{ Math.round(galleryPercent(galleryGroup)) }}%
+          </span>
+        </div>
+        <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-secondary">
+          <div
+            class="h-full rounded-full transition-[width] duration-300"
+            :class="galleryGroup.status === 'completed' ? 'bg-emerald-500' : galleryGroup.status === 'failed' || galleryGroup.status === 'cancelled' ? 'bg-amber-500' : 'bg-primary'"
+            :style="{ width: `${galleryPercent(galleryGroup)}%` }"
+          />
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+          <span data-vv-gallery-progress-count>已保存 {{ galleryGroup.completedCount }} / {{ galleryGroup.totalCount }} 张</span>
+          <span v-if="galleryGroup.totalBytes">{{ formatBytes(galleryGroup.bytesDownloaded) }} / {{ formatBytes(galleryGroup.totalBytes) }}</span>
+          <span v-else-if="galleryGroup.bytesDownloaded">{{ formatBytes(galleryGroup.bytesDownloaded) }}</span>
+          <span v-if="galleryGroup.status === 'downloading' && galleryGroup.speedBps">{{ formatSpeed(galleryGroup.speedBps) }}</span>
+          <span v-if="galleryGroup.status === 'downloading' && galleryMinutes(galleryGroup)" class="inline-flex items-center gap-1"><Clock class="size-3" />{{ galleryMinutes(galleryGroup) }}</span>
+          <span v-if="galleryGroup.status === 'completed' && galleryDestFolder" class="min-w-0 truncate font-mono">{{ galleryDestFolder }}</span>
+        </div>
+        <p v-if="galleryGroupError(galleryGroup)" role="alert" data-vv-detail-job-error class="mt-2 break-words text-[11.5px] leading-[17px] text-destructive">
+          {{ galleryGroupError(galleryGroup) }}
+        </p>
+        <div class="mt-2.5 flex flex-wrap gap-2">
+          <UiButton v-if="galleryGroup.status === 'queued' || galleryGroup.status === 'downloading'" variant="outline" size="sm" :disabled="galleryCancelling" @click="cancelGalleryDownload()">
+            <LoaderCircle v-if="galleryCancelling" class="size-3 animate-spin" />
+            取消下载
+          </UiButton>
+          <UiButton v-else-if="galleryGroup.status === 'failed' || galleryGroup.status === 'cancelled'" variant="outline" size="sm" :disabled="galleryDownloadStarting" @click="downloadGalleryFromDetail(true)">
+            <RefreshCw class="size-3" />
+            重试下载
+          </UiButton>
+          <UiButton variant="outline" size="sm" @click="viewQueue()">查看下载队列</UiButton>
+        </div>
+      </div>
       <div v-if="progressJob && !readonly" class="rounded-[6px] border border-border bg-muted/30 p-3">
         <div class="flex items-start justify-between gap-3">
           <div class="flex min-w-0 items-center gap-2 text-[12px] font-medium text-foreground">
@@ -776,7 +809,7 @@ onBeforeUnmount(() => {
             <CircleAlert v-else class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span class="truncate">{{ jobTitle(progressJob) }}</span>
           </div>
-          <span v-if="progressJob.status === 'downloading'" class="shrink-0 font-mono text-[11.5px] font-medium text-foreground">{{ Math.round(jobPercent(progressJob)) }}%</span>
+          <span v-if="progressJob.status === 'downloading' && !isFetchingMagnetMetadata(progressJob)" class="shrink-0 font-mono text-[11.5px] font-medium text-foreground">{{ Math.round(jobPercent(progressJob)) }}%</span>
         </div>
         <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-secondary">
           <div
@@ -788,6 +821,7 @@ onBeforeUnmount(() => {
         <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
           <span v-if="progressJob.totalBytes">{{ formatBytes(progressJob.bytesDownloaded) }} / {{ formatBytes(progressJob.totalBytes) }}</span>
           <span v-else-if="progressJob.bytesDownloaded">{{ formatBytes(progressJob.bytesDownloaded) }}</span>
+          <span v-else-if="isFetchingMagnetMetadata(progressJob)" data-vv-magnet-metadata>正在连接 DHT 与公共 Tracker…</span>
           <span v-if="progressJob.status === 'downloading' && progressJob.speedBps">{{ formatSpeed(progressJob.speedBps) }}</span>
           <span v-if="progressJob.status === 'downloading' && jobMinutes(progressJob)" class="inline-flex items-center gap-1"><Clock class="size-3" />{{ jobMinutes(progressJob) }}</span>
           <span v-if="progressJob.status === 'completed' && progressJob.destPath" class="min-w-0 truncate font-mono">{{ progressJob.destPath }}</span>
@@ -814,21 +848,9 @@ onBeforeUnmount(() => {
             <h3 class="text-[12px] font-semibold text-foreground">作品图集</h3>
             <p
               class="mt-0.5 text-[11px] text-muted-foreground"
-              :title="readonly ? '点击放大，左右滑动查看' : '点击放大，左右滑动查看，可逐张下载原图'"
+              :title="readonly ? '点击放大，左右滑动查看' : '点击放大，左右滑动查看，下载项目原图'"
             >共 {{ galleryImages.length }} 张</p>
           </div>
-          <UiButton
-            v-if="!readonly"
-            variant="outline"
-            size="sm"
-            data-vv-gallery-download-all
-            :disabled="galleryDownloadingAll"
-            @click="downloadAllGalleryImages()"
-          >
-            <LoaderCircle v-if="galleryDownloadingAll" class="size-3 animate-spin" />
-            <Download v-else class="size-3" />
-            下载全部原图
-          </UiButton>
         </div>
         <div class="grid grid-cols-2 gap-3 p-3 sm:grid-cols-3">
           <div
@@ -857,20 +879,6 @@ onBeforeUnmount(() => {
                 放大
               </span>
             </button>
-            <div v-if="!readonly" class="p-2">
-              <UiButton
-                variant="outline"
-                size="sm"
-                class="w-full"
-                data-vv-gallery-download
-                :disabled="galleryDownloadingAll || galleryDownloading.has(index)"
-                @click="downloadGalleryImage(imageUrl, index)"
-              >
-                <LoaderCircle v-if="galleryDownloading.has(index)" class="size-3 animate-spin" />
-                <Download v-else class="size-3" />
-                下载第 {{ index + 1 }} 张原图
-              </UiButton>
-            </div>
           </div>
         </div>
       </section>

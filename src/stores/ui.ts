@@ -37,6 +37,8 @@ import {
 } from '@/lib/sources'
 import type { ItemDraft } from '@/lib/sources'
 import { copyText, errorMessage, truncate } from '@/lib/utils'
+import { buildGalleryDownloadRequests } from '@/lib/gallery-download'
+import { galleryDownloadSummary } from '@/lib/download-groups'
 import { collectTagNames, findTagConflict, normalizeTagName, planTagDelete, planTagEdit, validateTagName } from '@/lib/tags'
 import { getBackend } from '@/lib/backend'
 import { useLibraryStore } from './library'
@@ -1140,6 +1142,53 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
+  /** Download every original image as one project download in the queue. */
+  async function downloadGalleryItem(item: MediaItem, options: { retry?: boolean } = {}): Promise<DownloadStartResult> {
+    const active = downloads.activeJobForItem(item.id)
+    if (active) {
+      openQueue()
+      toast.info('这个项目已经在下载队列中')
+      return { ok: false, jobId: active.id }
+    }
+    let requests = buildGalleryDownloadRequests(item)
+    if (options.retry) {
+      const group = galleryDownloadSummary(downloads.jobs, item.id, () => item.title)
+      const unfinished = new Set((group?.jobs ?? []).filter((job) => job.status !== 'completed').map((job) => job.suggestedName))
+      requests = requests.filter((request) => unfinished.has(request.suggestedName))
+    }
+    if (!requests.length) {
+      toast.error('这个项目没有可下载的原图')
+      return { ok: false, error: '这个项目没有可下载的原图' }
+    }
+    let startedCount = 0
+    let firstError = ''
+    let firstJobId: string | undefined
+    for (const request of requests) {
+      try {
+        const started = await downloads.start(request)
+        firstJobId ??= started.id
+        if (started.status === 'failed' || started.status === 'cancelled') {
+          firstError ||= started.error?.trim() || (started.status === 'cancelled' ? '下载已取消' : '下载未能开始')
+          continue
+        }
+        startedCount += 1
+      } catch (error) {
+        firstError ||= errorMessage(error) || '无法开始下载'
+      }
+    }
+    if (startedCount === 0) {
+      const message = firstError || '无法开始下载原图'
+      toast.error(message, '无法开始下载')
+      return { ok: false, jobId: firstJobId, error: message }
+    }
+    if (firstError) {
+      toast.error(`已开始 ${startedCount} 张原图，${requests.length - startedCount} 张未能加入下载队列：${firstError}`, '部分原图未能下载')
+      return { ok: true, jobId: firstJobId, error: firstError }
+    }
+    toast.success(`已开始${options.retry ? '重试' : '下载'}项目原图（${startedCount} 张），可在下载队列查看进度`)
+    return { ok: true, jobId: firstJobId }
+  }
+
   async function openExternalItem(item: MediaItem): Promise<void> {
     const target = /^https?:\/\//i.test(item.sourceUrl)
       ? item.sourceUrl
@@ -1299,6 +1348,7 @@ export const useUiStore = defineStore('ui', () => {
     playableUrlFor,
     getDownloadRequest,
     downloadItem,
+    downloadGalleryItem,
     openExternalItem,
     copySource,
     revealItem,

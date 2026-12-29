@@ -12,6 +12,7 @@ import {
   Trash2,
 } from '@lucide/vue'
 import type { DownloadJob, DownloadStatus, NetworkInfo, NetworkRoute, SourceId } from '@/lib/types'
+import { buildDownloadGroups, type DownloadGroup } from '@/lib/download-groups'
 import { SOURCE_META } from '@/lib/sources'
 import { clampPercent, errorMessage, formatBytes, formatSavedAt, formatSpeed } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
@@ -45,20 +46,22 @@ watch(
   },
 )
 
+const groups = computed(() => buildDownloadGroups(downloads.jobs, (itemId) => downloads.itemTitle(itemId)))
+const activeGroups = computed(() => groups.value.filter((group) => group.activeJobs.length > 0))
+const finishedGroups = computed(() => groups.value.filter((group) => group.activeJobs.length === 0))
+const visibleGroups = computed(() => {
+  if (tab.value === 'active') return activeGroups.value
+  if (tab.value === 'finished') return finishedGroups.value
+  return groups.value
+})
 const activeJobs = computed(() =>
   downloads.jobs.filter((job) => job.status === 'queued' || job.status === 'downloading'),
 )
-const finishedJobs = computed(() => downloads.jobs.filter((job) => !downloads.activeIds.has(job.id)))
-const visibleJobs = computed(() => {
-  if (tab.value === 'active') return activeJobs.value
-  if (tab.value === 'finished') return finishedJobs.value
-  return downloads.jobs
-})
 
 const tabs = computed(() => [
-  { id: 'all' as QueueTab, label: '全部', count: downloads.jobs.length },
-  { id: 'active' as QueueTab, label: '进行中', count: activeJobs.value.length },
-  { id: 'finished' as QueueTab, label: '已结束', count: finishedJobs.value.length },
+  { id: 'all' as QueueTab, label: '全部', count: groups.value.length },
+  { id: 'active' as QueueTab, label: '进行中', count: activeGroups.value.length },
+  { id: 'finished' as QueueTab, label: '已结束', count: finishedGroups.value.length },
 ])
 
 const NETWORK_REFRESH_MS = 25_000
@@ -218,78 +221,126 @@ function etaOf(job: DownloadJob): string {
   return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`
 }
 
-function isActive(job: DownloadJob): boolean {
-  return job.status === 'queued' || job.status === 'downloading'
+function groupActive(group: DownloadGroup): boolean {
+  return group.activeJobs.length > 0
 }
 
-function retryOf(job: DownloadJob): boolean {
-  if (!job.itemId) return false
-  const item = library.getItem(job.itemId)
-  return Boolean(item && (item.sourceUrl || item.downloadUrl))
+function groupPercent(group: DownloadGroup): number {
+  return clampPercent(group.percent)
+}
+
+function etaOfGroup(group: DownloadGroup): string {
+  if (!group.speedBps || group.speedBps <= 0 || !group.totalBytes) return ''
+  const seconds = Math.max(0, Math.round((group.totalBytes - group.bytesDownloaded) / group.speedBps))
+  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+  return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`
+}
+
+function kindLabel(group: DownloadGroup): string {
+  if (group.gallery) return '项目原图下载'
+  if (group.kind === 'magnet') return 'BitTorrent 下载'
+  if (group.kind === 'ytdlp') return 'yt-dlp 下载'
+  if (group.kind === 'telegram') return 'Telegram 下载'
+  return 'HTTP 下载'
 }
 
 function sourceLabel(source: string): string {
   return SOURCE_META[source as keyof typeof SOURCE_META]?.label || '自定义来源'
 }
 
-async function retry(job: DownloadJob): Promise<void> {
-  if (!job.itemId) return
-  const item = library.getItem(job.itemId)
+function completedPaths(group: DownloadGroup): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  for (const job of group.allJobs) {
+    if (job.status !== 'completed' || !job.destPath || seen.has(job.destPath)) continue
+    seen.add(job.destPath)
+    paths.push(job.destPath)
+  }
+  return paths
+}
+
+function retryable(group: DownloadGroup): boolean {
+  if (!group.itemId) return false
+  const item = library.getItem(group.itemId)
+  return Boolean(item && (item.sourceUrl || item.downloadUrl))
+}
+
+async function retryGroup(group: DownloadGroup): Promise<void> {
+  if (!group.itemId) return
+  const item = library.getItem(group.itemId)
   if (!item) {
     toast.error('对应的资料库项目已不存在')
     return
   }
-  await ui.downloadItem(item)
+  if (group.gallery) await ui.downloadGalleryItem(item, { retry: true })
+  else await ui.downloadItem(item)
 }
 
-async function remove(job: DownloadJob): Promise<void> {
+async function cancelGroup(group: DownloadGroup): Promise<void> {
+  if (!group.activeJobs.length) return
+  await Promise.all(group.activeJobs.map((job) => downloads.cancel(job.id)))
+}
+
+async function removeGroup(group: DownloadGroup): Promise<void> {
+  if (removingId.value) return
   deleteConfirmId.value = null
-  await downloads.remove(job.id)
-}
-
-function askDeleteFile(job: DownloadJob): void {
-  if (removingId.value) return
-  deleteConfirmId.value = deleteConfirmId.value === job.id ? null : job.id
-}
-
-async function removeLocalFile(job: DownloadJob): Promise<void> {
-  if (removingId.value) return
-  removingId.value = job.id
+  removingId.value = group.key
   try {
-    const removed = await downloads.remove(job.id, true)
-    if (removed) {
+    for (const job of [...group.allJobs]) await downloads.remove(job.id)
+  } finally {
+    removingId.value = null
+  }
+}
+
+function askDeleteFile(group: DownloadGroup): void {
+  if (removingId.value) return
+  deleteConfirmId.value = deleteConfirmId.value === group.key ? null : group.key
+}
+
+async function removeLocalFiles(group: DownloadGroup): Promise<void> {
+  if (removingId.value) return
+  removingId.value = group.key
+  try {
+    let allRemoved = true
+    for (const job of [...group.allJobs]) {
+      const removed = await downloads.remove(job.id, job.status === 'completed' && Boolean(job.destPath))
+      if (!removed) allRemoved = false
+    }
+    if (allRemoved) {
       deleteConfirmId.value = null
-      toast.success('任务记录和本地文件已移除')
+      toast.success(group.gallery ? '项目下载任务和本地原图已移除' : '任务记录和本地文件已移除')
     }
   } finally {
     removingId.value = null
   }
 }
 
-async function reveal(job: DownloadJob): Promise<void> {
-  if (!job.destPath) {
-    toast.info('这个任务没有本地文件路径')
+async function revealGroup(group: DownloadGroup): Promise<void> {
+  const path = completedPaths(group)[0]
+  if (!path) {
+    toast.info('这个项目没有本地文件路径')
     return
   }
   try {
-    await backend.revealPath(job.destPath)
+    await backend.revealPath(path)
   } catch (error) {
     toast.error(error, '无法打开文件位置')
   }
 }
 
-function openItem(job: DownloadJob): void {
-  if (!job.itemId) return
-  if (!library.getItem(job.itemId)) {
+function openItem(group: DownloadGroup): void {
+  if (!group.itemId) return
+  if (!library.getItem(group.itemId)) {
     toast.info('对应的资料库项目已不存在')
     return
   }
   ui.closeQueue()
-  ui.openDetail(job.itemId)
+  ui.openDetail(group.itemId)
 }
 
 async function clearFinished(): Promise<void> {
-  if (!finishedJobs.value.length) return
+  if (!finishedGroups.value.length) return
   const allRemoved = await downloads.clearFinished()
   if (allRemoved) toast.success('已清除结束的下载任务')
 }
@@ -380,13 +431,13 @@ function close(): void {
             <span class="font-mono text-[10.5px] tabular-nums opacity-65">{{ entry.count }}</span>
           </button>
         </div>
-        <UiButton v-if="finishedJobs.length" variant="ghost" size="sm" @click="clearFinished()">
+        <UiButton v-if="finishedGroups.length" variant="ghost" size="sm" @click="clearFinished()">
           <Trash2 class="size-3.5" />
           清除已结束
         </UiButton>
       </div>
 
-      <div v-if="!visibleJobs.length" class="flex flex-col items-center rounded-[7px] border border-dashed border-border bg-muted/20 px-6 py-11 text-center">
+      <div v-if="!visibleGroups.length" class="flex flex-col items-center rounded-[7px] border border-dashed border-border bg-muted/20 px-6 py-11 text-center">
         <div class="mb-3 flex size-11 items-center justify-center rounded-[7px] border border-border bg-card text-muted-foreground shadow-sm">
           <ArrowDownToLine class="size-5 stroke-[1.5]" />
         </div>
@@ -394,113 +445,130 @@ function close(): void {
           class="text-[13px] font-medium text-foreground"
           :title="downloads.jobs.length ? '切换上方筛选可以查看其他任务' : '在媒体卡片或详情页点击下载，任务和实时进度会出现在这里'"
         >
-          {{ downloads.jobs.length ? (tab === 'active' ? '当前没有进行中的下载' : '还没有已结束的任务') : '下载队列为空' }}
+          {{ groups.length ? (tab === 'active' ? '当前没有进行中的下载' : '还没有已结束的任务') : '下载队列为空' }}
         </p>
       </div>
 
       <ul v-else class="space-y-2.5">
-        <li v-for="job in visibleJobs" :key="job.id" class="rounded-[7px] border border-border bg-card p-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <li
+          v-for="group in visibleGroups"
+          :key="group.key"
+          data-vv-queue-group
+          :data-group-kind="group.gallery ? 'gallery' : 'job'"
+          class="rounded-[7px] border border-border bg-card p-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+        >
           <div class="flex items-start gap-3">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-[5px] border border-border bg-muted/40 text-muted-foreground">
-              <SourceIcon :source="job.source" class="size-4" />
+              <SourceIcon :source="group.source" class="size-4" />
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-start justify-between gap-1.5">
-                <p class="min-w-0 break-all text-[12.5px] font-semibold leading-[19px] text-foreground">{{ job.suggestedName }}</p>
-                <span class="inline-flex shrink-0 items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium" :class="statusClass(job.status)">
-                  <LoaderCircle v-if="isActive(job)" class="size-3 animate-spin" />
-                  <CircleCheck v-else-if="job.status === 'completed'" class="size-3" />
-                  <CircleAlert v-else-if="job.status === 'failed'" class="size-3" />
-                  {{ statusLabel(job.status) }}
+                <p class="min-w-0 break-all text-[12.5px] font-semibold leading-[19px] text-foreground" data-vv-queue-title>{{ group.title }}</p>
+                <span class="inline-flex shrink-0 items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium" :class="statusClass(group.status)">
+                  <LoaderCircle v-if="groupActive(group)" class="size-3 animate-spin" />
+                  <CircleCheck v-else-if="group.status === 'completed'" class="size-3" />
+                  <CircleAlert v-else-if="group.status === 'failed'" class="size-3" />
+                  {{ statusLabel(group.status) }}
                 </span>
               </div>
               <p class="mt-1 truncate text-[11px] text-muted-foreground">
-                {{ sourceLabel(job.source) }} · {{ job.kind === 'magnet' ? '磁力任务' : job.kind === 'ytdlp' ? 'yt-dlp 下载' : job.kind === 'telegram' ? 'Telegram 下载' : 'HTTP 下载' }} · {{ formatSavedAt(job.createdAt) }}
+                {{ sourceLabel(group.source) }} · {{ kindLabel(group) }} · {{ formatSavedAt(group.createdAt) }}
               </p>
             </div>
           </div>
-
           <div class="mt-2.5 pl-0 sm:pl-12">
-            <template v-if="isActive(job)">
+            <template v-if="groupActive(group)">
               <div class="flex items-center gap-2">
                 <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
-                  <div class="h-full rounded-full bg-primary transition-[width] duration-300" :style="{ width: `${percentOf(job)}%` }" />
+                  <div class="h-full rounded-full bg-primary transition-[width] duration-300" :style="{ width: `${groupPercent(group)}%` }" />
                 </div>
-                <span class="w-10 shrink-0 text-right font-mono text-[11px] font-medium tabular-nums text-foreground">{{ Math.round(percentOf(job)) }}%</span>
+                <span class="w-10 shrink-0 text-right font-mono text-[11px] font-medium tabular-nums text-foreground">{{ Math.round(groupPercent(group)) }}%</span>
               </div>
               <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                <span v-if="group.gallery" data-vv-group-progress-count>已保存 {{ group.completedCount }} / {{ group.totalCount }} 张</span>
                 <span>
-                  {{ job.totalBytes ? `${formatBytes(job.bytesDownloaded)} / ${formatBytes(job.totalBytes)}` : job.bytesDownloaded ? formatBytes(job.bytesDownloaded) : '等待开始' }}
+                  {{ group.totalBytes ? `${formatBytes(group.bytesDownloaded)} / ${formatBytes(group.totalBytes)}` : group.bytesDownloaded ? formatBytes(group.bytesDownloaded) : group.metadataPending ? '正在获取磁力元数据…' : '等待开始' }}
                 </span>
-                <span data-vv-job-speed>下载速度 {{ formatSpeed(job.speedBps) || '—' }}</span>
-                <span v-if="etaOf(job)">剩余约 {{ etaOf(job) }}</span>
+                <span data-vv-job-speed>下载速度 {{ formatSpeed(group.speedBps) || '—' }}</span>
+                <span v-if="etaOfGroup(group)">剩余约 {{ etaOfGroup(group) }}</span>
               </div>
             </template>
-
-            <template v-else-if="job.status === 'completed'">
+            <template v-else-if="group.status === 'completed'">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                <span>共 {{ formatBytes(job.totalBytes || job.bytesDownloaded) }}</span>
-                <span v-if="job.destPath" class="min-w-0 max-w-full truncate font-mono" :title="job.destPath">{{ job.destPath }}</span>
+                <span v-if="group.gallery">共 {{ group.totalCount }} 张原图 · {{ formatBytes(group.totalBytes || group.bytesDownloaded) }}</span>
+                <span v-else>共 {{ formatBytes(group.totalBytes || group.bytesDownloaded) }}</span>
+                <span v-if="completedPaths(group)[0]" class="min-w-0 max-w-full truncate font-mono" :title="completedPaths(group)[0]">{{ completedPaths(group)[0] }}</span>
+                <span v-if="group.gallery && completedPaths(group).length > 1">等 {{ completedPaths(group).length }} 个文件</span>
               </div>
             </template>
-
             <template v-else>
-              <p class="text-[11.5px] leading-[17px]" :class="job.status === 'failed' ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'">
-                {{ job.error || (job.status === 'cancelled' ? '任务已被取消，可以重新开始下载。' : '下载未能完成。') }}
+              <p class="text-[11.5px] leading-[17px]" :class="group.status === 'failed' ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'">
+                {{ group.error || (group.status === 'cancelled' ? (group.gallery ? '项目下载已取消，可以重新开始下载。' : '任务已被取消，可以重新开始下载。') : (group.gallery ? `还有 ${group.totalCount - group.completedCount} 张原图未能下载。` : '下载未能完成。')) }}
+              </p>
+              <p v-if="group.gallery" class="mt-1 text-[11px] text-muted-foreground">
+                已保存 {{ group.completedCount }} / {{ group.totalCount }} 张原图
               </p>
             </template>
-
             <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <UiButton v-if="isActive(job)" variant="outline" size="sm" @click="downloads.cancel(job.id)">
+              <UiButton v-if="groupActive(group)" variant="outline" size="sm" @click="cancelGroup(group)">
                 取消下载
               </UiButton>
-              <UiButton v-else-if="job.status === 'completed' && job.destPath" variant="outline" size="sm" @click="reveal(job)">
+              <UiButton v-if="!groupActive(group) && completedPaths(group).length" variant="outline" size="sm" @click="revealGroup(group)">
                 <Folder class="size-3" />
                 打开文件位置
               </UiButton>
-              <UiButton v-if="!isActive(job) && retryOf(job) && job.status !== 'completed'" variant="outline" size="sm" @click="retry(job)">
+              <UiButton v-if="!groupActive(group) && retryable(group) && group.status !== 'completed'" variant="outline" size="sm" @click="retryGroup(group)">
                 <RefreshCw class="size-3" />
                 重新下载
               </UiButton>
-              <UiButton v-if="job.itemId" variant="ghost" size="sm" @click="openItem(job)">
+              <UiButton v-if="group.itemId" variant="ghost" size="sm" @click="openItem(group)">
                 查看项目
               </UiButton>
               <UiButton
-                v-if="job.status === 'completed' && job.destPath"
+                v-if="!groupActive(group) && completedPaths(group).length"
                 variant="ghost"
                 size="sm"
                 class="text-muted-foreground hover:text-destructive"
                 :disabled="Boolean(removingId)"
-                :aria-expanded="deleteConfirmId === job.id"
-                :aria-controls="`delete-file-${job.id}`"
-                @click="askDeleteFile(job)"
+                :aria-expanded="deleteConfirmId === group.key"
+                :aria-controls="`delete-file-${group.key}`"
+                @click="askDeleteFile(group)"
               >
                 <Trash2 class="size-3" />
                 删除文件
               </UiButton>
-              <UiButton v-if="!isActive(job)" variant="ghost" size="sm" class="ml-auto text-muted-foreground hover:text-destructive" :disabled="Boolean(removingId)" @click="remove(job)">
+              <UiButton v-if="!groupActive(group)" variant="ghost" size="sm" class="ml-auto text-muted-foreground hover:text-destructive" :disabled="Boolean(removingId)" @click="removeGroup(group)">
                 <Trash2 class="size-3" />
                 移除任务
               </UiButton>
             </div>
-
             <div
-              v-if="deleteConfirmId === job.id && job.status === 'completed' && job.destPath"
-              :id="`delete-file-${job.id}`"
+              v-if="deleteConfirmId === group.key && !groupActive(group) && completedPaths(group).length"
+              :id="`delete-file-${group.key}`"
               role="alertdialog"
-              :aria-labelledby="`delete-file-title-${job.id}`"
+              :aria-labelledby="`delete-file-title-${group.key}`"
               class="mt-2 rounded-[6px] border border-destructive/25 bg-destructive/5 px-3 py-2.5"
             >
-              <p :id="`delete-file-title-${job.id}`" class="text-[12px] font-medium text-foreground">永久删除这个本地文件？</p>
-              <p class="mt-1 break-all font-mono text-[11px] leading-[17px] text-muted-foreground">{{ job.destPath }}</p>
-              <p class="mt-1 text-[11.5px] leading-[17px] text-muted-foreground">任务记录会一并移除，文件不会进入废纸篓。资料库中的其他项目不受影响。</p>
+              <p :id="`delete-file-title-${group.key}`" class="text-[12px] font-medium text-foreground">
+                {{ group.gallery ? '永久删除这个项目的全部本地原图？' : '永久删除这个本地文件？' }}
+              </p>
+              <template v-if="group.gallery">
+                <div class="mt-1 max-h-24 space-y-0.5 overflow-y-auto break-all font-mono text-[11px] leading-[17px] text-muted-foreground">
+                  <p v-for="path in completedPaths(group)" :key="path">{{ path }}</p>
+                </div>
+                <p class="mt-1 text-[11.5px] leading-[17px] text-muted-foreground">任务记录会一并移除，这 {{ completedPaths(group).length }} 个文件不会进入废纸篓。资料库中的其他项目不受影响。</p>
+              </template>
+              <template v-else>
+                <p class="mt-1 break-all font-mono text-[11px] leading-[17px] text-muted-foreground">{{ completedPaths(group)[0] }}</p>
+                <p class="mt-1 text-[11.5px] leading-[17px] text-muted-foreground">任务记录会一并移除，文件不会进入废纸篓。资料库中的其他项目不受影响。</p>
+              </template>
               <div class="mt-2 flex items-center justify-end gap-1.5">
                 <UiButton variant="outline" size="sm" :disabled="Boolean(removingId)" @click="deleteConfirmId = null">
                   保留文件
                 </UiButton>
-                <UiButton variant="destructive" size="sm" :disabled="Boolean(removingId)" @click="removeLocalFile(job)">
-                  <LoaderCircle v-if="removingId === job.id" class="size-3 animate-spin" />
-                  {{ removingId === job.id ? '删除中…' : '确认删除' }}
+                <UiButton variant="destructive" size="sm" :disabled="Boolean(removingId)" @click="removeLocalFiles(group)">
+                  <LoaderCircle v-if="removingId === group.key" class="size-3 animate-spin" />
+                  {{ removingId === group.key ? '删除中…' : '确认删除' }}
                 </UiButton>
               </div>
             </div>
@@ -511,7 +579,7 @@ function close(): void {
 
     <template #footer>
       <span class="mr-auto text-[11.5px] text-muted-foreground">
-        <template v-if="activeJobs.length">正在处理 {{ activeJobs.length }} 个任务</template>
+        <template v-if="activeGroups.length">正在处理 {{ activeGroups.length }} 个项目</template>
         <template v-else>队列当前空闲</template>
       </span>
       <UiButton variant="outline" @click="close()">关闭</UiButton>

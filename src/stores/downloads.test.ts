@@ -397,6 +397,102 @@ describe('download queue state', () => {
     expect(downloads.jobs).toHaveLength(1)
     expect(library.getItem('item-1')?.localPath).toBe('/downloads/locked.mp4')
   })
+  it('treats a gallery as one project: no per-file writeback and one completion toast', async () => {
+    const library = useLibraryStore()
+    const toast = useToastStore()
+    library.items = [makeItem('post-1', 'Post title')]
+    let emit: ((job: DownloadJob) => void) | undefined
+    mockBackend.subscribeDownloads.mockImplementation(async (listener: (job: DownloadJob) => void) => {
+      emit = listener
+      return () => {}
+    })
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    const gallery = { itemId: 'post-1', source: 'instagram', kind: 'gallery' } as const
+    emit!(makeJob({ id: 'gallery-a', ...gallery, url: 'https://cdn.example/post/one.jpg', suggestedName: 'post-01.jpg' }))
+    emit!(makeJob({ id: 'gallery-b', ...gallery, url: 'https://cdn.example/post/two.jpg', suggestedName: 'post-02.jpg' }))
+    emit!(makeJob({
+      id: 'gallery-a', ...gallery, url: 'https://cdn.example/post/one.jpg', suggestedName: 'post-01.jpg',
+      status: 'completed', destPath: '/downloads/Post title/post-01.jpg', bytesDownloaded: 1024,
+      updatedAt: '2026-12-22T00:01:00.000Z',
+    }))
+    expect(toast.messages).toEqual([])
+    expect(library.getItem('post-1')?.localPath).toBeUndefined()
+
+    emit!(makeJob({
+      id: 'gallery-b', ...gallery, url: 'https://cdn.example/post/two.jpg', suggestedName: 'post-02.jpg',
+      status: 'completed', destPath: '/downloads/Post title/post-02.jpg', bytesDownloaded: 1024,
+      updatedAt: '2026-12-22T00:01:00.000Z',
+    }))
+    expect(toast.messages.map((entry) => [entry.message, entry.tone])).toEqual([
+      ['项目原图已下载完成：Post title', 'success'],
+    ])
+    expect(library.getItem('post-1')?.localPath).toBeUndefined()
+  })
+
+  it('reports one aggregate gallery failure without writing a failed original into the item path', async () => {
+    const library = useLibraryStore()
+    const toast = useToastStore()
+    library.items = [makeItem('post-1', 'Post title')]
+    const downloads = useDownloadsStore()
+    await downloads.init()
+    const gallery = { itemId: 'post-1', source: 'instagram', kind: 'gallery' } as const
+
+    downloads.upsert(makeJob({ id: 'gallery-a', ...gallery, suggestedName: 'post-01.jpg' }))
+    downloads.upsert(makeJob({ id: 'gallery-b', ...gallery, suggestedName: 'post-02.jpg' }))
+    downloads.upsert(makeJob({
+      id: 'gallery-a', ...gallery, suggestedName: 'post-01.jpg', status: 'completed',
+      destPath: '/downloads/Post title/post-01.jpg', updatedAt: '2026-12-22T00:01:00.000Z',
+    }))
+    expect(toast.messages).toEqual([])
+    downloads.upsert(makeJob({
+      id: 'gallery-b', ...gallery, suggestedName: 'post-02.jpg', status: 'failed', error: '网络中断',
+      updatedAt: '2026-12-22T00:01:00.000Z',
+    }))
+
+    expect(toast.messages.map((entry) => [entry.message, entry.tone])).toEqual([['网络中断', 'error']])
+    expect(library.getItem('post-1')?.localPath).toBeUndefined()
+  })
+
+  it('does not restore a gallery original as the item file from the initial download snapshot', async () => {
+    const library = useLibraryStore()
+    const toast = useToastStore()
+    library.items = [makeItem('post-1', 'Post title')]
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({
+        id: 'gallery-a', itemId: 'post-1', kind: 'gallery', status: 'completed',
+        suggestedName: 'post-01.jpg', destPath: '/downloads/Post title/post-01.jpg',
+      }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    expect(downloads.jobs).toHaveLength(1)
+    expect(library.getItem('post-1')?.localPath).toBeUndefined()
+    expect(toast.messages).toEqual([])
+  })
+
+  it('removing a completed gallery record never clears the separate item playlist file', async () => {
+    const library = useLibraryStore()
+    const item = makeItem('post-1', 'Post title')
+    item.localPath = '/downloads/Post title/post-01.jpg'
+    library.items = [item]
+    mockBackend.listDownloads.mockResolvedValue([
+      makeJob({
+        id: 'gallery-a', itemId: 'post-1', kind: 'gallery', status: 'completed',
+        suggestedName: 'post-01.jpg', destPath: '/downloads/Post title/post-01.jpg',
+      }),
+    ])
+    const downloads = useDownloadsStore()
+    await downloads.init()
+
+    await downloads.remove('gallery-a', true)
+    expect(mockBackend.removeDownload).toHaveBeenCalledWith('gallery-a', true)
+    expect(downloads.jobs).toEqual([])
+    expect(library.getItem('post-1')?.localPath).toBe('/downloads/Post title/post-01.jpg')
+  })
+
 })
 
 describe('hidden item download writeback', () => {
