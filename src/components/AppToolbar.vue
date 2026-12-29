@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  ArrowDownToLine,
   LockKeyhole,
   Menu,
   PanelLeftClose,
@@ -10,20 +9,17 @@ import {
   Search,
   Settings,
   Sparkles,
-  SquarePen,
   X,
 } from '@lucide/vue'
 import { useUiStore } from '@/stores/ui'
-import { useDownloadsStore } from '@/stores/downloads'
 import { useAuthStore } from '@/stores/auth'
 import { useUpdatesStore } from '@/stores/updates'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import { assetUrl } from '@/lib/utils'
+import ToolbarActionsMenu from '@/components/ToolbarActionsMenu.vue'
 import { DEMO_MODE } from '@/lib/demo'
 
 const ui = useUiStore()
-const downloads = useDownloadsStore()
 const auth = useAuthStore()
 const updates = useUpdatesStore()
 const readonly = computed(() => ui.backendKind === 'remote')
@@ -34,7 +30,6 @@ const updateEntryTitle = computed(() =>
     : `发现新版本 v${updates.info?.version}，打开在线更新`,
 )
 const searchRef = ref<InstanceType<typeof UiInput> | null>(null)
-const logoUrl = assetUrl('vv-mark.svg')
 
 function clearSearch() {
   ui.clearSearch()
@@ -93,12 +88,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         <Menu class="size-[18px]" />
       </button>
       <div v-if="!ui.sidebarCollapsed" class="hidden items-center gap-2.5 lg:flex">
-        <img :src="logoUrl" alt="" class="size-8" draggable="false" />
-        <div class="flex min-w-0 items-baseline gap-2">
-          <span class="text-[16px] font-bold leading-none tracking-[0.03em] text-foreground">VV</span>
-          <span class="text-[11.5px] font-medium tracking-[0.02em] text-muted-foreground">媒体资料库</span>
-        </div>
-        <span class="ml-1 rounded-[4px] border border-border bg-secondary px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.05em] text-muted-foreground">
+        <span class="text-[17px] font-bold leading-none tracking-[0.02em] text-foreground">VV</span>
+        <span class="text-[11.5px] font-medium tracking-[0.02em] text-muted-foreground">媒体资料库</span>
+        <span class="ml-0.5 rounded-[4px] border border-border bg-secondary px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.05em] text-muted-foreground">
           {{ readonly ? 'LAN' : 'LOCAL' }}
         </span>
       </div>
@@ -144,18 +136,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <PanelLeftOpen v-if="ui.sidebarCollapsed" class="size-[17px] stroke-[1.8]" />
           <PanelLeftClose v-else class="size-[17px] stroke-[1.8]" />
         </UiButton>
-        <UiButton
-          v-if="!readonly"
-          variant="ghost"
-          size="sm"
-          class="inline-flex h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
-          title="番号查询：输入番号查询 JavDB 磁力与预览图"
-          data-vv-javdb-lookup
-          @click="ui.openJavdbLookup()"
-        >
-          <Search class="size-3.5" />
-          <span class="hidden xl:inline">番号查询</span>
-        </UiButton>
         <UiButton v-if="!readonly" size="sm" class="hidden h-8 px-2.5 md:inline-flex" @click="ui.openImport('')">
           <Plus class="size-3.5" />
           导入链接
@@ -163,40 +143,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         <UiButton v-if="!readonly" size="icon" variant="ghost" class="size-8 md:hidden" aria-label="导入链接" title="导入链接" @click="ui.openImport('')">
           <Plus class="size-[17px]" />
         </UiButton>
-        <UiButton
-          v-if="!readonly"
-          variant="ghost"
-          size="sm"
-          class="inline-flex h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
-          title="手动新建媒体条目"
-          @click="ui.openEditor(null)"
-        >
-          <SquarePen class="size-3.5" />
-          <span class="hidden xl:inline">新建条目</span>
-        </UiButton>
-
-        <button
-          v-if="!readonly"
-          type="button"
-          class="relative inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-          :title="`下载队列，${downloads.activeCount} 个进行中`"
-          @click="ui.openQueue()"
-        >
-          <span class="relative">
-            <ArrowDownToLine class="size-4 stroke-[1.8]" />
-            <span
-              v-if="downloads.activeCount"
-              class="absolute -top-1 -right-1 size-1.5 rounded-full bg-primary ring-2 ring-background"
-            />
-          </span>
-          <span class="hidden sm:inline">下载队列</span>
-          <span
-            v-if="downloads.activeCount"
-            class="inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-nums"
-          >
-            {{ downloads.activeCount }}
-          </span>
-        </button>
+        <ToolbarActionsMenu v-if="!readonly" />
 
         <button
           v-if="showUpdateEntry && !readonly"

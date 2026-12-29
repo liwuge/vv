@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowUp, Copy, ListChecks, Pencil, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ListChecks, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import type { SourceId } from '@/lib/types'
+import UiSelect from '@/components/ui/UiSelect.vue'
+import type { SortKey, SourceId } from '@/lib/types'
 import { QUICK_META, SORT_OPTIONS } from '@/lib/library'
-import { findDuplicateGroups } from '@/lib/duplicates'
 import { SOURCE_META } from '@/lib/sources'
 import { truncate } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
@@ -13,7 +13,10 @@ import SourceIcon from '@/components/ui/SourceIcon.vue'
 const ui = useUiStore()
 
 const heading = computed(() => QUICK_META[ui.filters.quick].label)
-const duplicateGroups = computed(() => findDuplicateGroups(ui.catalogItems))
+
+function changeSort(value: string): void {
+  ui.setSort(value as SortKey)
+}
 
 const activeChips = computed(() => {
   const chips: { key: string; label: string; source?: SourceId; remove: () => void }[] = []
@@ -63,76 +66,40 @@ const activeChips = computed(() => {
 
       <div class="flex shrink-0 flex-wrap items-center gap-2" data-vv-sort-controls>
         <UiButton
-          v-if="ui.backendKind !== 'remote'"
-          :variant="ui.batchMode ? 'secondary' : 'outline'"
+          v-if="ui.batchMode && ui.backendKind !== 'remote'"
+          variant="secondary"
           size="sm"
-          :aria-pressed="ui.batchMode"
-          :title="ui.batchMode ? '退出批量编辑，清空已选项目' : '批量选择项目并编辑标签、收藏、删除或缓存'"
+          :aria-pressed="true"
+          title="退出批量编辑，清空已选项目"
           data-vv-batch-toggle
           @click="ui.toggleBatchMode()"
         >
           <ListChecks class="size-3.5" />
-          {{ ui.batchMode ? '退出批量' : '批量管理' }}
+          退出批量
         </UiButton>
-        <UiButton
-          v-if="ui.backendKind !== 'remote'"
-          variant="outline"
-          size="sm"
-          :title="duplicateGroups.length ? '查看 ' + duplicateGroups.length + ' 组来源地址相同的重复项目' : '按来源地址检查重复项目'"
-          data-vv-dedup-open
-          @click="ui.openDuplicates()"
-        >
-          <Copy class="size-3.5" />
-          去重{{ duplicateGroups.length ? ' ' + duplicateGroups.length : '' }}
-        </UiButton>
-        <UiButton
-          v-if="ui.backendKind !== 'remote'"
-          variant="outline"
-          size="sm"
-          :disabled="ui.filteredItems.length === 0"
-          :title="ui.anyFilter ? '左右滑动编辑当前筛选结果中的项目信息' : '左右滑动编辑全部项目的信息'"
-          data-vv-resource-edit
-          @click="ui.openResourceEditor()"
-        >
-          <Pencil class="size-3.5" />
-          编辑资源
-        </UiButton>
-        <span id="vv-sort-label" class="text-[11.5px] text-muted-foreground">排序</span>
-        <div
-          class="inline-flex flex-wrap items-center rounded-[6px] border border-border bg-muted/30 p-0.5"
-          role="group"
-          aria-labelledby="vv-sort-label"
-        >
-          <button
-            v-for="option in SORT_OPTIONS"
-            :key="option.value"
-            type="button"
-            class="h-7 rounded-[4px] px-2 text-[11.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            :class="
-              ui.filters.sort === option.value
-                ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                : 'text-muted-foreground hover:bg-card/55 hover:text-foreground'
-            "
-            :aria-pressed="ui.filters.sort === option.value"
-            :title="`按${option.label}排序`"
-            :data-vv-sort-option="option.value"
-            @click="ui.setSort(option.value)"
+        <div class="flex items-center gap-1.5">
+          <label for="vv-sort-select" class="text-[11.5px] text-muted-foreground">排序</label>
+          <UiSelect
+            id="vv-sort-select"
+            :model-value="ui.filters.sort"
+            :options="SORT_OPTIONS"
+            compact
+            data-vv-sort-select
+            @update:model-value="changeSort"
+          />
+          <UiButton
+            variant="ghost"
+            size="icon-sm"
+            class="size-7"
+            :aria-label="ui.filters.sortDirection === 'asc' ? '当前升序，切换为降序' : '当前降序，切换为升序'"
+            :title="ui.filters.sortDirection === 'asc' ? '升序 · 点击改为降序' : '降序 · 点击改为升序'"
+            data-vv-sort-direction
+            @click="ui.toggleSortDirection()"
           >
-            {{ option.label }}
-          </button>
+            <ArrowUp v-if="ui.filters.sortDirection === 'asc'" class="size-3.5" />
+            <ArrowDown v-else class="size-3.5" />
+          </UiButton>
         </div>
-        <UiButton
-          variant="ghost"
-          size="icon-sm"
-          class="size-7"
-          :aria-label="ui.filters.sortDirection === 'asc' ? '当前升序，切换为降序' : '当前降序，切换为升序'"
-          :title="ui.filters.sortDirection === 'asc' ? '升序 · 点击改为降序' : '降序 · 点击改为升序'"
-          data-vv-sort-direction
-          @click="ui.toggleSortDirection()"
-        >
-          <ArrowUp v-if="ui.filters.sortDirection === 'asc'" class="size-3.5" />
-          <ArrowDown v-else class="size-3.5" />
-        </UiButton>
       </div>
     </div>
 

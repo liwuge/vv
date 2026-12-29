@@ -2,10 +2,8 @@
 import { Menu, Settings, X } from '@lucide/vue'
 import SidebarContent from './SidebarContent.vue'
 import { useUiStore } from '@/stores/ui'
-import { assetUrl } from '@/lib/utils'
 
 const ui = useUiStore()
-const logoUrl = assetUrl('vv-mark.svg')
 </script>
 
 <template>
@@ -31,7 +29,6 @@ const logoUrl = assetUrl('vv-mark.svg')
         <aside class="absolute inset-y-0 left-0 flex w-[286px] max-w-[86vw] flex-col border-r border-sidebar-border bg-sidebar shadow-[16px_0_48px_rgba(0,0,0,0.22)]">
           <div class="flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-4">
             <div class="flex items-center gap-2.5">
-              <img :src="logoUrl" alt="" class="size-7" />
               <span class="text-[15px] font-bold tracking-[0.03em] text-foreground">VV</span>
               <span class="rounded-[4px] border border-border bg-background/70 px-1.5 py-0.5 text-[9.5px] font-medium tracking-wide text-muted-foreground">DESKTOP</span>
             </div>
