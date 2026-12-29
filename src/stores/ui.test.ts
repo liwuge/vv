@@ -316,6 +316,22 @@ describe('preparing download requests', () => {
     })
   })
 
+  it('prefers the stored JavDB magnet over MissAV HLS playback for a number-lookup entry', () => {
+    const ui = useUiStore()
+    expect(ui.getDownloadRequest(media({
+      source: 'missav',
+      sourceUrl: 'https://missav.ai/en/ssis-348',
+      playbackUrl: 'https://c-surrit.mrstcdn.store/demo/playlist.m3u8',
+      downloadUrl: validMagnet,
+      title: 'SSIS-348 测试标题',
+      fileName: undefined,
+    }))).toEqual({
+      url: validMagnet,
+      kind: 'magnet',
+      suggestedName: 'Archive.mp4',
+    })
+  })
+
   it('uses Telegram resolved media URLs directly over HTTP instead of yt-dlp', () => {
     const ui = useUiStore()
     const sourceUrl = 'https://t.me/telegram/441?embed=1&mode=tme'

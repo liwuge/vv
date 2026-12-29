@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {
+  ArrowLeft,
   ArrowUpRight,
   CircleAlert,
   Copy,
@@ -15,8 +16,8 @@ import {
   Star,
 } from '@lucide/vue'
 import type { ItemDraft } from '@/lib/sources'
-import { createMediaItem, parseMagnet } from '@/lib/sources'
-import type { JavdbCandidate, JavdbMagnet, JavdbLookup, JavdbMovie, MediaItem } from '@/lib/types'
+import { createMediaItem, missavUrlForCode, parseMagnet } from '@/lib/sources'
+import type { JavdbCandidate, JavdbMagnet, JavdbLookup, JavdbMovie, MediaItem, ResolveResult } from '@/lib/types'
 import { copyText, errorMessage, formatDuration } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
 import { useUiStore } from '@/stores/ui'
@@ -25,7 +26,37 @@ import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import UiInput from '@/components/ui/UiInput.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
+
+type BatchItemStatus = 'pending' | 'loading' | 'ready' | 'unresolved' | 'error'
+type BatchImportState =
+  | 'imported'
+  | 'imported-magnet-only'
+  | 'upgraded'
+  | 'existing'
+  | 'existing-unresolved'
+  | 'importing'
+  | 'failed'
+
+interface BatchLookupItem {
+  id: number
+  query: string
+  status: BatchItemStatus
+  movie?: JavdbMovie
+  candidates?: JavdbCandidate[]
+  error?: string
+  selected: boolean
+  magnetIndex: number
+  importState?: BatchImportState
+  importError?: string
+}
+
+type MagnetImportOutcome =
+  | { kind: 'existing' }
+  | { kind: 'existing-unresolved'; error: string }
+  | { kind: 'upgraded' }
+  | { kind: 'imported' }
+  | { kind: 'imported-magnet-only'; error: string }
 
 const ui = useUiStore()
 const library = useLibraryStore()
@@ -37,15 +68,48 @@ const query = ref('')
 const loading = ref(false)
 const error = ref('')
 const result = ref<JavdbLookup | null>(null)
-const inputRef = ref<InstanceType<typeof UiInput> | null>(null)
+const inputRef = ref<InstanceType<typeof UiTextarea> | null>(null)
 const busyHash = ref('')
 const busyKind = ref<'import' | 'download' | ''>('')
 const coverFailedUrl = ref('')
+const batchItems = ref<BatchLookupItem[]>([])
+const batchRunning = ref(false)
+const batchImporting = ref(false)
+const batchProgress = ref({ current: 0, total: 0, query: '' })
+const batchImportProgress = ref({ current: 0, total: 0 })
+const batchImportSummary = ref('')
+const batchInput = ref('')
+let batchItemId = 0
 let lookupSequence = 0
 
 const movie = computed<JavdbMovie | null>(() => result.value?.movie ?? null)
 const candidates = computed<JavdbCandidate[]>(() => result.value?.candidates ?? [])
 const warnings = computed<string[]>(() => result.value?.warnings ?? [])
+const querying = computed(() => loading.value || batchRunning.value)
+const lookupBusy = computed(() => querying.value || batchImporting.value)
+const batchProgressPercent = computed(() =>
+  batchProgress.value.total
+    ? Math.round((batchProgress.value.current / batchProgress.value.total) * 100)
+    : 0,
+)
+const batchImportPercent = computed(() =>
+  batchImportProgress.value.total
+    ? Math.round((batchImportProgress.value.current / batchImportProgress.value.total) * 100)
+    : 0,
+)
+const batchReadyCount = computed(() => batchItems.value.filter((item) => item.status === 'ready').length)
+const batchIssueCount = computed(
+  () =>
+    batchItems.value.filter(
+      (item) => item.status === 'unresolved' || item.status === 'error' || item.importState === 'failed',
+    ).length,
+)
+const batchSelectableItems = computed(() => batchItems.value.filter(isBatchItemSelectable))
+const batchSelectableCount = computed(() => batchSelectableItems.value.length)
+const selectedCount = computed(() => batchSelectableItems.value.filter((item) => item.selected).length)
+const batchAllSelected = computed(
+  () => batchSelectableItems.value.length > 0 && batchSelectableItems.value.every((item) => item.selected),
+)
 
 const metaEntries = computed<Array<{ label: string; value: string }>>(() => {
   const current = movie.value
@@ -65,6 +129,14 @@ watch(
     if (!open) {
       lookupSequence += 1
       loading.value = false
+      batchRunning.value = false
+      // 批量导入一旦开始就让它完成：关闭后重开不应允许下一轮导入同时运行。
+      for (const item of batchItems.value) {
+        if (item.status === 'pending' || item.status === 'loading') {
+          item.status = 'error'
+          item.error = '查询已取消'
+        }
+      }
       return
     }
     error.value = ''
@@ -88,6 +160,78 @@ function resetCoverFailure(): void {
   coverFailedUrl.value = ''
 }
 
+function preferredMagnetIndex(magnets: JavdbMagnet[]): number {
+  let bestIndex = 0
+  let bestScore = -1
+  for (const [index, magnet] of magnets.entries()) {
+    const score = (magnet.hd ? 2 : 0) + (magnet.subtitled ? 1 : 0)
+    if (score > bestScore) {
+      bestIndex = index
+      bestScore = score
+    }
+  }
+  return bestIndex
+}
+
+function batchMagnet(item: BatchLookupItem): JavdbMagnet | undefined {
+  return item.movie?.magnets[item.magnetIndex]
+}
+
+function isBatchItemSelectable(item: BatchLookupItem): boolean {
+  return item.status === 'ready' && (!item.importState || item.importState === 'failed')
+}
+
+function setBatchSelected(item: BatchLookupItem, selected: boolean): void {
+  if (!isBatchItemSelectable(item)) return
+  item.selected = selected
+}
+
+function setBatchSelectedFromEvent(item: BatchLookupItem, event: Event): void {
+  setBatchSelected(item, (event.target as HTMLInputElement).checked)
+}
+
+function toggleAllBatch(selected: boolean): void {
+  for (const item of batchSelectableItems.value) item.selected = selected
+}
+
+function toggleAllBatchFromEvent(event: Event): void {
+  toggleAllBatch((event.target as HTMLInputElement).checked)
+}
+
+function canReviewBatchItem(item: BatchLookupItem): boolean {
+  if (item.movie) return item.status === 'ready' || item.status === 'unresolved'
+  return item.status === 'unresolved' && Boolean(item.candidates?.length)
+}
+
+function batchImportLabel(item: BatchLookupItem): string {
+  switch (item.importState) {
+    case 'imported':
+      return '已导入资料库'
+    case 'imported-magnet-only':
+      return `已按 JavDB 磁力导入资料库；未获取 MissAV 播放链接（${item.importError ?? '解析失败'}）`
+    case 'upgraded':
+      return '已补充 MissAV 播放链接，并更新 JavDB 资料'
+    case 'existing':
+      return '已在资料库中，跳过重复导入'
+    case 'existing-unresolved':
+      return `已在资料库中；未获取 MissAV 播放链接（${item.importError ?? '解析失败'}）`
+    case 'failed':
+      return `导入失败：${item.importError ?? '请稍后重试'}`
+    case 'importing':
+      return '正在导入…'
+    default:
+      return ''
+  }
+}
+
+function batchImportTone(item: BatchLookupItem): string {
+  if (item.importState === 'failed') return 'text-destructive'
+  if (item.importState === 'importing') return 'text-primary'
+  if (item.importState === 'existing' || item.importState === 'existing-unresolved') return 'text-muted-foreground'
+  if (item.importState) return 'text-emerald-700 dark:text-emerald-400'
+  return 'text-muted-foreground'
+}
+
 function markCoverFailed(url: string | undefined): void {
   if (url) coverFailedUrl.value = url
 }
@@ -109,7 +253,7 @@ function magnetHashLabel(magnet: JavdbMagnet): string {
 }
 
 async function runLookup(input: string): Promise<void> {
-  if (loading.value) return
+  if (lookupBusy.value) return
   const lookup = backend.javdbLookup
   if (typeof lookup !== 'function') {
     error.value = '当前环境不支持番号查询，请使用桌面端应用。'
@@ -132,18 +276,145 @@ async function runLookup(input: string): Promise<void> {
   }
 }
 
+
+function splitLookupInput(value: string): string[] {
+  const blocks = value
+    .split(/[\n\r,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const tokens: string[] = []
+  for (const block of blocks) {
+    const words = block.split(/\s+/).filter(Boolean)
+    const codeWords =
+      words.length > 1 &&
+      words.every(
+        (word) => /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+$/.test(word) || /^\d{3,}$/.test(word),
+      )
+    if (codeWords) tokens.push(...words)
+    else tokens.push(block)
+  }
+  const seen = new Set<string>()
+  return tokens.filter((token) => {
+    const key = token.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+async function runBatchLookup(tokens: string[]): Promise<void> {
+  const lookup = backend.javdbLookup
+  if (typeof lookup !== 'function') {
+    error.value = '当前环境不支持番号查询，请使用桌面端应用。'
+    return
+  }
+  const sequence = ++lookupSequence
+  error.value = ''
+  result.value = null
+  resetCoverFailure()
+  batchImportSummary.value = ''
+  batchItems.value = tokens.map((input) => {
+    batchItemId += 1
+    return {
+      id: batchItemId,
+      query: input,
+      status: 'pending' as const,
+      selected: true,
+      magnetIndex: 0,
+    }
+  })
+  batchRunning.value = true
+  batchProgress.value = { current: 0, total: tokens.length, query: '' }
+  try {
+    for (let index = 0; index < batchItems.value.length; index += 1) {
+      if (sequence !== lookupSequence) return
+      const item = batchItems.value[index]!
+      item.status = 'loading'
+      batchProgress.value = { current: index + 1, total: tokens.length, query: item.query }
+      try {
+        const response = await lookup(item.query)
+        if (sequence !== lookupSequence) return
+        if (response.matched && response.movie) {
+          item.movie = response.movie
+          if (response.movie.magnets.length) {
+            item.magnetIndex = preferredMagnetIndex(response.movie.magnets)
+            item.status = 'ready'
+          } else {
+            item.status = 'unresolved'
+            item.error = '这个 JavDB 页面暂时没有可用的磁力链接'
+          }
+        } else {
+          item.candidates = response.candidates ?? []
+          item.status = 'unresolved'
+          item.error = item.candidates.length
+            ? '未找到完全匹配的番号，有 ' + item.candidates.length + ' 条候选'
+            : '未找到匹配的影片'
+        }
+      } catch (lookupError) {
+        if (sequence !== lookupSequence) return
+        item.status = 'error'
+        item.error = errorMessage(lookupError) || '番号查询失败，请稍后重试'
+      }
+    }
+  } finally {
+    if (sequence === lookupSequence) {
+      batchRunning.value = false
+      batchProgress.value = { current: tokens.length, total: tokens.length, query: '' }
+    }
+  }
+}
+
 async function submit(): Promise<void> {
-  if (loading.value) return
-  const input = query.value.trim()
-  if (!input) {
+  if (lookupBusy.value) return
+  const tokens = splitLookupInput(query.value)
+  if (!tokens.length) {
     error.value = '请输入番号、关键词或 JavDB / MissAV 链接'
     return
   }
-  await runLookup(input)
+  batchInput.value = query.value.trim()
+  if (tokens.length === 1) {
+    batchItems.value = []
+    batchImportSummary.value = ''
+    await runLookup(tokens[0]!)
+    return
+  }
+  await runBatchLookup(tokens)
 }
 
+function handleQueryKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+  event.preventDefault()
+  void submit()
+}
+
+function reviewBatchItem(item: BatchLookupItem): void {
+  if (lookupBusy.value) return
+  if (item.movie) {
+    result.value = { query: item.query, matched: true, movie: item.movie, candidates: [] }
+  } else if (item.candidates?.length) {
+    result.value = {
+      query: item.query,
+      matched: false,
+      candidates: item.candidates,
+      warnings: item.error ? [item.error] : [],
+    }
+  } else {
+    return
+  }
+  error.value = ''
+  query.value = item.query
+  resetCoverFailure()
+}
+
+function returnToBatch(): void {
+  if (lookupBusy.value || !batchItems.value.length) return
+  result.value = null
+  error.value = ''
+  resetCoverFailure()
+  query.value = batchInput.value
+}
 async function chooseCandidate(candidate: JavdbCandidate): Promise<void> {
-  if (loading.value) return
+  if (lookupBusy.value) return
   query.value = candidate.code
   if (error.value) error.value = ''
   await runLookup(candidate.pageUrl)
@@ -171,8 +442,41 @@ async function openJavdbPage(): Promise<void> {
   }
 }
 
-function buildDraft(current: JavdbMovie, magnet: JavdbMagnet): ItemDraft {
+function dedupeTagGroups(...groups: Array<string[] | undefined>): string[] {
+  const seen = new Set<string>()
+  const tags: string[] = []
+  for (const group of groups) {
+    for (const raw of group ?? []) {
+      const tag = raw.trim()
+      const key = tag.toLowerCase()
+      if (!tag || seen.has(key)) continue
+      seen.add(key)
+      tags.push(tag)
+    }
+  }
+  return tags
+}
+
+async function resolveMissavPage(current: JavdbMovie): Promise<{ result: ResolveResult | null; error: string }> {
+  const pageUrl = missavUrlForCode(current.code)
+  if (!pageUrl) return { result: null, error: '番号无法转换为 MissAV 链接' }
+  try {
+    const result = await backend.resolveUrl(pageUrl)
+    if (!result.playbackUrl?.trim()) {
+      return { result: null, error: 'MissAV 页面中未找到播放地址' }
+    }
+    return { result, error: '' }
+  } catch (resolveError) {
+    return { result: null, error: errorMessage(resolveError) || 'MissAV 解析失败' }
+  }
+}
+
+function buildDraft(current: JavdbMovie, magnet: JavdbMagnet, resolved?: ResolveResult): ItemDraft {
+  const resolvedMeta = resolved ?? null
+  const missavPlayback = resolvedMeta?.playbackUrl?.trim()
+  const missavPageUrl = missavPlayback ? resolvedMeta?.sourceUrl.trim() || missavUrlForCode(current.code) : null
   const details = [`JavDB 影片页：${current.pageUrl}`]
+  if (missavPageUrl) details.push(`MissAV 播放页：${missavPageUrl}`)
   if (current.maker) details.push(`制作：${current.maker}`)
   if (current.series) details.push(`系列：${current.series}`)
   if (current.director) details.push(`导演：${current.director}`)
@@ -181,17 +485,48 @@ function buildDraft(current: JavdbMovie, magnet: JavdbMagnet): ItemDraft {
   const year = yearText && /^\d{4}$/.test(yearText) ? Number(yearText) : undefined
   return {
     title: `${current.code} ${current.title}`.trim(),
-    source: 'magnet',
-    sourceUrl: magnet.uri,
+    source: missavPageUrl ? 'missav' : 'magnet',
+    sourceUrl: missavPageUrl || magnet.uri,
+    playbackUrl: missavPageUrl ? missavPlayback : undefined,
     downloadUrl: magnet.uri,
-    coverUrl: current.coverUrl,
-    images: current.previewImages,
-    author: current.maker,
-    performers: current.performers,
-    tags: [...current.tags, 'JavDB'],
+    coverUrl: current.coverUrl || resolvedMeta?.coverUrl,
+    images: current.previewImages.length ? current.previewImages : resolvedMeta?.images ?? [],
+    author: current.maker || resolvedMeta?.author,
+    performers: current.performers.length ? current.performers : resolvedMeta?.performers ?? [],
+    tags: dedupeTagGroups(current.tags, ['JavDB'], resolvedMeta?.tags),
     description: details.join(' · '),
-    durationSec: current.durationSec,
+    durationSec: current.durationSec ?? resolvedMeta?.durationSec,
     year,
+  }
+}
+
+/** Fill MissAV playback into a previously imported magnet-only item without losing user edits. */
+function upgradeDraftForMissav(
+  existing: MediaItem,
+  current: JavdbMovie,
+  magnet: JavdbMagnet,
+  resolved: ResolveResult,
+): Partial<MediaItem> {
+  const draft = buildDraft(current, magnet, resolved)
+  const pageUrl = draft.sourceUrl || missavUrlForCode(current.code) || ''
+  const previousDescription = existing.description?.trim() || ''
+  const description =
+    pageUrl && !previousDescription.includes(pageUrl)
+      ? [previousDescription, `MissAV 播放页：${pageUrl}`].filter(Boolean).join(' · ')
+      : previousDescription || draft.description
+  return {
+    source: draft.source,
+    sourceUrl: draft.sourceUrl,
+    playbackUrl: draft.playbackUrl,
+    downloadUrl: existing.downloadUrl || draft.downloadUrl,
+    coverUrl: existing.coverUrl || draft.coverUrl,
+    images: existing.images?.length ? existing.images : draft.images,
+    author: existing.author || draft.author,
+    performers: existing.performers?.length ? existing.performers : draft.performers,
+    tags: dedupeTagGroups(existing.tags, draft.tags),
+    description,
+    durationSec: existing.durationSec ?? draft.durationSec,
+    year: existing.year ?? draft.year,
   }
 }
 
@@ -212,18 +547,44 @@ async function copyMagnet(magnet: JavdbMagnet): Promise<void> {
   else toast.error('复制失败，请手动选择链接')
 }
 
+async function importMovieMagnet(current: JavdbMovie, magnet: JavdbMagnet): Promise<MagnetImportOutcome> {
+  const existing = existingForMagnet(magnet)
+  if (existing?.playbackUrl?.trim()) return { kind: 'existing' }
+  const missav = await resolveMissavPage(current)
+  if (existing) {
+    if (!missav.result) return { kind: 'existing-unresolved', error: missav.error }
+    await ui.updateCatalogItem(existing.id, upgradeDraftForMissav(existing, current, magnet, missav.result))
+    return { kind: 'upgraded' }
+  }
+  library.createItemFromDraft(buildDraft(current, magnet, missav.result ?? undefined))
+  if (missav.result) return { kind: 'imported' }
+  return { kind: 'imported-magnet-only', error: missav.error }
+}
+
 async function importMagnet(magnet: JavdbMagnet): Promise<void> {
   const current = movie.value
-  if (!current || busyHash.value) return
+  if (!current || busyHash.value || lookupBusy.value) return
   busyHash.value = magnet.hash
   busyKind.value = 'import'
   try {
-    if (existingForMagnet(magnet)) {
-      toast.info('这条磁力已经在资料库中')
-      return
+    const outcome = await importMovieMagnet(current, magnet)
+    switch (outcome.kind) {
+      case 'existing':
+        toast.info('这条磁力已经在资料库中')
+        break
+      case 'existing-unresolved':
+        toast.info(`这条磁力已经在资料库中，但未能获取 MissAV 播放链接（${outcome.error}）`)
+        break
+      case 'upgraded':
+        toast.success(`${current.code} 已补充 MissAV 播放链接，并更新 JavDB 资料`)
+        break
+      case 'imported':
+        toast.success(`${current.code} 已导入资料库（MissAV 播放 + JavDB 磁力）`)
+        break
+      case 'imported-magnet-only':
+        toast.info(`未能获取 MissAV 播放链接（${outcome.error}），已按 JavDB 磁力导入资料库`)
+        break
     }
-    library.createItemFromDraft(buildDraft(current, magnet))
-    toast.success(`${current.code} 的磁力已导入资料库`)
   } catch (importError) {
     toast.error(importError, '导入资料库失败')
   } finally {
@@ -232,16 +593,86 @@ async function importMagnet(magnet: JavdbMagnet): Promise<void> {
   }
 }
 
+async function importSelectedBatch(): Promise<void> {
+  if (lookupBusy.value || !batchSelectableCount.value) return
+  const selected = batchSelectableItems.value.filter((item) => item.selected)
+  if (!selected.length) return
+  batchImporting.value = true
+  batchImportSummary.value = ''
+  batchImportProgress.value = { current: 0, total: selected.length }
+  let imported = 0
+  let magnetOnly = 0
+  let upgraded = 0
+  let existing = 0
+  let failed = 0
+  try {
+    for (const [index, item] of selected.entries()) {
+      const current = item.movie
+      const magnet = batchMagnet(item)
+      if (!current || !magnet) {
+        item.importState = 'failed'
+        item.importError = '缺少可导入的影片或磁力链接'
+        failed += 1
+        continue
+      }
+      batchImportProgress.value = { current: index + 1, total: selected.length }
+      item.importState = 'importing'
+      item.importError = undefined
+      try {
+        const outcome = await importMovieMagnet(current, magnet)
+        if (outcome.kind === 'imported') {
+          item.importState = 'imported'
+          imported += 1
+        } else if (outcome.kind === 'imported-magnet-only') {
+          item.importState = 'imported-magnet-only'
+          item.importError = outcome.error
+          imported += 1
+          magnetOnly += 1
+        } else if (outcome.kind === 'upgraded') {
+          item.importState = 'upgraded'
+          upgraded += 1
+        } else {
+          item.importState = outcome.kind
+          if (outcome.kind === 'existing-unresolved') item.importError = outcome.error
+          existing += 1
+        }
+      } catch (importError) {
+        item.importState = 'failed'
+        item.importError = errorMessage(importError) || '导入失败，请稍后重试'
+        failed += 1
+      }
+    }
+  } finally {
+    batchImporting.value = false
+    batchImportProgress.value = { current: selected.length, total: selected.length }
+  }
+  const parts: string[] = []
+  if (imported) parts.push(`成功导入 ${imported} 个`)
+  if (magnetOnly) parts.push(`其中 ${magnetOnly} 个未获取 MissAV 播放链接，已按磁力导入`)
+  if (upgraded) parts.push(`补充播放链接 ${upgraded} 个`)
+  if (existing) parts.push(`已在资料库 ${existing} 个`)
+  if (failed) parts.push(`${failed} 个导入失败，可重新勾选后重试`)
+  batchImportSummary.value = parts.join('，')
+  if (failed) toast.error(batchImportSummary.value)
+  else if (imported || upgraded) toast.success(`${batchImportSummary.value}，批量导入完成`)
+  else toast.info(`${batchImportSummary.value}，没有新增项目`)
+}
+
 async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
   const current = movie.value
-  if (!current || busyHash.value) return
+  if (!current || busyHash.value || lookupBusy.value) return
   busyHash.value = magnet.hash
   busyKind.value = 'download'
   try {
     let entry = existingForMagnet(magnet)
     if (!entry) {
-      entry = library.createItemFromDraft(buildDraft(current, magnet))
-      toast.success(`${current.code} 的磁力已导入资料库，开始下载`)
+      const missav = await resolveMissavPage(current)
+      entry = library.createItemFromDraft(buildDraft(current, magnet, missav.result ?? undefined))
+      if (missav.result) {
+        toast.success(`${current.code} 已导入资料库，开始下载`)
+      } else {
+        toast.info(`未能获取 MissAV 播放链接（${missav.error}），已按 JavDB 磁力导入并开始下载`)
+      }
     }
     const outcome = await ui.downloadItem(entry)
     if (outcome.ok || outcome.jobId) {
@@ -272,28 +703,47 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
       <div>
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="submit()">
           <label for="vv-javdb-query" class="sr-only">番号、关键词或链接</label>
-          <UiInput
+          <UiTextarea
             id="vv-javdb-query"
             ref="inputRef"
             v-model="query"
             class="min-w-[180px] flex-1"
+            :rows="2"
             :invalid="Boolean(error)"
-            placeholder="输入番号（如 SSIS-348），或粘贴 JavDB / MissAV 链接"
+            placeholder="输入番号（每行一个，也可用逗号分隔），或粘贴 JavDB / MissAV 链接"
             autocomplete="off"
             spellcheck="false"
-            :disabled="loading"
+            :disabled="lookupBusy"
             data-vv-javdb-input
+            @keydown="handleQueryKeydown"
           />
-          <UiButton type="submit" :disabled="loading || !query.trim()" data-vv-javdb-submit>
-            <LoaderCircle v-if="loading" class="size-3.5 animate-spin" />
+          <UiButton type="submit" :disabled="lookupBusy || !query.trim()" data-vv-javdb-submit>
+            <LoaderCircle v-if="querying" class="size-3.5 animate-spin" />
             <Search v-else class="size-3.5" />
-            {{ loading ? '查询中…' : '查询' }}
+            {{ querying ? '查询中…' : '查询' }}
           </UiButton>
         </form>
         <p class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-[17px] text-muted-foreground">
           <Sparkles class="size-3 shrink-0 text-primary" />
-          支持番号、JavDB 影片链接与 MissAV 链接。通过 Jina Reader 读取 JavDB，首次查询可能需要 10–30 秒。
+          支持一次输入多个番号（每行一个或用逗号分隔，Enter 查询、Shift+Enter 换行），也可输入关键词、JavDB 影片链接与 MissAV 链接。通过 Jina Reader 读取 JavDB，首次查询可能需要 10–30 秒。
         </p>
+      </div>
+
+      <div
+        v-if="batchItems.length && (result || error)"
+        class="flex flex-wrap items-center justify-between gap-2"
+      >
+        <UiButton
+          variant="outline"
+          size="sm"
+          :disabled="lookupBusy"
+          data-vv-javdb-batch-back
+          @click="returnToBatch()"
+        >
+          <ArrowLeft class="size-3.5" />
+          返回批量结果
+        </UiButton>
+        <span class="text-[11px] text-muted-foreground">正在查看 {{ query.trim() }} 的单条详情</span>
       </div>
 
       <div
@@ -327,7 +777,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
       </div>
 
       <div
-        v-if="!loading && !result && !error"
+        v-if="!lookupBusy && !result && !error && !batchItems.length"
         class="flex flex-col items-center justify-center gap-2 rounded-[6px] border border-dashed border-border px-5 py-12 text-center"
       >
         <div class="flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -335,7 +785,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
         </div>
         <p class="text-[13px] font-medium text-foreground">输入番号即可查询 JavDB</p>
         <p class="max-w-[440px] text-[11.5px] leading-[18px] text-muted-foreground">
-          例如 SSIS-348。查询后会显示影片资料、预览图以及多条磁力链接，可选择复制、导入资料库或直接开始下载。
+          例如 SSIS-348。查询后会显示影片资料、预览图以及多条磁力链接；导入资料库时会同时保存 MissAV 播放链接、JavDB 磁力、预览图和出演等资料。
         </p>
       </div>
 
@@ -350,7 +800,197 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
         </div>
       </div>
 
-      <div v-if="!loading && result && !result.matched" class="space-y-3" data-vv-javdb-candidates>
+      <section
+        v-if="batchItems.length && !result"
+        class="space-y-3"
+        data-vv-javdb-batch
+        aria-label="批量查询结果"
+      >
+        <div class="overflow-hidden rounded-[7px] border border-border">
+          <div class="border-b border-border/70 bg-muted/20 px-3 py-2.5">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h3 class="text-[12.5px] font-semibold text-foreground">
+                  {{ batchRunning ? '正在批量查询…' : '批量查询结果' }}
+                </h3>
+                <p class="mt-0.5 text-[11px] leading-[17px] text-muted-foreground">
+                  <template v-if="batchRunning">
+                    正在查询第 {{ batchProgress.current }} / {{ batchProgress.total }} 个：{{ batchProgress.query }}
+                  </template>
+                  <template v-else>
+                    共 {{ batchItems.length }} 个番号，{{ batchSelectableCount }} 个可导入，{{ batchIssueCount }} 个需要处理
+                  </template>
+                </p>
+              </div>
+              <span v-if="batchRunning" class="text-[11px] text-muted-foreground">{{ batchProgressPercent }}%</span>
+            </div>
+            <div
+              v-if="batchRunning"
+              class="mt-2 h-1.5 overflow-hidden rounded-full bg-border/70"
+              role="progressbar"
+              :aria-valuemin="0"
+              :aria-valuemax="batchProgress.total"
+              :aria-valuenow="batchProgress.current"
+              aria-label="批量查询进度"
+            >
+              <div class="h-full rounded-full bg-primary transition-[width] duration-200" :style="{ width: batchProgressPercent + '%' }" />
+            </div>
+          </div>
+
+          <div
+            v-if="batchSelectableCount"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2"
+          >
+            <label class="inline-flex items-center gap-2 text-[11.5px] text-foreground">
+              <input
+                type="checkbox"
+                class="size-3.5 accent-primary"
+                :checked="batchAllSelected"
+                :disabled="lookupBusy"
+                data-vv-javdb-batch-select-all
+                @change="toggleAllBatchFromEvent"
+              />
+              全选可导入项
+            </label>
+            <span class="text-[11px] text-muted-foreground">已选 {{ selectedCount }} / {{ batchSelectableCount }}</span>
+          </div>
+
+          <ul class="divide-y divide-border/70">
+            <li
+              v-for="item in batchItems"
+              :key="item.id"
+              class="flex items-start gap-2.5 px-3 py-3"
+              :data-vv-javdb-batch-item="item.query"
+              :data-status="item.status"
+            >
+              <input
+                v-if="isBatchItemSelectable(item)"
+                type="checkbox"
+                class="mt-0.5 size-3.5 shrink-0 accent-primary"
+                :checked="item.selected"
+                :disabled="lookupBusy"
+                :aria-label="'选择 ' + item.query"
+                data-vv-javdb-batch-select
+                @change="setBatchSelectedFromEvent(item, $event)"
+              />
+              <span v-else class="mt-0.5 size-3.5 shrink-0" />
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="rounded-[4px] bg-primary/10 px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-primary">
+                    {{ item.movie?.code ?? item.query }}
+                  </span>
+                  <span v-if="item.status === 'pending'" class="text-[10.5px] text-muted-foreground">等待查询</span>
+                  <span v-else-if="item.status === 'loading'" class="inline-flex items-center gap-1 text-[10.5px] text-primary">
+                    <LoaderCircle class="size-3 animate-spin" /> 查询中…
+                  </span>
+                  <span v-else-if="item.status === 'unresolved'" class="text-[10.5px] font-medium text-amber-700 dark:text-amber-400">需要处理</span>
+                  <span v-else-if="item.status === 'error'" class="text-[10.5px] font-medium text-destructive">查询失败</span>
+                  <span
+                    v-else-if="item.status === 'ready' && !item.importState"
+                    class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400"
+                  >可导入</span>
+                  <button
+                    v-if="canReviewBatchItem(item)"
+                    type="button"
+                    class="ml-auto rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-55"
+                    :disabled="lookupBusy"
+                    data-vv-javdb-batch-review
+                    @click="reviewBatchItem(item)"
+                  >
+                    {{ item.status === 'ready' ? '查看详情' : '查看候选' }}
+                  </button>
+                </div>
+                <p v-if="item.movie" class="mt-1 text-[12px] leading-[18px] text-foreground">{{ item.movie.title }}</p>
+                <p
+                  v-if="item.importState"
+                  class="mt-1 break-words text-[11px] leading-[17px]"
+                  :class="batchImportTone(item)"
+                  data-vv-javdb-batch-state
+                >
+                  {{ batchImportLabel(item) }}
+                </p>
+                <p
+                  v-else-if="item.error"
+                  class="mt-1 break-words text-[11px] leading-[17px] text-destructive"
+                  data-vv-javdb-batch-error
+                >
+                  {{ item.error }}
+                </p>
+                <div
+                  v-if="item.status === 'ready' && item.movie && (!item.importState || item.importState === 'failed')"
+                  class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground"
+                >
+                  <span class="shrink-0">磁力</span>
+                  <select
+                    v-if="item.movie.magnets.length > 1"
+                    v-model="item.magnetIndex"
+                    class="h-7 min-w-0 max-w-full rounded-[4px] border border-input bg-background px-1.5 text-[11px] text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-55"
+                    :disabled="lookupBusy"
+                    :aria-label="item.query + ' 的可用磁力'"
+                    data-vv-javdb-batch-magnet
+                  >
+                    <option v-for="(magnet, index) in item.movie.magnets" :key="magnet.hash" :value="index">
+                      {{ index + 1 }}. {{ magnet.name }}{{ magnet.sizeLabel ? ' · ' + magnet.sizeLabel : '' }}
+                    </option>
+                  </select>
+                  <template v-else>
+                    <span class="break-words">{{ batchMagnet(item)?.name }}</span>
+                    <span v-if="batchMagnet(item)?.sizeLabel">· {{ batchMagnet(item)?.sizeLabel }}</span>
+                  </template>
+                  <span v-if="batchMagnet(item)?.hd" class="rounded-[4px] bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:text-sky-400">HD</span>
+                  <span v-if="batchMagnet(item)?.subtitled" class="rounded-[4px] bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400">字幕</span>
+                </div>
+              </div>
+            </li>
+          </ul>
+
+          <div v-if="batchSelectableCount" class="border-t border-border/70 bg-muted/15 px-3 py-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-[11px] leading-[17px] text-muted-foreground">
+                <template v-if="batchImporting">
+                  正在导入 {{ batchImportProgress.current }} / {{ batchImportProgress.total }}，请稍候…
+                </template>
+                <template v-else-if="selectedCount">
+                  将按所选磁力导入；会自动尝试匹配 MissAV 播放链接。
+                </template>
+                <template v-else>勾选至少一个番号后再导入。</template>
+              </p>
+              <UiButton
+                size="sm"
+                :disabled="lookupBusy || !selectedCount"
+                data-vv-javdb-batch-import
+                @click="importSelectedBatch()"
+              >
+                <LoaderCircle v-if="batchImporting" class="size-3 animate-spin" />
+                <Plus v-else class="size-3" />
+                {{ batchImporting ? '导入中…' : selectedCount ? `导入选中 ${selectedCount} 个` : '导入选中' }}
+              </UiButton>
+            </div>
+            <div
+              v-if="batchImporting"
+              class="mt-2 h-1.5 overflow-hidden rounded-full bg-border/70"
+              role="progressbar"
+              :aria-valuemin="0"
+              :aria-valuemax="batchImportProgress.total"
+              :aria-valuenow="batchImportProgress.current"
+              aria-label="批量导入进度"
+            >
+              <div class="h-full rounded-full bg-primary transition-[width] duration-200" :style="{ width: batchImportPercent + '%' }" />
+            </div>
+          </div>
+        </div>
+        <p
+          v-if="batchImportSummary"
+          class="rounded-[5px] border border-border bg-muted/20 px-3 py-2 text-[11.5px] leading-[18px] text-foreground"
+          role="status"
+          aria-live="polite"
+          data-vv-javdb-batch-summary
+        >
+          {{ batchImportSummary }}
+        </p>
+      </section>
+
+      <div v-if="!querying && result && !result.matched" class="space-y-3" data-vv-javdb-candidates>
         <div v-if="candidates.length">
           <div class="mb-2 flex items-baseline justify-between gap-2">
             <h3 class="text-[12px] font-semibold text-foreground">相关候选</h3>
@@ -362,7 +1002,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
               :key="candidate.id"
               type="button"
               class="flex w-full items-start gap-3 rounded-[6px] border border-border bg-card p-2.5 text-left transition-colors hover:border-primary/35 hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-70"
-              :disabled="loading"
+              :disabled="lookupBusy"
               data-vv-javdb-candidate
               @click="chooseCandidate(candidate)"
             >
@@ -401,7 +1041,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
         </div>
       </div>
 
-      <div v-if="!loading && movie" class="space-y-4" data-vv-javdb-movie>
+      <div v-if="!querying && movie" class="space-y-4" data-vv-javdb-movie>
         <section class="overflow-hidden rounded-[7px] border border-border">
           <div class="grid gap-4 p-4 sm:grid-cols-[190px_minmax(0,1fr)]">
             <div class="relative aspect-[3/2] w-full overflow-hidden rounded-[6px] border border-border bg-muted">
@@ -518,7 +1158,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
         <section v-if="movie.magnets.length" class="overflow-hidden rounded-[6px] border border-border" data-vv-javdb-magnets>
           <div class="border-b border-border/70 px-3 py-2.5">
             <h3 class="text-[12px] font-semibold text-foreground">磁力链接</h3>
-            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ movie.magnets.length }} 条 · 可按需复制、导入资料库或直接开始下载</p>
+            <p class="mt-0.5 text-[11px] text-muted-foreground">共 {{ movie.magnets.length }} 条 · 导入和下载时会匹配 MissAV 播放链接，并保存 JavDB 磁力、预览图和出演等资料</p>
           </div>
           <div class="space-y-2 p-3">
             <div
@@ -548,30 +1188,30 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
                   </div>
                 </div>
                 <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-                  <UiButton variant="ghost" size="sm" :disabled="Boolean(busyHash)" @click="copyMagnet(magnet)">
+                  <UiButton variant="ghost" size="sm" :disabled="Boolean(busyHash) || lookupBusy" @click="copyMagnet(magnet)">
                     <Copy class="size-3" />
                     复制
                   </UiButton>
                   <UiButton
                     variant="outline"
                     size="sm"
-                    :disabled="Boolean(busyHash)"
+                    :disabled="Boolean(busyHash) || lookupBusy"
                     data-vv-javdb-import
                     @click="importMagnet(magnet)"
                   >
                     <LoaderCircle v-if="busyHash === magnet.hash && busyKind === 'import'" class="size-3 animate-spin" />
                     <Plus v-else class="size-3" />
-                    导入资料库
+                    {{ busyHash === magnet.hash && busyKind === 'import' ? '解析 MissAV…' : '导入资料库' }}
                   </UiButton>
                   <UiButton
                     size="sm"
-                    :disabled="Boolean(busyHash)"
+                    :disabled="Boolean(busyHash) || lookupBusy"
                     data-vv-javdb-download
                     @click="downloadMagnet(magnet)"
                   >
                     <LoaderCircle v-if="busyHash === magnet.hash && busyKind === 'download'" class="size-3 animate-spin" />
                     <Download v-else class="size-3" />
-                    下载
+                    {{ busyHash === magnet.hash && busyKind === 'download' ? '解析并下载…' : '下载' }}
                   </UiButton>
                 </div>
               </div>
@@ -586,7 +1226,7 @@ async function downloadMagnet(magnet: JavdbMagnet): Promise<void> {
 
     <template #footer>
       <p class="mr-auto hidden text-[11px] text-muted-foreground sm:block">
-        影片资料与磁力来自 JavDB
+        播放链接来自 MissAV，影片资料与磁力来自 JavDB
       </p>
       <UiButton variant="outline" @click="ui.closeJavdbLookup()">关闭</UiButton>
     </template>

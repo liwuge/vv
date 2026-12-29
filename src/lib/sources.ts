@@ -301,6 +301,13 @@ export function isMissavSourceUrl(raw: string): boolean {
   return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'missav'
 }
 
+/** Build the MissAV page address for a JavDB code (MissAV slugs are lowercase). */
+export function missavUrlForCode(code: string): string | null {
+  const slug = code.trim().toLowerCase().replace(/\s+/g, '-')
+  if (!slug) return null
+  return `https://missav.ai/en/${encodeURIComponent(slug)}`
+}
+
 /** HTTP(S) 的 yt-dlp 白名单站点链接。 */
 export function isYtDlpSourceUrl(raw: string): boolean {
   return isHttpUrl(normalizeLinkInput(raw)) && detectSource(raw) === 'ytdlp'

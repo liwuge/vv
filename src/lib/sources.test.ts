@@ -21,6 +21,7 @@ import {
   isMissavSourceUrl,
   isXStatusUrl,
   isYtDlpSourceUrl,
+  missavUrlForCode,
   normalizeLinkInput,
   parseMagnet,
   playableMediaUrl,
@@ -103,6 +104,13 @@ describe('link normalization and source detection', () => {
     expect(isMissavSourceUrl('missav.example/video/demo')).toBe(true)
     expect(isMissavSourceUrl('https://example.com/missav')).toBe(false)
     expect(isMissavSourceUrl('ftp://missav.ws/demo')).toBe(false)
+  })
+
+  it('builds lowercase MissAV page URLs from JavDB codes', () => {
+    expect(missavUrlForCode(' SSIS-348 ')).toBe('https://missav.ai/en/ssis-348')
+    expect(missavUrlForCode('FC2-PPV-1234567')).toBe('https://missav.ai/en/fc2-ppv-1234567')
+    expect(missavUrlForCode('IPX 123')).toBe('https://missav.ai/en/ipx-123')
+    expect(missavUrlForCode('   ')).toBeNull()
   })
 
   it('recognizes direct video and HLS URLs even with query strings', () => {

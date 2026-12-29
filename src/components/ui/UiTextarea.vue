@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { cn } from '@/lib/utils'
 
 defineOptions({ inheritAttrs: false })
@@ -13,6 +14,13 @@ withDefaults(
 )
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const input = ref<HTMLTextAreaElement | null>(null)
+
+defineExpose({
+  focus: (options?: FocusOptions) => input.value?.focus(options),
+  blur: () => input.value?.blur(),
+  select: () => input.value?.select(),
+})
 
 function onInput(event: Event) {
   emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
@@ -21,6 +29,7 @@ function onInput(event: Event) {
 
 <template>
   <textarea
+    ref="input"
     :rows="rows"
     :value="modelValue"
     :aria-invalid="invalid || undefined"
