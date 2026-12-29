@@ -69,7 +69,7 @@
 <text x="386" y="426" fill="#fbbf24" font-size="10.5" font-weight="700" letter-spacing="1.15">02 · TASKS / 任务与本地服务</text>
 <text x="867" y="426" fill="#fbbf24" font-size="10.4" font-weight="650" text-anchor="end" class="mono">download://update</text>
 <text x="386" y="449" fill="#ededf0" font-size="18.2" font-weight="700">队列、播放与本地服务</text>
-<text x="386" y="471" fill="#e6cc93" font-size="12" font-weight="600">downloads.rs   队列状态机 → HTTP / yt-dlp / MTProto</text>
+<text x="386" y="471" fill="#e6cc93" font-size="12" font-weight="600">downloads.rs   队列状态机 → HTTP / yt-dlp / MTProto / BT 磁力</text>
 <text x="386" y="492" fill="#e6cc93" font-size="11.8">hls_proxy.rs  127.0.0.1 HLS 代理 · lan_server.rs  局域网只读</text>
 <text x="386" y="513" fill="#e6cc93" font-size="11.8">media_cache.rs  图片缓存 · x_tools.rs  yt-dlp / ffmpeg 管理</text>
 <rect x="368" y="542" width="516" height="137" rx="7" fill="#202125" stroke="#34363b" stroke-width="1.1"/>
@@ -95,7 +95,7 @@
 <text x="989" y="326" fill="#ededf0" font-size="13.8" font-weight="650">X · Instagram · Telegram</text>
 <text x="989" y="348" fill="#ededf0" font-size="13.8" font-weight="650">YouTube · TikTok · Bilibili</text>
 <text x="989" y="370" fill="#ededf0" font-size="13" font-weight="650">missav.ai · 网页 · 视频直链</text>
-<text x="989" y="392" fill="#ceb88e" font-size="11.7" font-weight="500">磁力链接 → .magnet 指针文件</text>
+<text x="989" y="392" fill="#ceb88e" font-size="11.7" font-weight="500">磁力链接 → BitTorrent 下载（librqbit）</text>
 <text x="978" y="417" fill="#b6a17f" font-size="10.6">公开预览 · Cookie 会话 · 频道权限决定可读内容</text>
 <rect x="962" y="443" width="258" height="149" rx="7" fill="#1d1d21" stroke="#34363b" stroke-width="1.1"/>
 <text x="978" y="459" fill="#97989d" font-size="10.4" font-weight="700" letter-spacing="1.05">02 · TOOLS / 本机工具与凭据</text>
@@ -163,7 +163,7 @@
 <text x="208" y="968" fill="#ededf0" font-size="12.9" font-weight="500">① 粘贴链接  →  ② 识别来源  →  ③ resolve_url 解析  →  ④ 校验 / 入库  →  ⑤ 播放 / 下载 / 缓存  →  ⑥ SQLite / 本机文件</text>
 <line x1="40" y1="987" x2="1240" y2="987" stroke="#282a2d" stroke-width="1"/>
 <text x="40" y="1010" fill="#97989d" font-size="10.4" font-weight="650" letter-spacing="1.45">TRUST BOUNDARY</text>
-<text x="208" y="1011" fill="#97989d" font-size="12.6" font-weight="500">无云同步、无账号系统（Telegram 可选）；只访问你给出的来源链接；磁力只写 .magnet 指针。</text>
+<text x="208" y="1011" fill="#97989d" font-size="12.6" font-weight="500">无云同步、无账号系统（Telegram 可选）；只访问你给出的来源链接；磁力经 BitTorrent 下载。</text>
 <text x="208" y="1036" fill="#97989d" font-size="12.6" font-weight="500">隐藏锁加密资料库条目和地址，不加密已下载文件；浏览器预览走 localStorage，模拟解析与下载。</text>
 <text x="40" y="1062" fill="#8b8c94" font-size="9.7" font-weight="600" letter-spacing="1.35">VV / LOCAL-FIRST MEDIA LIBRARY</text>
 <text x="1240" y="1062" fill="#8b8c94" font-size="9.7" font-weight="600" letter-spacing="1.35" text-anchor="end">ARCHITECTURE · 01</text>
