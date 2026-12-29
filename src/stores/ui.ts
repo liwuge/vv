@@ -133,6 +133,8 @@ export const useUiStore = defineStore('ui', () => {
   const tagEditorTag = ref<string | null>(null)
   const importOpen = ref(false)
   const importPrefill = ref('')
+  const javdbOpen = ref(false)
+  const javdbPrefill = ref('')
   const queueOpen = ref(false)
   const settingsOpen = ref(false)
   const settingsTab = ref<SettingsTab>('appearance')
@@ -418,6 +420,16 @@ export const useUiStore = defineStore('ui', () => {
     importPrefill.value = ''
   }
 
+  function openJavdbLookup(prefill = ''): void {
+    javdbPrefill.value = prefill
+    javdbOpen.value = true
+  }
+
+  function closeJavdbLookup(): void {
+    javdbOpen.value = false
+    javdbPrefill.value = ''
+  }
+
   function openQueue(): void {
     queueOpen.value = true
   }
@@ -441,6 +453,7 @@ export const useUiStore = defineStore('ui', () => {
     closeEditor()
     closeTagEditor()
     closeImport()
+    closeJavdbLookup()
     closeQueue()
     closeSettings()
     closeDuplicates()
@@ -1189,6 +1202,8 @@ export const useUiStore = defineStore('ui', () => {
     tagEditorTag,
     importOpen,
     importPrefill,
+    javdbOpen,
+    javdbPrefill,
     queueOpen,
     settingsOpen,
     settingsTab,
@@ -1242,6 +1257,8 @@ export const useUiStore = defineStore('ui', () => {
     deleteTag,
     openImport,
     closeImport,
+    openJavdbLookup,
+    closeJavdbLookup,
     openQueue,
     closeQueue,
     openSettings,

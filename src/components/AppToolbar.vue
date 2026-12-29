@@ -144,6 +144,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <PanelLeftOpen v-if="ui.sidebarCollapsed" class="size-[17px] stroke-[1.8]" />
           <PanelLeftClose v-else class="size-[17px] stroke-[1.8]" />
         </UiButton>
+        <UiButton
+          v-if="!readonly"
+          variant="ghost"
+          size="sm"
+          class="inline-flex h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
+          title="番号查询：输入番号查询 JavDB 磁力与预览图"
+          data-vv-javdb-lookup
+          @click="ui.openJavdbLookup()"
+        >
+          <Search class="size-3.5" />
+          <span class="hidden xl:inline">番号查询</span>
+        </UiButton>
         <UiButton v-if="!readonly" size="sm" class="hidden h-8 px-2.5 md:inline-flex" @click="ui.openImport('')">
           <Plus class="size-3.5" />
           导入链接

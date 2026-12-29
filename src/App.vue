@@ -26,6 +26,7 @@ import MediaDetailDialog from '@/components/MediaDetailDialog.vue'
 import MediaEditorDialog from '@/components/MediaEditorDialog.vue'
 import PlayerDialog from '@/components/PlayerDialog.vue'
 import ImportLinkDialog from '@/components/ImportLinkDialog.vue'
+import JavdbLookupDialog from '@/components/JavdbLookupDialog.vue'
 import DownloadQueueDialog from '@/components/DownloadQueueDialog.vue'
 import SettingsDialog from '@/components/SettingsDialog.vue'
 import HiddenVaultDialog from '@/components/HiddenVaultDialog.vue'
@@ -252,6 +253,7 @@ onBeforeUnmount(() => {
     <MediaEditorDialog v-if="!readonly" />
     <PlayerDialog />
     <ImportLinkDialog v-if="!readonly" />
+    <JavdbLookupDialog v-if="!readonly" />
     <DownloadQueueDialog v-if="!readonly" />
     <SettingsDialog v-if="!readonly" />
     <HiddenVaultDialog v-if="!readonly" />
