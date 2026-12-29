@@ -4,6 +4,7 @@ mod db;
 mod downloads;
 mod hidden_vault;
 mod hls_proxy;
+mod javdb;
 mod lan_server;
 mod media_cache;
 mod missav;
@@ -452,6 +453,12 @@ async fn resolve_url(
 }
 
 #[tauri::command]
+async fn javdb_lookup(app: AppHandle, input: String) -> Result<javdb::JavdbLookup, String> {
+    let settings = read_settings(&app).await?;
+    javdb::lookup(&settings, &input).await
+}
+
+#[tauri::command]
 async fn telegram_status(
     app: AppHandle,
     state: tauri::State<'_, telegram::TelegramState>,
@@ -849,6 +856,7 @@ pub fn run() {
             hidden_vault::hidden_vault_recover,
             pick_directory,
             resolve_url,
+            javdb_lookup,
             telegram_status,
             telegram_request_code,
             telegram_submit_code,

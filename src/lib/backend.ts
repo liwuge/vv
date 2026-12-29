@@ -9,6 +9,7 @@ import type {
   HiddenVaultView,
   BrowserCookieSource,
   InstagramCookieStatus,
+  JavdbLookup,
   LanAccessStatus,
   MediaItem,
   MediaCacheEntry,
@@ -47,6 +48,8 @@ export interface VvBackend {
   loadSettings(): Promise<AppSettings | null>
   saveSettings(settings: AppSettings): Promise<void>
   resolveUrl(input: string): Promise<ResolveResult>
+  /** 输入番号或 JavDB 链接，通过 JavDB 查询影片与磁力；浏览器预览不提供。 */
+  javdbLookup?(input: string): Promise<JavdbLookup>
   /** 把受 Referer / CORS 限制的 HLS 地址换成本地代理地址。 */
   getHlsProxyUrl(url: string, source: SourceId, referer?: string): Promise<string>
   getXStatus(): Promise<XStatus>
@@ -306,6 +309,10 @@ function createWebBackend(): VvBackend {
     async resolveUrl(input) {
       await delay(220)
       return resolveLinkLocally(normalizeLinkInput(input))
+    },
+
+    async javdbLookup() {
+      throw new Error('浏览器预览不支持番号查询，请使用桌面端。')
     },
 
     async getHlsProxyUrl(url) {
@@ -653,6 +660,10 @@ export function createRemoteBackend(): VvBackend {
       throw new Error(REMOTE_READ_ONLY)
     },
 
+    async javdbLookup() {
+      throw new Error(REMOTE_READ_ONLY)
+    },
+
     async getHlsProxyUrl(url, source, referer) {
       const result = await remoteJson<{ url?: unknown }>('/api/hls', {
         method: 'POST',
@@ -764,6 +775,10 @@ function createTauriBackend(): VvBackend {
 
     async resolveUrl(input) {
       return invoke<ResolveResult>('resolve_url', { input: normalizeLinkInput(input) })
+    },
+
+    async javdbLookup(input) {
+      return invoke<JavdbLookup>('javdb_lookup', { input })
     },
 
     async getHlsProxyUrl(url, source, referer) {

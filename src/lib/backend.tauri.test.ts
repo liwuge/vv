@@ -203,3 +203,27 @@ describe('tauri backend hidden vault commands', () => {
     expect(invoke).toHaveBeenCalledTimes(8)
   })
 })
+
+describe('tauri backend JavDB lookup command', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    invoke.mockReset()
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+  })
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  })
+
+  it('sends the raw lookup input to the javdb_lookup command', async () => {
+    const { getBackend } = await import('./backend')
+    const backend = getBackend()
+    expect(backend.kind).toBe('tauri')
+    const lookup = { query: 'SSIS-348', matched: true, candidates: [] }
+    invoke.mockResolvedValueOnce(lookup)
+
+    await expect(backend.javdbLookup?.('SSIS-348')).resolves.toEqual(lookup)
+    expect(invoke).toHaveBeenLastCalledWith('javdb_lookup', { input: 'SSIS-348' })
+    expect(invoke).toHaveBeenCalledTimes(1)
+  })
+})

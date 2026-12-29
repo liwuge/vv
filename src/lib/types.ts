@@ -254,6 +254,60 @@ export interface DownloadJob {
   updatedAt: string
 }
 
+/** JavDB 影片的一条磁力链接。 */
+export interface JavdbMagnet {
+  uri: string
+  hash: string
+  name: string
+  sizeLabel?: string
+  sizeBytes?: number
+  fileCount?: number
+  publishedAt?: string
+  hd: boolean
+  subtitled: boolean
+}
+
+/** 从 JavDB 影片页解析出的详情。 */
+export interface JavdbMovie {
+  id: string
+  code: string
+  title: string
+  pageUrl: string
+  coverUrl?: string
+  releaseDate?: string
+  durationSec?: number
+  rating?: number
+  ratingCount?: number
+  maker?: string
+  series?: string
+  director?: string
+  performers: string[]
+  tags: string[]
+  previewImages: string[]
+  magnets: JavdbMagnet[]
+}
+
+/** JavDB 搜索结果中的影片候选。 */
+export interface JavdbCandidate {
+  id: string
+  code: string
+  title: string
+  pageUrl: string
+  coverUrl?: string
+  rating?: number
+  ratingCount?: number
+  releaseDate?: string
+}
+
+/** 番号查询结果：命中详情，或仅返回相关候选。 */
+export interface JavdbLookup {
+  query: string
+  matched: boolean
+  movie?: JavdbMovie
+  candidates: JavdbCandidate[]
+  warnings?: string[]
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system'
 
 export interface ToastMessage {
