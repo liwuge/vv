@@ -322,18 +322,16 @@ jobs:
           echo "### VV $TAG 已发布" >> "$GITHUB_STEP_SUMMARY"
 
   pages:
-    name: 部署下载页
+    name: 构建下载页
     needs: publish
-    # publish 成功自动部署；或 deploy_only 单独补部署。依赖被跳过时也要显式 always()。
+    # publish 成功自动构建；或 deploy_only 单独补部署。依赖被跳过时也要显式 always()。
     if: ${{ always() && !cancelled() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.deploy_only)) }}
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -360,10 +358,58 @@ jobs:
       - name: 配置 GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: 清理旧的 Pages 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # 重跑同一运行会留下同名 github-pages 资产；先清掉，避免 deploy-pages 因重复而失败。
+          while IFS= read -r artifact_id; do
+            if [ -n "$artifact_id" ]; then
+              gh api --method DELETE "repos/$REPO/actions/artifacts/$artifact_id"
+            fi
+          done < <(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "github-pages") | .id')
+
       - name: 上传 Pages 产物
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist-pages
+
+  deploy-pages:
+    name: 部署下载页
+    needs: pages
+    if: ${{ !cancelled() && needs.pages.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 等待 Pages 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # 上传完成后 Actions 资产列表可能短暂尚未可见；部署前轮询，避免 deploy-pages 立刻报找不到产物。
+          for attempt in $(seq 1 30); do
+            count="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '[.artifacts[] | select(.name == "github-pages")] | length')"
+            if [ "$count" = "1" ]; then
+              echo "Pages 产物已就绪。"
+              exit 0
+            fi
+            echo "Pages 产物尚未就绪（第 $attempt 次查询，找到 $count 个），稍后重试..."
+            sleep 3
+          done
+          echo "::error::等待 GitHub Pages 产物超时：预期 github-pages 恰好 1 个。"
+          exit 1
 
       - name: 部署 GitHub Pages
         id: deployment
