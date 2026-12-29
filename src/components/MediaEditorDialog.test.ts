@@ -10,6 +10,7 @@ const backend = vi.hoisted(() => ({
   saveLibrary: vi.fn(),
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
+  resolveUrl: vi.fn(),
   listDownloads: vi.fn(),
   subscribeDownloads: vi.fn(),
   cancelDownload: vi.fn(),
@@ -316,5 +317,35 @@ describe('MediaEditorDialog tag input', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await settle(12)
     expect(useLibraryStore().getItem('a')?.tags).toEqual(['ins', '图片', '尚未确认'])
+  })
+
+  it('keeps an edited tag after refreshing source metadata', async () => {
+    await mountEditor('a', false)
+    setInput('#vv-edit-tags', '新标签')
+    await nextTick()
+    input('#vv-edit-tags').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    click('[data-vv-tag-remove="ins"]')
+    await nextTick()
+
+    const form = document.querySelector<HTMLFormElement>('#vv-editor-form')!
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle(12)
+    expect(useLibraryStore().getItem('a')?.tags).toEqual(['图片', '新标签'])
+
+    backend.resolveUrl.mockResolvedValue({
+      source: 'web',
+      sourceUrl: 'https://example.com/a',
+      title: 'Alpha Refreshed',
+      tags: ['来源标签'],
+      warnings: [],
+    })
+    useUiStore().openDetail('a')
+    await useLibraryStore().flush()
+    await useUiStore().refreshItem('a')
+    await useLibraryStore().flush()
+
+    expect(useLibraryStore().getItem('a')?.tags).toEqual(['图片', '新标签', '来源标签'])
+    expect(useUiStore().getCatalogItem('a')?.tags).toEqual(['图片', '新标签', '来源标签'])
   })
 })

@@ -311,7 +311,7 @@ export const useHiddenStore = defineStore('hidden', () => {
   /** Replace one hidden item's metadata without restoring it to the library. */
   async function updateHiddenItem(
     id: string,
-    patch: Partial<MediaItem>,
+    patch: Partial<MediaItem> | ((current: MediaItem) => Partial<MediaItem>),
   ): Promise<MediaItem | undefined> {
     const token = epoch
     while (busy.value) await waitForBusyClear()
@@ -324,9 +324,10 @@ export const useHiddenStore = defineStore('hidden', () => {
     busy.value = true
     error.value = ''
     try {
+      const resolvedPatch = typeof patch === 'function' ? patch(target) : patch
       const next: MediaItem = {
         ...target,
-        ...patch,
+        ...resolvedPatch,
         id: target.id,
         addedAt: target.addedAt,
         updatedAt: new Date().toISOString(),

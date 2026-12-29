@@ -191,13 +191,16 @@ export const useUiStore = defineStore('ui', () => {
   /** Persist a metadata change to whichever side (library or vault) owns the item. */
   async function updateCatalogItem(
     id: string,
-    patch: Partial<MediaItem>,
+    patch: Partial<MediaItem> | ((current: MediaItem) => Partial<MediaItem>),
   ): Promise<MediaItem | undefined> {
     if (isHiddenItem(id)) {
       const updated = await hidden.updateHiddenItem(id, patch)
       return updated ? { ...updated, hidden: true } : undefined
     }
-    const { hidden: _transient, ...cleanPatch } = patch
+    const current = getCatalogItem(id)
+    if (!current) return undefined
+    const resolvedPatch = typeof patch === 'function' ? patch(current) : patch
+    const { hidden: _transient, ...cleanPatch } = resolvedPatch
     return library.updateItem(id, cleanPatch)
   }
 
@@ -941,35 +944,40 @@ export const useUiStore = defineStore('ui', () => {
         toast.info(result.warnings[0])
         return current
       }
-      const mergedPerformers = [...new Set([...(result.performers || []), ...current.performers])]
-      const mergedTags = [...new Set([...current.tags, ...(result.tags || [])])]
-      const telegramMedia = result.telegramMedia
-      const telegramPatch = telegramMedia
-        ? {
-            playbackUrl: result.playbackUrl,
-            downloadUrl: result.downloadUrl,
-            coverUrl: result.coverUrl || current.coverUrl,
-            images: result.images?.length ? result.images : undefined,
-            telegramMedia,
-          }
-        : {
-            playbackUrl: result.playbackUrl || current.playbackUrl,
-            downloadUrl: result.downloadUrl || current.downloadUrl,
-            coverUrl: result.coverUrl || current.coverUrl,
-            images: result.images?.length ? result.images : current.images,
-            telegramMedia: current.telegramMedia,
-          }
-      const updated = await updateCatalogItem(id, {
-        title: result.title?.trim() || current.title,
-        source: isKnownSource(result.source) ? result.source : current.source,
-        sourceUrl: result.sourceUrl || current.sourceUrl,
-        author: result.author || current.author,
-        performers: mergedPerformers,
-        tags: mergedTags,
-        description: result.description || current.description,
-        ...telegramPatch,
-        durationSec: result.durationSec ?? current.durationSec,
-        year: result.year ?? current.year,
+      // A queued vault write (or another edit) may land while the lookup is
+      // running. Merge into the latest state at apply time so an older tag
+      // snapshot cannot clobber those changes.
+      const updated = await updateCatalogItem(id, (current) => {
+        const mergedPerformers = [...new Set([...(result.performers || []), ...current.performers])]
+        const mergedTags = [...new Set([...current.tags, ...(result.tags || [])])]
+        const telegramMedia = result.telegramMedia
+        const telegramPatch = telegramMedia
+          ? {
+              playbackUrl: result.playbackUrl,
+              downloadUrl: result.downloadUrl,
+              coverUrl: result.coverUrl || current.coverUrl,
+              images: result.images?.length ? result.images : undefined,
+              telegramMedia,
+            }
+          : {
+              playbackUrl: result.playbackUrl || current.playbackUrl,
+              downloadUrl: result.downloadUrl || current.downloadUrl,
+              coverUrl: result.coverUrl || current.coverUrl,
+              images: result.images?.length ? result.images : current.images,
+              telegramMedia: current.telegramMedia,
+            }
+        return {
+          title: result.title?.trim() || current.title,
+          source: isKnownSource(result.source) ? result.source : current.source,
+          sourceUrl: result.sourceUrl || current.sourceUrl,
+          author: result.author || current.author,
+          performers: mergedPerformers,
+          tags: mergedTags,
+          description: result.description || current.description,
+          ...telegramPatch,
+          durationSec: result.durationSec ?? current.durationSec,
+          year: result.year ?? current.year,
+        }
       })
       if (!updated) return current
       if (result.warnings?.length) {

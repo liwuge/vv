@@ -444,4 +444,71 @@ describe('hidden items as a property of the unified catalog', () => {
     expect(hidden.items[0]).toMatchObject({ title: '第一处修改', localPath: '/downloads/video.mp4' })
     expect(hidden.busy).toBe(false)
   })
+
+  it('keeps edited tags on a hidden item after refreshing source metadata', async () => {
+    const hidden = useHiddenStore()
+    const ui = useUiStore()
+    const library = useLibraryStore()
+    hidden.unlocked = true
+    hidden.items = [{ ...hiddenItem, tags: ['图片', '新标签'] }]
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => view([item]))
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'x',
+      sourceUrl: hiddenItem.sourceUrl,
+      title: '隐藏条目（已刷新）',
+      tags: ['来源标签'],
+      warnings: [],
+    })
+
+    const result = await ui.refreshItem('item-hidden')
+
+    expect(result?.hidden).toBe(true)
+    expect(result?.tags).toEqual(['图片', '新标签', '来源标签'])
+    expect(hidden.items.find((item) => item.id === 'item-hidden')?.tags).toEqual([
+      '图片',
+      '新标签',
+      '来源标签',
+    ])
+    expect(ui.catalogItems.find((item) => item.id === 'item-hidden')?.tags).toEqual([
+      '图片',
+      '新标签',
+      '来源标签',
+    ])
+    expect(library.items.some((item) => item.id === 'item-hidden')).toBe(false)
+  })
+
+  it('keeps a hidden tag edit that finishes while source refresh is queued', async () => {
+    const hidden = useHiddenStore()
+    const ui = useUiStore()
+    hidden.unlocked = true
+    hidden.items = [{ ...hiddenItem, tags: ['图片'] }]
+    let releaseFirst: () => void = () => {}
+    mockBackend.hiddenVaultAdd.mockImplementationOnce(
+      (item: MediaItem) =>
+        new Promise<HiddenVaultView>((resolve) => {
+          releaseFirst = () => resolve(view([item]))
+        }),
+    )
+    mockBackend.hiddenVaultAdd.mockImplementation(async (item: MediaItem) => view([item]))
+    mockBackend.resolveUrl.mockResolvedValue({
+      source: 'x',
+      sourceUrl: hiddenItem.sourceUrl,
+      title: '隐藏条目',
+      tags: ['来源标签'],
+      warnings: [],
+    })
+
+    const edit = hidden.updateHiddenItem('item-hidden', { tags: ['图片', '新标签'] })
+    const refresh = ui.refreshItem('item-hidden')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockBackend.hiddenVaultAdd).toHaveBeenCalledTimes(1)
+    releaseFirst()
+    await Promise.all([edit, refresh])
+
+    expect(hidden.items.find((item) => item.id === 'item-hidden')?.tags).toEqual([
+      '图片',
+      '新标签',
+      '来源标签',
+    ])
+  })
 })
