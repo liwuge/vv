@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { cva, type VariantProps } from 'class-variance-authority'
+import { computed, useAttrs } from 'vue'
 import { cn } from '@/lib/utils'
 
 defineOptions({ inheritAttrs: false })
@@ -33,7 +34,7 @@ const buttonVariants = cva(
 
 type ButtonProps = VariantProps<typeof buttonVariants>
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     variant?: ButtonProps['variant']
     size?: ButtonProps['size']
@@ -41,10 +42,17 @@ withDefaults(
   }>(),
   { type: 'button' },
 )
+
+const attrs = useAttrs()
+const buttonAttrs = computed(() => {
+  const { class: _class, ...rest } = attrs
+  return rest
+})
+const buttonClass = computed(() => cn(buttonVariants({ variant: props.variant, size: props.size }), attrs.class as string))
 </script>
 
 <template>
-  <button :type="type" :class="cn(buttonVariants({ variant, size }))" v-bind="$attrs">
+  <button :type="type" :class="buttonClass" v-bind="buttonAttrs">
     <slot />
   </button>
 </template>
