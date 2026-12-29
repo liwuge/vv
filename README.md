@@ -120,7 +120,7 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 
 `build:pages` 通过 `VITE_VV_DEMO=1` 与 `VV_BASE=/vv/demo/` 设置演示模式和资源前缀。它会向 GitHub Releases API 查询版本对应的**已正式发布** Release（拒绝草稿与 prerelease），校验四个安装包的 SHA-256 后，把版本号、体积与摘要写入官网下载卡片；所以本地想提前预览时可设置 `VV_SITE_VERSION` 为任一已发布版本（例如 `VV_SITE_VERSION=0.1.7 corepack pnpm build:pages`）。`corepack pnpm check` 不会调用这个脚本。
 
-官网和在线示例由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 的「部署下载页」任务通过 `actions/deploy-pages` 发布，不再推 `gh-pages` 分支。仓库 Settings → Pages → Source 选择 **GitHub Actions**；也可以在 Actions → Release → Run workflow 勾选 `deploy_only` 只重新部署页面。
+官网和在线示例由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 的「构建下载页」和「部署下载页」两个任务构建并发布：前者上传 `github-pages` 产物，后者通过 `actions/deploy-pages` 部署，不再推 `gh-pages` 分支。仓库 Settings → Pages → Source 选择 **GitHub Actions**；也可以在 Actions → Release → Run workflow 勾选 `deploy_only` 只重新部署页面。
 
 ### 下载桌面版
 
@@ -132,7 +132,7 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 
 ### GitHub Actions：唯一的 Release 工作流
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) 是仓库唯一的发布工作流，名字为 **Release**。它把准备草稿、三平台构建、正式发布和部署下载页收在同一次运行里（`prepare → build-macos / build-windows → publish → pages`），不再用 `workflow_run` 连接两个工作流；`push main` 也不会自动打包。
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 是仓库唯一的发布工作流，名字为 **Release**。它把准备草稿、三平台构建、正式发布和部署下载页收在同一次运行里（`prepare → build-macos / build-windows → publish → pages → deploy-pages`），不再用 `workflow_run` 连接两个工作流；`push main` 也不会自动打包。
 
 | 触发 / 输入 | 行为 |
 | --- | --- |
@@ -144,7 +144,8 @@ corepack pnpm preview:pages  # http://127.0.0.1:4180/vv/ 与 /vv/demo/
 - **准备 Release**：`node scripts/release-version.mjs` 校验 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 的版本一致；标签发布时要求标签为 `v<版本>`。随后用 [`.github/release-notes.md`](.github/release-notes.md) 创建草稿 `VV v<版本>`，已有草稿则复用并刷新说明；已正式发布的版本不会被覆盖。打标签前请把所有版本一起改好，安装包与 `latest.json` 的版本取自 `tauri.conf.json`。
 - **三平台构建**：macOS Apple Silicon 在 `macos-26-intel` 上交叉编译 `aarch64-apple-darwin`（避开 arm64 托管 runner 的排队），macOS Intel 用 `macos-26-intel` / `x86_64-apple-darwin`，Windows x64 用 `windows-latest` / `x86_64-pc-windows-msvc`。CI 只负责打包，不运行前端检查和 Rust 测试；发版前请按 [`docs/release.md`](docs/release.md) 在本地完成验证。`tauri-action` 负责构建（`uploadWorkflowArtifacts: false`），每个平台的构建成功后由 `scripts/release-assets.mjs upload` 把该平台的安装包、更新用 `.app.tar.gz` 与 `.sig` 直接上传到草稿 Release；上传遇到 GitHub API 超时会退避重试，并在重试前重新核对资产清单。Windows 的 `.exe` 来自 NSIS，在线更新优先使用它。
 - **发布 Release**：只有 `prepare`、`build-macos`（arm64 / x64）与 `build-windows` 全部成功才运行。它要求草稿 `isDraft=true`，校验 10 个构建资产各恰好一个、均已 `uploaded` 且有 `sha256:` 摘要，再用 `scripts/release-assets.mjs manifest` 从四个 `.sig` 统一生成 `latest.json` 并核对版本与七个平台条目；随后把 `latest.json` 摘要追加到 `SHA256SUMS.txt`，经 `scripts/release-assets.mjs upload-files` 上传这两项，最后执行 `gh release edit --draft=false --latest=true`。任一平台失败时不会发布，草稿不会被客户端看到；可在同一提交上重跑失败任务，或修复后提升版本号重新发版。已正式发布的版本不会被覆盖。
-- **部署下载页**：`发布 Release` 成功后自动运行；也可以用 `deploy_only` 单独补部署。它执行 `pnpm build:pages`（读取已发布 Release 的版本、大小、SHA-256 填入 `site/index.html`，同时构建 `VITE_VV_DEMO=1` 的在线示例），再用 `actions/configure-pages`、`actions/upload-pages-artifact`、`actions/deploy-pages` 部署。
+- **构建下载页**：`发布 Release` 成功后自动运行；也可以用 `deploy_only` 单独补部署。它执行 `pnpm build:pages`（读取已发布 Release 的版本、大小、SHA-256 填入 `site/index.html`，同时构建 `VITE_VV_DEMO=1` 的在线示例），清理本次运行残留的旧 Pages 产物后用 `actions/configure-pages`、`actions/upload-pages-artifact` 上传 `dist-pages`。
+- **部署下载页**：单独的 `deploy-pages` 任务只负责等待 `github-pages` 产物并调用 `actions/deploy-pages` 发布到 GitHub Pages。上传与部署分开可以避免产物刚上传时尚未可见；清理旧产物则保证同一运行重跑不会出现多份同名产物。
 - 发布标签还需在 **Settings → Secrets and variables → Actions** 配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容，不是路径）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。这是 Tauri 更新包的签名密钥，与 Apple 公证 / Windows 代码签名证书是两件事；私钥和密码不要提交到仓库，并请离线备份。
 - 当前产物未配置 Apple 公证和 Windows 代码签名证书，macOS 首次打开可能需要在「系统设置 → 隐私与安全性」中放行（或右键 → 打开），Windows SmartScreen 也可能提示；正式分发前建议配置 Apple Developer ID 与 Windows 代码签名证书。
 
