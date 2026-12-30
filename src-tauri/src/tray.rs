@@ -20,8 +20,31 @@ pub fn is_quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
+/// Keep the macOS Dock icon in step with the main window. The tray icon
+/// remains available while the window is hidden, so closing the window leaves
+/// VV running as a background app without a Dock icon.
+fn set_dock_icon_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        // Closing to the tray turns VV into a menu-bar accessory app; showing
+        // the main window makes it a regular Dock app again. This also avoids
+        // tao's short Dock-visibility debounce that can drop a quick hide.
+        let policy = if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(error) = app.set_activation_policy(policy) {
+            eprintln!("VV：无法更新程序坞图标（{error}）");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 /// Bring the main window back from the background.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    set_dock_icon_visible(app, true);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.show();
         let _ = window.unminimize();
@@ -34,6 +57,7 @@ pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.hide();
     }
+    set_dock_icon_visible(app, false);
 }
 
 /// Quit only when explicitly requested (tray menu).
@@ -85,12 +109,14 @@ pub fn setup<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
 /// Turn the main window's close button into hide-to-tray.
 pub fn install_close_handler<R: Runtime>(app: &App<R>) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let app_for_close = app.handle().clone();
         let window_for_close = window.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if should_hide_on_close() {
                     api.prevent_close();
                     let _ = window_for_close.hide();
+                    set_dock_icon_visible(&app_for_close, false);
                 }
             }
         });
