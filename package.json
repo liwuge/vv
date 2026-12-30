@@ -1,6 +1,6 @@
 {
   "name": "vv",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "type": "module",
   "description": "VV — a local-first, DBX-styled media library and downloader.",
