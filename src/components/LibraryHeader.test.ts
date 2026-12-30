@@ -4,6 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import LibraryHeader from './LibraryHeader.vue'
 import { useUiStore } from '@/stores/ui'
+import {
+  THUMBNAIL_SIZE_DEFAULT,
+  THUMBNAIL_SIZE_MAX,
+  THUMBNAIL_SIZE_MIN,
+  THUMBNAIL_SIZE_STEP,
+  THUMBNAIL_SIZE_STORAGE_KEY,
+  setThumbnailSize,
+  thumbnailMinWidth,
+} from '@/composables/useThumbnailSize'
 
 let app: ReturnType<typeof createApp> | null = null
 let host: HTMLElement | null = null
@@ -31,6 +40,8 @@ function click(target: Element | null): void {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  window.localStorage.clear()
+  setThumbnailSize(THUMBNAIL_SIZE_DEFAULT)
 })
 
 afterEach(() => {
@@ -82,5 +93,59 @@ describe('LibraryHeader compact controls', () => {
     await settle()
     expect(ui.batchMode).toBe(false)
     expect(document.querySelector('[data-vv-batch-toggle]')).toBeNull()
+  })
+
+  it('resizes thumbnails with the slider and -/+ buttons and remembers the choice', async () => {
+    await mountHeader()
+    const slider = document.querySelector<HTMLInputElement>('[data-vv-thumbnail-slider]')
+    const smaller = document.querySelector<HTMLButtonElement>('[data-vv-thumbnail-smaller]')
+    const larger = document.querySelector<HTMLButtonElement>('[data-vv-thumbnail-larger]')
+    expect(slider).not.toBeNull()
+    expect(smaller).not.toBeNull()
+    expect(larger).not.toBeNull()
+    expect(slider!.min).toBe(String(THUMBNAIL_SIZE_MIN))
+    expect(slider!.max).toBe(String(THUMBNAIL_SIZE_MAX))
+    expect(slider!.step).toBe(String(THUMBNAIL_SIZE_STEP))
+    expect(slider!.value).toBe(String(THUMBNAIL_SIZE_DEFAULT))
+    expect(slider!.getAttribute('aria-label')).toBe('缩略图大小')
+    expect(slider!.getAttribute('aria-valuetext')).toBe(`${THUMBNAIL_SIZE_DEFAULT} 像素`)
+    expect(smaller!.getAttribute('aria-label')).toBe('缩小缩略图')
+    expect(larger!.getAttribute('aria-label')).toBe('放大缩略图')
+    expect(thumbnailMinWidth.value).toBe(THUMBNAIL_SIZE_DEFAULT)
+
+    click(larger)
+    await settle()
+    expect(thumbnailMinWidth.value).toBe(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP)
+    expect(slider!.value).toBe(String(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP))
+    expect(window.localStorage.getItem(THUMBNAIL_SIZE_STORAGE_KEY)).toBe(
+      String(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP),
+    )
+
+    slider!.value = String(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP * 4 - 5)
+    slider!.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    expect(thumbnailMinWidth.value).toBe(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP * 4)
+    expect(slider!.getAttribute('aria-valuetext')).toBe(
+      `${THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP * 4} 像素`,
+    )
+    expect(window.localStorage.getItem(THUMBNAIL_SIZE_STORAGE_KEY)).toBe(
+      String(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP * 4),
+    )
+
+    click(smaller)
+    await settle()
+    expect(thumbnailMinWidth.value).toBe(THUMBNAIL_SIZE_DEFAULT + THUMBNAIL_SIZE_STEP * 3)
+
+    setThumbnailSize(THUMBNAIL_SIZE_MIN)
+    await settle()
+    expect(smaller!.disabled).toBe(true)
+    expect(larger!.disabled).toBe(false)
+    expect(slider!.value).toBe(String(THUMBNAIL_SIZE_MIN))
+
+    setThumbnailSize(THUMBNAIL_SIZE_MAX)
+    await settle()
+    expect(smaller!.disabled).toBe(false)
+    expect(larger!.disabled).toBe(true)
+    expect(slider!.value).toBe(String(THUMBNAIL_SIZE_MAX))
   })
 })

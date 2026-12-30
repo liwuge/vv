@@ -124,4 +124,50 @@ describe('VirtualMediaGrid', () => {
     expect(root.querySelector('[data-vv-library-grid]')).toBeNull()
     expect(parseFloat(root.style.height)).toBeCloseTo(2002.25)
   })
+
+  it('reflows the visible rows and total height when the column width changes', async () => {
+    const items = makeItems(30)
+    scroller = document.createElement('div')
+    scroller.setAttribute('data-vv-scroll-region', '')
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: VIEWPORT_HEIGHT })
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(
+      domRect({ right: CONTAINER_WIDTH, bottom: VIEWPORT_HEIGHT, width: CONTAINER_WIDTH, height: VIEWPORT_HEIGHT }),
+    )
+    document.body.appendChild(scroller)
+
+    wrapper = mount(VirtualMediaGrid, {
+      props: { items },
+      attachTo: scroller,
+      global: { stubs: { MediaCard: CardStub } },
+    })
+    await nextTick()
+    const root = wrapper.element as HTMLElement
+    vi.spyOn(root, 'getBoundingClientRect').mockImplementation(() => {
+      const top = GRID_OFFSET - (scroller?.scrollTop ?? 0)
+      const height = Number.parseFloat(root.style.height) || 2002.25
+      return domRect({ top, width: CONTAINER_WIDTH, height, bottom: top + height })
+    })
+    window.dispatchEvent(new Event('resize'))
+    flushFrames()
+    await nextTick()
+    expect(cardIds()).toEqual(items.slice(0, 9).map((item) => item.id))
+
+    // Larger minimum width changes 3 columns into 2 and taller 16:9 cards.
+    await wrapper.setProps({ minColumnWidth: 340 })
+    await nextTick()
+    await nextTick()
+    const wideGrid = root.querySelector<HTMLElement>('[data-vv-library-grid]')
+    expect(wideGrid?.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))')
+    expect(cardIds()).toEqual(items.slice(0, 4).map((item) => item.id))
+    expect(parseFloat(root.style.height)).toBeCloseTo(4470.0625)
+
+    // Smaller minimum width changes to 4 columns, showing more cards and less scroll height.
+    await wrapper.setProps({ minColumnWidth: 200 })
+    await nextTick()
+    await nextTick()
+    const denseGrid = root.querySelector<HTMLElement>('[data-vv-library-grid]')
+    expect(denseGrid?.style.gridTemplateColumns).toBe('repeat(4, minmax(0, 1fr))')
+    expect(cardIds()).toEqual(items.slice(0, 16).map((item) => item.id))
+    expect(parseFloat(root.style.height)).toBeCloseTo(1209.75)
+  })
 })

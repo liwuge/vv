@@ -130,6 +130,13 @@ watch(
   },
 )
 
+watch(
+  () => props.minColumnWidth,
+  () => {
+    void nextTick(measure)
+  },
+)
+
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', scheduleMeasure, true)
   window.removeEventListener('resize', scheduleMeasure)

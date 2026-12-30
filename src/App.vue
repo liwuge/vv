@@ -38,6 +38,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import DemoBanner from '@/components/DemoBanner.vue'
 import { DEMO_MODE } from '@/lib/demo'
+import { thumbnailMinWidth } from '@/composables/useThumbnailSize'
 
 const ui = useUiStore()
 const library = useLibraryStore()
@@ -238,7 +239,7 @@ onBeforeUnmount(() => {
             </EmptyState>
 
             <template v-else>
-              <VirtualMediaGrid :items="ui.filteredItems" />
+              <VirtualMediaGrid :items="ui.filteredItems" :min-column-width="thumbnailMinWidth" />
 
               <div class="mt-7 flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-[11px] text-muted-foreground/75">
                 <span>已显示 {{ ui.filteredItems.length }} / {{ ui.catalogItems.length }} 个项目</span>

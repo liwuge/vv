@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowUp, ListChecks, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Grid2X2, ListChecks, Minus, Plus, Search, X } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import type { SortKey, SourceId } from '@/lib/types'
@@ -9,6 +9,14 @@ import { SOURCE_META } from '@/lib/sources'
 import { truncate } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
+import {
+  THUMBNAIL_SIZE_MAX,
+  THUMBNAIL_SIZE_MIN,
+  THUMBNAIL_SIZE_STEP,
+  nudgeThumbnailSize,
+  setThumbnailSize,
+  thumbnailMinWidth,
+} from '@/composables/useThumbnailSize'
 
 const ui = useUiStore()
 
@@ -16,6 +24,16 @@ const heading = computed(() => QUICK_META[ui.filters.quick].label)
 
 function changeSort(value: string): void {
   ui.setSort(value as SortKey)
+}
+
+const thumbnailSliderBackground = computed(() => {
+  const percent =
+    ((thumbnailMinWidth.value - THUMBNAIL_SIZE_MIN) / (THUMBNAIL_SIZE_MAX - THUMBNAIL_SIZE_MIN)) * 100
+  return `linear-gradient(to right, var(--primary) 0 ${percent}%, var(--border) ${percent}% 100%)`
+})
+
+function onThumbnailInput(event: Event): void {
+  setThumbnailSize(Number((event.target as HTMLInputElement).value))
 }
 
 const activeChips = computed(() => {
@@ -77,6 +95,47 @@ const activeChips = computed(() => {
           <ListChecks class="size-3.5" />
           退出批量
         </UiButton>
+        <div class="flex items-center gap-0.5" data-vv-thumbnail-size>
+          <Grid2X2 class="mx-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <UiButton
+            variant="ghost"
+            size="icon-sm"
+            class="size-7"
+            :disabled="thumbnailMinWidth <= THUMBNAIL_SIZE_MIN"
+            aria-label="缩小缩略图"
+            title="缩小缩略图"
+            data-vv-thumbnail-smaller
+            @click="nudgeThumbnailSize(-THUMBNAIL_SIZE_STEP)"
+          >
+            <Minus class="size-3.5" />
+          </UiButton>
+          <input
+            type="range"
+            class="vv-thumbnail-range w-[84px]"
+            :min="THUMBNAIL_SIZE_MIN"
+            :max="THUMBNAIL_SIZE_MAX"
+            :step="THUMBNAIL_SIZE_STEP"
+            :value="thumbnailMinWidth"
+            :style="{ background: thumbnailSliderBackground }"
+            :aria-valuetext="`${thumbnailMinWidth} 像素`"
+            :title="`缩略图大小：${thumbnailMinWidth}px`"
+            aria-label="缩略图大小"
+            data-vv-thumbnail-slider
+            @input="onThumbnailInput"
+          />
+          <UiButton
+            variant="ghost"
+            size="icon-sm"
+            class="size-7"
+            :disabled="thumbnailMinWidth >= THUMBNAIL_SIZE_MAX"
+            aria-label="放大缩略图"
+            title="放大缩略图"
+            data-vv-thumbnail-larger
+            @click="nudgeThumbnailSize(THUMBNAIL_SIZE_STEP)"
+          >
+            <Plus class="size-3.5" />
+          </UiButton>
+        </div>
         <div class="flex items-center gap-1.5">
           <label for="vv-sort-select" class="text-[11.5px] text-muted-foreground">排序</label>
           <UiSelect
@@ -128,3 +187,39 @@ const activeChips = computed(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.vv-thumbnail-range {
+  height: 4px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+  cursor: pointer;
+}
+.vv-thumbnail-range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1.5px var(--background);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.vv-thumbnail-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1.5px var(--background);
+  cursor: pointer;
+}
+.vv-thumbnail-range:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}
+</style>
