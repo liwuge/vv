@@ -23,6 +23,7 @@ import { useDownloadsStore } from '@/stores/downloads'
 import { useToastStore } from '@/stores/toast'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
+import VideoControlBar from '@/components/VideoControlBar.vue'
 
 type PlaybackKind = '' | 'hls' | 'http' | 'local'
 type AddressMode = 'media' | 'source'
@@ -111,6 +112,11 @@ watch(videoStyle, (style) => {
   if (handoffVideo.value && videoEl.value === handoffVideo.value) applyVideoStyle(handoffVideo.value, style)
 })
 
+watch(rotation, (value) => {
+  const video = handoffVideo.value
+  if (video && videoEl.value === video) video.controls = value === 0
+})
+
 /** Re-attach state listeners when the inline <video> is moved into this stage. */
 function bindHandoffVideo(video: HTMLVideoElement): void {
   handoffCleanup?.()
@@ -157,7 +163,7 @@ async function adoptVideoHandoff(
     return
   }
   video.className = 'size-full object-contain outline-none'
-  video.controls = true
+  video.controls = rotation.value === 0
   video.playsInline = true
   video.setAttribute('playsinline', '')
   video.setAttribute('preload', 'metadata')
@@ -407,7 +413,7 @@ async function startPlayback(video: HTMLVideoElement, token: number): Promise<vo
         await video.play()
         if (token === setupToken) toast.info('浏览器限制了有声自动播放，已静音开始播放；可在视频控制条中开启声音')
       } catch {
-        // Keep the native controls available for a manual start.
+        // Keep the video controls available for a manual start.
       }
       return
     }
@@ -558,7 +564,7 @@ onBeforeUnmount(() => {
           ref="videoEl"
           class="size-full object-contain outline-none"
           :style="videoStyle"
-          controls
+          :controls="rotation === 0"
           playsinline
           preload="metadata"
           :poster="item.coverUrl && !item.coverUrl.startsWith('/') ? item.coverUrl : undefined"
@@ -643,6 +649,11 @@ onBeforeUnmount(() => {
             正在准备视频…
           </span>
         </div>
+
+        <VideoControlBar
+          v-if="rotation !== 0 && !error && !emptyReason"
+          :video="videoEl"
+        />
       </div>
 
       <div

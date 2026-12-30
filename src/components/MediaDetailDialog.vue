@@ -46,6 +46,7 @@ import { DEMO_MODE } from '@/lib/demo'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import SourceIcon from '@/components/ui/SourceIcon.vue'
+import VideoControlBar from '@/components/VideoControlBar.vue'
 
 const ui = useUiStore()
 const downloads = useDownloadsStore()
@@ -940,7 +941,7 @@ onBeforeUnmount(() => {
               ref="inlineVideoEl"
               class="size-full bg-black object-contain outline-none"
               :style="inlineVideoStyle"
-              controls
+              :controls="inlineRotation === 0"
               playsinline
               preload="metadata"
               :poster="coverSrc || undefined"
@@ -958,6 +959,7 @@ onBeforeUnmount(() => {
                 重试
               </UiButton>
             </div>
+            <VideoControlBar v-if="inlineRotation !== 0 && !inlineError" :video="inlineVideoEl" />
           </template>
         </div>
       </section>

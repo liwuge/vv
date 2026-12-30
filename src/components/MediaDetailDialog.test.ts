@@ -451,6 +451,11 @@ describe('MediaDetailDialog inline video', () => {
     expect(landscape.style.width).toBe('450px')
     expect(landscape.style.height).toBe('800px')
     expect(rotate.textContent).toContain('90°')
+    expect(landscape.hasAttribute('controls')).toBe(false)
+    const rotatedControls = document.querySelector<HTMLElement>('[data-vv-inline-stage] [data-vv-video-controls]')!
+    expect(rotatedControls.parentElement).toBe(stage)
+    expect(rotatedControls.style.transform).toBe('')
+    expect(rotatedControls.querySelector('[data-vv-video-progress]')).not.toBeNull()
 
     click(rotate)
     await settle()
@@ -458,6 +463,8 @@ describe('MediaDetailDialog inline video', () => {
     expect(upright.style.transform).toContain('rotate(180deg)')
     expect(upright.style.width).toBe('100%')
     expect(upright.style.height).toBe('100%')
+    expect(upright.hasAttribute('controls')).toBe(false)
+    expect(document.querySelector('[data-vv-video-controls]')).not.toBeNull()
 
     useUiStore().closeDetail()
     await settle()
@@ -467,6 +474,8 @@ describe('MediaDetailDialog inline video', () => {
     await settle()
     expect(document.querySelector<HTMLButtonElement>('[data-vv-inline-rotate]')?.textContent).not.toContain('90°')
     expect(document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')?.style.transform).toBe('rotate(0deg)')
+    expect(document.querySelector('[data-vv-video-controls]')).toBeNull()
+    expect(document.querySelector<HTMLVideoElement>('[data-vv-inline-video] video')?.hasAttribute('controls')).toBe(true)
   })
 })
 describe('MediaDetailDialog download feedback', () => {
@@ -643,6 +652,9 @@ describe('MediaDetailDialog fullscreen video handoff', () => {
     expect(stageVideo?.currentTime).toBe(12.5)
     expect(stageVideo?.style.transform).toContain('rotate(90deg)')
     expect(document.querySelector('[data-vv-player-rotate]')?.textContent).toContain('90°')
+    expect(stageVideo?.hasAttribute('controls')).toBe(false)
+    expect(document.querySelector('[data-vv-player-stage] [data-vv-video-controls]')).not.toBeNull()
+    expect(document.querySelector('[data-vv-player-stage] [data-vv-video-progress]')).not.toBeNull()
     expect(load).not.toHaveBeenCalled()
     expect(backend.getHlsProxyUrl).not.toHaveBeenCalled()
     expect(play.mock.calls.length).toBeGreaterThan(playCallsBefore)

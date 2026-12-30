@@ -209,6 +209,12 @@ describe('PlayerDialog fullscreen layout', () => {
     expect(sideways.style.width).toBe('450px')
     expect(sideways.style.height).toBe('800px')
     expect(rotate.textContent).toContain('90°')
+    expect(sideways.hasAttribute('controls')).toBe(false)
+    const rotatedControls = dialogContent()!.querySelector<HTMLElement>('[data-vv-video-controls]')!
+    expect(rotatedControls.parentElement).toBe(stage)
+    expect(rotatedControls.style.transform).toBe('')
+    expect(rotatedControls.querySelector('[data-vv-video-progress]')).not.toBeNull()
+    expect(rotatedControls.closest('video')).toBeNull()
 
     rotate.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     await settle()
@@ -216,6 +222,8 @@ describe('PlayerDialog fullscreen layout', () => {
     expect(upright.style.transform).toContain('rotate(180deg)')
     expect(upright.style.width).toBe('100%')
     expect(upright.style.height).toBe('100%')
+    expect(upright.hasAttribute('controls')).toBe(false)
+    expect(dialogContent()!.querySelector<HTMLElement>('[data-vv-video-controls]')?.style.transform).toBe('')
 
     ui.closePlayer()
     await settle()
@@ -223,6 +231,8 @@ describe('PlayerDialog fullscreen layout', () => {
     await settle(12)
     expect(dialogContent()!.querySelector('[data-vv-player-rotate]')?.textContent).not.toContain('90°')
     expect(dialogContent()!.querySelector<HTMLVideoElement>('video')?.style.transform).toBe('rotate(0deg)')
+    expect(dialogContent()!.querySelector('[data-vv-video-controls]')).toBeNull()
+    expect(dialogContent()!.querySelector<HTMLVideoElement>('video')?.hasAttribute('controls')).toBe(true)
   })
 
   it('offers a download in the player and shows the failure reason when it cannot start', async () => {
