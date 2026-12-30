@@ -221,6 +221,19 @@ export interface ResolveResult {
   warnings?: string[]
   /** Telegram MTProto 单条消息的媒体描述（照片、视频、音频或文件）。 */
   telegramMedia?: TelegramMedia
+  /** 磁力链接真实 BitTorrent 元数据中的文件清单。 */
+  magnetContent?: MagnetContent
+}
+
+export interface MagnetContent {
+  name?: string
+  files: MagnetFile[]
+  totalBytes: number
+}
+
+export interface MagnetFile {
+  path: string
+  size: number
 }
 
 export type DownloadKind = 'http' | 'magnet' | 'ytdlp' | 'telegram' | 'gallery'

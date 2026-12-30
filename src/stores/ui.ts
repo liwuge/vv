@@ -782,11 +782,30 @@ export const useUiStore = defineStore('ui', () => {
     if (!input) return null
     resolving.value = true
     try {
-      return await backend.resolveUrl(input)
-    } catch (error) {
-      const fallback = resolveLinkLocally(input)
-      fallback.warnings = [`${error instanceof Error ? error.message : '解析服务不可用'}；已保留链接并生成本地占位信息。`]
-      return fallback
+      let result: ResolveResult
+      try {
+        result = await backend.resolveUrl(input)
+      } catch (error) {
+        result = resolveLinkLocally(input)
+        result.warnings = [`${error instanceof Error ? error.message : '解析服务不可用'}；已保留链接并生成本地占位信息。`]
+      }
+      const inspectMagnet = backend.inspectMagnet
+      if (result.source === 'magnet' && inspectMagnet) {
+        try {
+          const content = await inspectMagnet(input)
+          result = {
+            ...result,
+            title: content.name?.trim() || result.title,
+            magnetContent: content,
+          }
+        } catch (error) {
+          result = {
+            ...result,
+            warnings: [...(result.warnings ?? []), `读取磁力内容失败：${errorMessage(error)}`],
+          }
+        }
+      }
+      return result
     } finally {
       resolving.value = false
     }

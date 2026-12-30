@@ -453,6 +453,11 @@ async fn resolve_url(
 }
 
 #[tauri::command]
+async fn inspect_magnet(input: String) -> Result<models::MagnetContent, String> {
+    downloads::inspect_magnet(&input).await
+}
+
+#[tauri::command]
 async fn javdb_lookup(app: AppHandle, input: String) -> Result<javdb::JavdbLookup, String> {
     let settings = read_settings(&app).await?;
     javdb::lookup(&settings, &input).await
@@ -861,6 +866,7 @@ pub fn run() {
             hidden_vault::hidden_vault_recover,
             pick_directory,
             resolve_url,
+            inspect_magnet,
             javdb_lookup,
             telegram_status,
             telegram_request_code,

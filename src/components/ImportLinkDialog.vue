@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { CircleAlert, Film, Link2, LoaderCircle, Plus, Sparkles } from '@lucide/vue'
 import type { ResolveResult, SourceId } from '@/lib/types'
 import { SOURCE_META, detectSource, splitLinkInputs } from '@/lib/sources'
-import { formatDuration } from '@/lib/utils'
+import { formatBytes, formatDuration } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
 import { useImportStore } from '@/stores/import'
@@ -34,6 +34,7 @@ const detectedSource = computed<SourceId>(() => detectSource(links.value[0] || '
 const detectedMeta = computed(() => SOURCE_META[detectedSource.value])
 const running = computed(() => importJob.running)
 const canSubmit = computed(() => links.value.length > 0 && !running.value)
+const previewingMagnet = computed(() => /^magnet:/i.test(links.value[0] || ''))
 
 async function showImportFailures(): Promise<void> {
   preview.value = null
@@ -265,12 +266,38 @@ function onLinkKeydown(event: KeyboardEvent): void {
               <span v-if="preview.durationSec">{{ formatDuration(preview.durationSec) }}</span>
               <span v-if="preview.playbackUrl" class="text-emerald-700 dark:text-emerald-400">含播放地址</span>
               <span v-if="preview.downloadUrl" class="text-sky-700 dark:text-sky-400">含下载地址</span>
-        <span v-if="!preview.playbackUrl && !preview.downloadUrl && preview.source === 'magnet'" class="text-violet-600 dark:text-violet-400">BitTorrent 下载</span>
+              <span v-if="!preview.playbackUrl && !preview.downloadUrl && preview.source === 'magnet'" class="text-violet-600 dark:text-violet-400">BitTorrent 下载</span>
             </div>
             <p v-if="preview.performers?.length || preview.tags?.length" class="mt-1.5 truncate text-[11px] text-muted-foreground">
               {{ preview.performers?.join(' / ') }}{{ preview.performers?.length && preview.tags?.length ? '  ·  ' : '' }}{{ preview.tags?.map((tag) => `#${tag}`).join(' ') }}
             </p>
           </div>
+        </div>
+        <div
+          v-if="preview.magnetContent"
+          class="space-y-1.5 border-t border-border/70 bg-background/30 px-3 py-2.5"
+          data-vv-magnet-files
+        >
+          <div class="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+            <span class="font-medium text-foreground">磁力内容</span>
+            <span class="tabular-nums">
+              {{ preview.magnetContent.files.length }} 个文件 · {{ formatBytes(preview.magnetContent.totalBytes) }}
+            </span>
+          </div>
+          <ul
+            v-if="preview.magnetContent.files.length"
+            class="max-h-36 space-y-1 overflow-y-auto pr-1"
+          >
+            <li
+              v-for="(file, index) in preview.magnetContent.files"
+              :key="`${file.path}-${index}`"
+              class="flex items-start justify-between gap-3 text-[11.5px]"
+            >
+              <span class="min-w-0 break-all font-mono">{{ file.path || '未命名文件' }}</span>
+              <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatBytes(file.size) }}</span>
+            </li>
+          </ul>
+          <p v-else class="text-[11.5px] text-muted-foreground">没有发现可下载的文件</p>
         </div>
         <div v-if="preview.warnings?.length" class="border-t border-amber-500/20 bg-amber-500/6 px-3 py-2 text-[11.5px] leading-[17px] text-amber-800 dark:text-amber-300">
           {{ preview.warnings.join(' ') }}
@@ -288,7 +315,7 @@ function onLinkKeydown(event: KeyboardEvent): void {
         <UiButton variant="outline" :disabled="links.length !== 1 || ui.resolving" @click="previewNow()">
           <LoaderCircle v-if="ui.resolving" class="size-3.5 animate-spin" />
           <Sparkles v-else class="size-3.5" />
-          {{ ui.resolving ? '解析中…' : '解析预览' }}
+          {{ ui.resolving ? (previewingMagnet ? '读取磁力内容…' : '解析中…') : '解析预览' }}
         </UiButton>
         <UiButton :disabled="!canSubmit || ui.resolving" @click="submit()">
           <Plus class="size-3.5" />

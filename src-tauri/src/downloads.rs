@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, ConnectionOptions, DhtSessionConfig, ListenerMode,
-    ListenerOptions, PeerConnectionOptions, Session, SessionOptions,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig,
+    ListOnlyResponse, ListenerMode, ListenerOptions, PeerConnectionOptions, Session,
+    SessionOptions,
 };
 use reqwest::header::CONTENT_TYPE;
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,7 +16,7 @@ use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::models::{AppSettings, DownloadJob, DownloadRequest};
+use crate::models::{AppSettings, DownloadJob, DownloadRequest, MagnetContent, MagnetFile};
 use crate::network::build_client;
 use crate::resolver::parse_magnet;
 
@@ -787,41 +788,10 @@ async fn run_http_task(
     Ok(())
 }
 
-async fn run_magnet_task(
-    app: &AppHandle,
-    id: &str,
-    url: &str,
-    destination: &Path,
-) -> Result<(), String> {
-    let temp_dir = magnet_temp_dir(destination, id);
-    if temp_dir.exists() {
-        let _ = fs::remove_dir_all(&temp_dir).await;
-    }
-    fs::create_dir_all(&temp_dir)
-        .await
-        .map_err(|error| format!("无法创建磁力下载目录 {}：{error}", temp_dir.display()))?;
-
-    update_active_job(
-        app,
-        id,
-        |job| {
-            job.status = "downloading".into();
-            job.speed_bps = 0.0;
-            job.error = None;
-        },
-        true,
-    )
-    .await;
-    if !current_job(app, id)
-        .await
-        .is_some_and(|job| is_active(&job.status))
-    {
-        let _ = fs::remove_dir_all(&temp_dir).await;
-        return Ok(());
-    }
-
-    let vpn_interface = macos_vpn_physical_interface();
-    let vpn_tunnel_detected = vpn_interface.is_some();
+fn magnet_session_options(
+    vpn_interface: Option<String>,
+    vpn_tunnel_detected: bool,
+) -> SessionOptions {
     let dht_bootstrap_addrs: Vec<String> = if vpn_tunnel_detected {
         VPN_DHT_BOOTSTRAP_ADDRS
             .iter()
@@ -833,7 +803,7 @@ async fn run_magnet_task(
             .map(|addr| (*addr).to_owned())
             .collect()
     };
-    let options = SessionOptions {
+    SessionOptions {
         dht: Some(DhtSessionConfig {
             bootstrap_addrs: Some(dht_bootstrap_addrs),
             port: None,
@@ -872,7 +842,141 @@ async fn run_magnet_task(
         disable_local_service_discovery: true,
         ipv4_only: vpn_tunnel_detected,
         ..Default::default()
+    }
+}
+
+fn magnet_metadata_timeout_error() -> String {
+    format!(
+        "获取磁力元数据超时（{} 秒）：没有连接到可用的做种节点。请确认该磁力仍有做种，并检查网络或代理后重试。",
+        MAGNET_METADATA_TIMEOUT.as_secs()
+    )
+}
+
+fn magnet_content_from_list_only(response: &ListOnlyResponse) -> MagnetContent {
+    magnet_content_from_parts(
+        response.info.name().map(|name| name.into_owned()),
+        response.info.iter_file_details().map(|file| {
+            (
+                file.filename.to_vec().join("/"),
+                file.len,
+                file.attrs().padding,
+            )
+        }),
+    )
+}
+
+fn magnet_content_from_parts(
+    name: Option<String>,
+    files: impl IntoIterator<Item = (String, u64, bool)>,
+) -> MagnetContent {
+    let mut result = MagnetContent {
+        name,
+        ..Default::default()
     };
+    for (path, size, padding) in files {
+        // librqbit 会为分片对齐生成零长度的 padding 文件，它们不是用户内容。
+        if padding {
+            continue;
+        }
+        result.total_bytes = result.total_bytes.saturating_add(size);
+        result.files.push(MagnetFile { path, size });
+    }
+    result
+}
+
+/// 只从 DHT/tracker 获取磁力的 BitTorrent 元数据并返回真实文件清单，
+/// 不创建下载任务，也不写入任何文件内容。
+pub async fn inspect_magnet(input: &str) -> Result<MagnetContent, String> {
+    let vpn_interface = macos_vpn_physical_interface();
+    let vpn_tunnel_detected = vpn_interface.is_some();
+    inspect_magnet_with_network(input, vpn_interface, vpn_tunnel_detected).await
+}
+
+async fn inspect_magnet_with_network(
+    input: &str,
+    vpn_interface: Option<String>,
+    vpn_tunnel_detected: bool,
+) -> Result<MagnetContent, String> {
+    let magnet = parse_magnet(input)?;
+    let temp_dir = std::env::temp_dir().join(format!("vv-magnet-preview-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|error| format!("无法创建磁力预览临时目录 {}：{error}", temp_dir.display()))?;
+    let options = magnet_session_options(vpn_interface, vpn_tunnel_detected);
+    let session = match Session::new_with_opts(temp_dir.clone(), options).await {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp_dir).await;
+            return Err(format!("无法启动 BitTorrent 会话：{error:#}"));
+        }
+    };
+    let result = async {
+        let add_options = AddTorrentOptions {
+            list_only: true,
+            output_folder: Some(temp_dir.to_string_lossy().into_owned()),
+            force_tracker_interval: if vpn_tunnel_detected {
+                None
+            } else {
+                Some(MAGNET_TRACKER_REFRESH_INTERVAL)
+            },
+            ..Default::default()
+        };
+        let magnet_url = magnet_with_public_trackers(&magnet.uri);
+        let mut add_future =
+            Box::pin(session.add_torrent(AddTorrent::from_url(magnet_url), Some(add_options)));
+        let response = match tokio::time::timeout(MAGNET_METADATA_TIMEOUT, &mut add_future).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => return Err(format!("读取磁力元数据失败：{error:#}")),
+            Err(_) => return Err(magnet_metadata_timeout_error()),
+        };
+        drop(add_future);
+        match response {
+            AddTorrentResponse::ListOnly(response) => Ok(magnet_content_from_list_only(&response)),
+            _ => Err("读取磁力元数据失败：磁力会话没有返回文件清单。".to_string()),
+        }
+    }
+    .await;
+    session.stop().await;
+    let _ = fs::remove_dir_all(&temp_dir).await;
+    result
+}
+
+async fn run_magnet_task(
+    app: &AppHandle,
+    id: &str,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let temp_dir = magnet_temp_dir(destination, id);
+    if temp_dir.exists() {
+        let _ = fs::remove_dir_all(&temp_dir).await;
+    }
+    fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|error| format!("无法创建磁力下载目录 {}：{error}", temp_dir.display()))?;
+
+    update_active_job(
+        app,
+        id,
+        |job| {
+            job.status = "downloading".into();
+            job.speed_bps = 0.0;
+            job.error = None;
+        },
+        true,
+    )
+    .await;
+    if !current_job(app, id)
+        .await
+        .is_some_and(|job| is_active(&job.status))
+    {
+        let _ = fs::remove_dir_all(&temp_dir).await;
+        return Ok(());
+    }
+
+    let vpn_interface = macos_vpn_physical_interface();
+    let vpn_tunnel_detected = vpn_interface.is_some();
+    let options = magnet_session_options(vpn_interface, vpn_tunnel_detected);
     let session = Session::new_with_opts(temp_dir.clone(), options)
         .await
         .map_err(|error| format!("无法启动 BitTorrent 会话：{error:#}"))?;
@@ -905,10 +1009,7 @@ async fn run_magnet_task(
                 if Instant::now() >= metadata_deadline {
                     drop(add_future);
                     let _ = session.stop().await;
-                    return Err(format!(
-                        "获取磁力元数据超时（{} 秒）：没有连接到可用的做种节点。请确认该磁力仍有做种，并检查网络或代理后重试。",
-                        MAGNET_METADATA_TIMEOUT.as_secs()
-                    ));
+                    return Err(magnet_metadata_timeout_error());
                 }
             }
         }
@@ -2545,6 +2646,142 @@ mod tests {
                 .rsplit_once(':')
                 .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
         }));
+    }
+
+    #[test]
+    fn magnet_content_uses_torrent_paths_skips_padding_and_sums_real_files() {
+        let content = magnet_content_from_parts(
+            Some("Example Pack".into()),
+            vec![
+                ("Example Pack/episode-01.mp4".to_string(), 1_500_000, false),
+                (".pad/512".to_string(), 512, true),
+                ("Example Pack/extras/cover.jpg".to_string(), 512_000, false),
+            ],
+        );
+        assert_eq!(content.name.as_deref(), Some("Example Pack"));
+        assert_eq!(content.files.len(), 2);
+        assert_eq!(content.files[0].path, "Example Pack/episode-01.mp4");
+        assert_eq!(content.files[0].size, 1_500_000);
+        assert_eq!(content.files[1].path, "Example Pack/extras/cover.jpg");
+        assert_eq!(content.total_bytes, 2_012_000);
+
+        let saturated = magnet_content_from_parts(
+            None,
+            [
+                ("one".to_string(), u64::MAX, false),
+                ("two".to_string(), 1, false),
+            ],
+        );
+        assert_eq!(saturated.total_bytes, u64::MAX);
+    }
+
+    #[test]
+    fn magnet_content_serializes_for_the_import_preview() {
+        let content = magnet_content_from_parts(
+            Some("Example Pack".into()),
+            [("Example Pack/episode-01.mp4".to_string(), 2_012_000, false)],
+        );
+        let json = serde_json::to_value(&content).unwrap();
+        assert_eq!(json["name"], "Example Pack");
+        assert_eq!(json["totalBytes"], 2_012_000);
+        assert_eq!(json["files"][0]["path"], "Example Pack/episode-01.mp4");
+        assert_eq!(json["files"][0]["size"], 2_012_000);
+
+        let unnamed = magnet_content_from_parts(None, []);
+        assert_eq!(
+            serde_json::to_value(&unnamed).unwrap(),
+            serde_json::json!({ "files": [], "totalBytes": 0 })
+        );
+    }
+
+    #[ignore = "loopback BitTorrent integration test; run explicitly with -- --ignored"]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn inspect_magnet_reads_metadata_from_a_local_seed() {
+        use librqbit::CreateTorrentOptions;
+
+        const FIXTURE_LEN: usize = 24_000;
+        let root = std::env::temp_dir().join(format!("vv-inspect-magnet-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        let fixture = root.join("fixture.mp4");
+        fs::write(&fixture, vec![0x5a_u8; FIXTURE_LEN])
+            .await
+            .unwrap();
+
+        let tracker_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tracker_addr = tracker_listener.local_addr().unwrap();
+        let tracker_url = format!("http://{tracker_addr}/announce");
+
+        let seed_options = SessionOptions {
+            dht: None,
+            listen: Some(ListenerOptions {
+                mode: ListenerMode::TcpOnly,
+                listen_addr: "127.0.0.1:0".parse().unwrap(),
+                ipv4_only: true,
+                ..Default::default()
+            }),
+            disable_local_service_discovery: true,
+            ipv4_only: true,
+            ..Default::default()
+        };
+        let seed_session = Session::new_with_opts(root.join("seed"), seed_options)
+            .await
+            .unwrap();
+        let seed_port = seed_session.listen_addr().unwrap().port();
+
+        let mut peers = vec![127_u8, 0, 0, 1];
+        peers.extend_from_slice(&seed_port.to_be_bytes());
+        let mut body = b"d8:intervali30e5:peers6:".to_vec();
+        body.extend_from_slice(&peers);
+        body.push(b'e');
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let tracker_task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = tracker_listener.accept().await.expect("tracker accept");
+                let mut request = [0_u8; 2048];
+                let _ = stream.read(&mut request).await;
+                let _ = stream.write_all(headers.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (created, _seed_handle) = seed_session
+            .create_and_serve_torrent(
+                &fixture,
+                CreateTorrentOptions {
+                    name: None,
+                    trackers: vec![tracker_url.clone()],
+                    piece_length: Some(32_768),
+                },
+            )
+            .await
+            .expect("seed the fixture torrent");
+        let encoded_tracker: String =
+            url::form_urlencoded::byte_serialize(tracker_url.as_bytes()).collect();
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}&dn=fixture.mp4&tr={encoded_tracker}",
+            created.info_hash().as_string()
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            inspect_magnet_with_network(&magnet, None, false),
+        )
+        .await;
+        seed_session.stop().await;
+        tracker_task.abort();
+        let _ = fs::remove_dir_all(&root).await;
+
+        let content = result
+            .expect("loopback metadata fetch must finish within 20 seconds")
+            .expect("loopback magnet metadata must load");
+        assert_eq!(content.name.as_deref(), Some("fixture.mp4"));
+        assert_eq!(content.files.len(), 1);
+        assert_eq!(content.files[0].path, "fixture.mp4");
+        assert_eq!(content.files[0].size, FIXTURE_LEN as u64);
+        assert_eq!(content.total_bytes, FIXTURE_LEN as u64);
     }
 }
 

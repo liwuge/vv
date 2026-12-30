@@ -14,6 +14,7 @@ import type {
   MediaItem,
   MediaCacheEntry,
   MediaCacheStats,
+  MagnetContent,
   NetworkInfo,
   ResolveResult,
   RestoreResult,
@@ -48,6 +49,8 @@ export interface VvBackend {
   loadSettings(): Promise<AppSettings | null>
   saveSettings(settings: AppSettings): Promise<void>
   resolveUrl(input: string): Promise<ResolveResult>
+  /** 仅 Tauri 客户端可用：读取磁力的 BitTorrent 元数据文件清单。 */
+  inspectMagnet?(input: string): Promise<MagnetContent>
   /** 输入番号或 JavDB 链接，通过 JavDB 查询影片与磁力；浏览器预览不提供。 */
   javdbLookup?(input: string): Promise<JavdbLookup>
   /** 把受 Referer / CORS 限制的 HLS 地址换成本地代理地址。 */
@@ -781,6 +784,10 @@ function createTauriBackend(): VvBackend {
 
     async resolveUrl(input) {
       return invoke<ResolveResult>('resolve_url', { input: normalizeLinkInput(input) })
+    },
+
+    async inspectMagnet(input) {
+      return invoke<MagnetContent>('inspect_magnet', { input: normalizeLinkInput(input) })
     },
 
     async javdbLookup(input) {

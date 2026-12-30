@@ -108,6 +108,25 @@ pub struct ResolveResult {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telegram_media: Option<TelegramMedia>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magnet_content: Option<MagnetContent>,
+}
+
+/// BitTorrent 元数据里的真实文件清单（不包含生成的填充文件）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MagnetContent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub files: Vec<MagnetFile>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MagnetFile {
+    pub path: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

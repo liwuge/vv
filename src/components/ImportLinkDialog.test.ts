@@ -9,6 +9,7 @@ const backend = vi.hoisted(() => ({
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   resolveUrl: vi.fn(),
+  inspectMagnet: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({ getBackend: () => backend }))
@@ -65,6 +66,7 @@ beforeEach(() => {
   backend.saveLibrary.mockReset().mockResolvedValue(undefined)
   backend.loadSettings.mockReset().mockResolvedValue(null)
   backend.saveSettings.mockReset().mockResolvedValue(undefined)
+  backend.inspectMagnet.mockReset()
   backend.resolveUrl.mockReset().mockImplementation(async (url: string) => ({
     source: 'web',
     sourceUrl: url,
@@ -183,5 +185,79 @@ describe('ImportLinkDialog multi-link import', () => {
     expect(importJob.phase).toBe('idle')
     expect(importJob.imported).toBe(1)
     expect(useLibraryStore().items.map((item) => item.sourceUrl)).toEqual(['https://example.com/slow-one'])
+  })
+
+  it('shows the actual magnet file list and reuses that preview when importing', async () => {
+    const magnet =
+      'magnet:?xt=urn:btih:26c5b3b45325ff53553a03c63b7b00ac1cc213cd&dn=ssis-465-C.rar.torrent'
+    backend.resolveUrl.mockResolvedValue({
+      source: 'magnet',
+      sourceUrl: magnet,
+      title: 'ssis-465-C.rar.torrent',
+      warnings: [],
+    })
+    let finish: (() => void) | undefined
+    backend.inspectMagnet.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              name: 'Actual Pack',
+              files: [
+                { path: 'Actual Pack/episode-01.mp4', size: 1_500_000 },
+                { path: 'Actual Pack/extras/cover.jpg', size: 512_000 },
+              ],
+              totalBytes: 2_012_000,
+            })
+        }),
+    )
+    await mountDialog()
+    setLink(magnet)
+    await settle()
+
+    click(buttonByText(document, '解析预览')!)
+    await settle(20)
+    expect(backend.inspectMagnet).toHaveBeenCalledWith(magnet)
+    expect(document.querySelector('[data-vv-magnet-files]')).toBeNull()
+    expect(buttonByText(document, '读取磁力内容…')?.disabled).toBe(true)
+
+    finish?.()
+    await settle(20)
+    const files = document.querySelector('[data-vv-magnet-files]')
+    expect(files?.textContent).toContain('2 个文件 · 1.9 MB')
+    expect(files?.textContent).toContain('Actual Pack/episode-01.mp4')
+    expect(files?.textContent).toContain('Actual Pack/extras/cover.jpg')
+    expect(files?.textContent).toContain('1.4 MB')
+    expect(files?.textContent).toContain('500 KB')
+    expect(document.body.textContent).toContain('Actual Pack')
+
+    click(buttonByText(document, '导入资料库')!)
+    await settle(20)
+    expect(backend.resolveUrl).toHaveBeenCalledTimes(1)
+    expect(backend.inspectMagnet).toHaveBeenCalledTimes(1)
+    expect(useUiStore().importOpen).toBe(false)
+    expect(useLibraryStore().items).toHaveLength(1)
+    expect(useLibraryStore().items[0].title).toBe('Actual Pack')
+    expect(useLibraryStore().items[0].sourceUrl).toBe(magnet)
+  })
+
+  it('keeps the magnet preview and reports a readable warning when metadata cannot be loaded', async () => {
+    const magnet = 'magnet:?xt=urn:btih:26c5b3b45325ff53553a03c63b7b00ac1cc213cd'
+    backend.resolveUrl.mockResolvedValue({
+      source: 'magnet',
+      sourceUrl: magnet,
+      title: '磁力链接 26c5b3b4',
+      warnings: [],
+    })
+    backend.inspectMagnet.mockRejectedValue(new Error('没有连接到可用的做种节点'))
+    await mountDialog()
+    setLink(magnet)
+    await settle()
+
+    click(buttonByText(document, '解析预览')!)
+    await settle(20)
+    expect(document.querySelector('[data-vv-magnet-files]')).toBeNull()
+    expect(document.body.textContent).toContain('磁力链接 26c5b3b4')
+    expect(document.body.textContent).toContain('读取磁力内容失败：没有连接到可用的做种节点')
   })
 })
